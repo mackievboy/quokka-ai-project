@@ -1,0 +1,17 @@
+name: quokka-api-check
+
+services:
+  api-check:
+    build: .
+    ports:
+      - "127.0.0.1:8001:8000"
+    environment:
+      COMFYUI_URL: "http://quokka-comfyui:8188"
+    restart: unless-stopped
+    networks:
+      - quokka-app-net
+
+networks:
+  quokka-app-net:
+    external: true
+    name: quokka-app-net
