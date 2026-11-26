@@ -1,0 +1,1 @@
+"""Landing page data service."""
