@@ -68,8 +68,22 @@ async def test_generate():
             detail="ComfyUI에 연결하지 못했습니다.",
         ) from exc
 
-    result = response.json()
+    try:
+        result = response.json()
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="ComfyUI 응답이 올바른 JSON이 아닙니다.",
+        ) from exc
+
+    prompt_id = result.get("prompt_id") if isinstance(result, dict) else None
+    if not isinstance(prompt_id, str) or not prompt_id.strip():
+        raise HTTPException(
+            status_code=502,
+            detail="ComfyUI 응답에 유효한 prompt_id가 없습니다.",
+        )
+
     return {
         "status": "accepted",
-        "prompt_id": result["prompt_id"],
+        "prompt_id": prompt_id,
     }

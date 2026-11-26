@@ -45,6 +45,7 @@ ComfyUI는 별도로 실행 중인 컨테이너다. 이 폴더의 Compose는 Fas
 | 파일 | 역할 |
 | --- | --- |
 | `main.py` | 상태 확인, ComfyUI 연결 확인, 생성 요청 API |
+| `test_main.py` | ComfyUI 응답 검증 및 오류 매핑의 Mock 회귀 테스트 |
 | `sd15_background_v1.json` | ComfyUI API 형식의 테스트 워크플로 |
 | `requirements.txt` | 테스트 환경에서 추출한 Python 패키지 버전 |
 | `dockerfile` | Python 3.12 기반 FastAPI 이미지 빌드 정의 |
@@ -179,6 +180,8 @@ curl --fail-with-body --max-time 35 -X POST http://127.0.0.1:8001/tests/generate
 
 이 API는 요청 본문을 받지 않고, `main.py` 옆의 `sd15_background_v1.json`을 읽어 제출한다. `accepted`는 작업 접수 성공을 뜻한다. 이미지 생성 완료 여부는 다음 단계에서 확인한다.
 
+ComfyUI의 HTTP 성공 응답도 내용을 검증한다. 응답은 JSON 객체여야 하며, `prompt_id`는 공백만으로 이루어지지 않은 문자열이어야 한다. 비 JSON, 객체가 아닌 JSON, `prompt_id` 누락·`null`·빈 문자열·잘못된 타입은 HTTP 502로 처리한다.
+
 ### 3. 생성 결과 조회
 
 아래 변수의 값을 방금 반환된 `prompt_id`로 바꾼다. 결과 조회는 ComfyUI의 8188번 포트에 직접 요청한다.
@@ -225,6 +228,32 @@ curl --fail-with-body --max-time 10 http://127.0.0.1:8001/health
 
 컨테이너가 실행 중이고 정상 응답하면 SSH 세션과 관계없이 동작하는 상태다. `restart: unless-stopped`를 설정했지만, 서버 재부팅 후에는 Docker 서비스와 ComfyUI도 함께 복구되는지 별도 검증해야 한다.
 
+## Mock 회귀 테스트
+
+FastAPI와 HTTPX가 설치된 Python 환경에서 이 폴더를 작업 경로로 실행한다. 테스트 실행기는 Python 표준 라이브러리의 `unittest`를 사용하므로 별도 테스트 프레임워크는 필요하지 않다.
+
+```bash
+python -m unittest discover -s . -p "test_main.py" -v
+```
+
+저장소 루트에서 실행할 경우:
+
+```bash
+python -m unittest discover -s backend/tests/foodtruck-api-check -p "test_main.py" -v
+```
+
+`httpx.MockTransport`로 ComfyUI 응답을 대신하므로 실제 ComfyUI, Docker, GPU를 사용하지 않는다. 테스트 파일은 실행 이미지에 복사하지 않으므로 소스 폴더에서 실행한다.
+
+검증 범위는 7개 테스트 메서드, 하위 사례를 포함해 총 24개다.
+
+- 정상 작업 번호: HTTP 202와 기존 `accepted` 응답 유지.
+- 작업 번호 누락: HTTP 502.
+- `null`, 빈 문자열, 공백 문자열 및 숫자·불리언·배열·객체 타입의 작업 번호: HTTP 502.
+- 객체가 아닌 JSON 응답: HTTP 502.
+- 빈 본문, 비 JSON, 손상된 JSON 및 잘못된 문자 인코딩: HTTP 502.
+- ComfyUI HTTP 400·500 응답: 기존 HTTP 502 처리 유지.
+- 연결 실패·읽기 타임아웃: 기존 HTTP 503 처리 유지.
+
 ## 자주 쓰는 관리 명령
 
 | 작업 | 명령 |
@@ -252,7 +281,7 @@ curl --fail-with-body --max-time 10 http://127.0.0.1:8001/health
 | `/checks/comfyui`가 HTTP 503 반환 | ComfyUI 실행 상태, 두 컨테이너의 공용 네트워크 연결, `COMFYUI_URL` 확인. |
 | `/tests/generate`가 HTTP 404 반환 | 8001번 포트 사용 여부 확인. `main.py`에 경로가 있는지 확인한 뒤 재빌드. |
 | 생성 요청이 HTTP 500 반환 | `sd15_background_v1.json`의 존재·JSON 문법·이미지 포함 여부 확인. |
-| 생성 요청이 HTTP 502 반환 | 응답 `detail`과 ComfyUI 로그 확인. 체크포인트 이름, 노드, 워크플로 입력 확인. |
+| 생성 요청이 HTTP 502 반환 | 응답 `detail`과 ComfyUI 로그 확인. 체크포인트·노드·워크플로 입력 또는 응답 JSON과 유효한 `prompt_id`를 확인. 접수 여부가 불명확하면 재요청 전에 큐·이력 확인. |
 | 생성 요청이 HTTP 503 반환 | ComfyUI 주소, 네트워크, 응답 지연 및 타임아웃 확인. 접수 여부가 불명확하면 재요청 전에 ComfyUI 큐·이력 확인. |
 | 포트 사용 중 오류 | `sudo docker ps`와 `sudo ss -ltnp`로 8001번 사용 주체 확인. 필요하면 Compose의 호스트 포트를 조정. |
 | `{}`만 조회됨 | 반환된 작업 번호와 ComfyUI 인스턴스가 맞는지 확인하고, 잠시 후 같은 번호로 재조회. |
