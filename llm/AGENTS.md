@@ -5,6 +5,14 @@
 - 상위 AGENTS.md를 적용한다. 담당자: 김현경(HyeongyeongKim), 주 담당 경로: llm/.
 - 현재 FastAPI 앱·GET /health만 구현되어 있고 Generator는 설명문, validators·publishing·prompts·tests는 골격이다.
 
+## 작업 방식
+
+- 파일을 만들거나 고치기 전에 계획을 먼저 보여주고 담당자 승인을 받는다.
+- 한 단계씩 진행한다. 단계가 끝나면 멈추고 무엇을 만들었는지와 어떻게 확인하는지를 보고한다.
+- 요구사항에 없는 기능을 추가하지 않는다.
+- 오류가 나면 고치기 전에 원인부터 설명한다.
+- 설명은 한국어로, 논리적인 흐름이 이해되도록 쉽고 자세하게 한다.
+
 ## 경로별 책임
 
 - app/main.py: LLM 서비스 진입점·앱 조립.
@@ -26,6 +34,27 @@
 - 서비스 제공자 비즈니스 계정만 사용한다. 점주 개인 SNS 로그인 정보·토큰 수집은 금지한다.
 - 게시 인증정보는 서버에서 최소 권한으로 관리한다. 성공 불명확 응답은 대조할 수 있게 반환하고 무조건 재게시하지 않는다.
 - 다른 담당자 코드·공동 파일은 루트 변경 경계를 따른다. DB·RLS·백엔드 파이프라인을 중복 구현하지 않는다.
+
+## OpenAI API 호출
+
+- 팀 공용 OpenAI API 키를 사용한다. 키는 llm/.env에만 두고 출력·로그·예시·Git에 노출하지 않는다.
+- 실제 API 호출은 비용이 드므로 담당자가 요청한 호출만, 요청한 횟수만큼 수행한다.
+- 스모크 테스트나 추가 반복 호출이 필요하면 실행하기 전에 먼저 묻는다.
+- 평소 동작 확인은 실제 API 대신 가짜(Fake) 클라이언트로 한다.
+- 실제 호출을 하면 모델·입력·응답 시간·입력/출력 토큰·추정 비용을 기록한다.
+
+## 개발 환경·실행
+
+- 가상환경은 llm/.venv에 Python 3.12로 만든다. .venv/와 .env는 루트 .gitignore로 제외된다.
+- Windows: `cd llm` → `py -3.12 -m venv .venv` → `.venv\Scripts\python -m pip install -r requirements.txt`
+- Linux·macOS: `cd llm` → `python3.12 -m venv .venv` → `.venv/bin/python -m pip install -r requirements.txt`
+- 로컬 실행: llm/에서 `.venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 8001` 후 `GET /health`로 확인한다.
+
+### Windows 주의
+
+- 파일은 항상 `encoding="utf-8"`로 읽고 쓴다. Windows 기본 인코딩(cp949)으로 읽으면 한국어 프롬프트가 깨진다.
+- requirements.txt에 한국어 주석을 넣으면 첫 줄에 `# -*- coding: utf-8 -*-`를 둔다. 없으면 pip가 cp949로 읽다가 UnicodeDecodeError가 난다.
+- `import pydantic` 등에서 `DLL load failed`가 나면 Smart App Control이 서명 없는 .pyd 파일을 차단했을 수 있다. 이벤트 로그(CodeIntegrity)에서 차단 기록을 확인한다.
 
 ## 기본 검증
 
