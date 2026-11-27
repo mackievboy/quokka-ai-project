@@ -1,31 +1,51 @@
 """Quokka AI backend application entry point."""
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from .core.config import load_database_settings
-from .core.database import close_database, open_database
+from .core.config import ConfigurationError, load_database_settings, load_log_level
+from .core.database import DatabaseConnectionError, close_database, open_database
+from .core.logging import configure_logging
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    settings = load_database_settings()
     app.state.db_pool = None
-    pool = await open_database(settings)
+    try:
+        configure_logging(load_log_level())
+        settings = load_database_settings()
+        pool = await open_database(settings)
+    except ConfigurationError:
+        logger.error("Backend startup failed: configuration error.")
+        raise
+    except DatabaseConnectionError:
+        logger.error("Backend startup failed: database connection error.")
+        raise
     app.state.db_pool = pool
+    logger.info("Backend startup completed.")
     try:
         yield
     finally:
         app.state.db_pool = None
         await close_database(pool, settings.connect_timeout)
+        logger.info("Backend shutdown completed.")
 
 
-app = FastAPI(title="Quokka AI Backend", lifespan=lifespan)
-
-
-@app.get("/health")
 def health() -> dict[str, str]:
     """Return the service health status."""
     return {"status": "ok"}
+
+
+def create_app() -> FastAPI:
+    """Construct an isolated app without reading settings or opening connections."""
+    application = FastAPI(title="Quokka AI Backend", lifespan=lifespan)
+    application.get("/health")(health)
+    return application
+
+
+app = create_app()

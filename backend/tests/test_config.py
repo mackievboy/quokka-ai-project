@@ -1,11 +1,12 @@
 """Configuration boundaries using only fake credentials and temporary env files."""
 
+import logging
 import tempfile
 import traceback
 import unittest
 from pathlib import Path
 
-from app.core.config import ConfigurationError, load_database_settings
+from app.core.config import ConfigurationError, load_database_settings, load_log_level
 
 FAKE_URI = "postgresql://fake_user:fake_password@db.example.invalid:5432/fake_db"
 
@@ -111,3 +112,27 @@ class DatabaseConfigurationTests(unittest.TestCase):
                 load_database_settings(path, {})
             rendered = "".join(traceback.format_exception(caught.exception))
             self.assertNotIn("fake_password", rendered)
+
+
+class LoggingConfigurationTests(unittest.TestCase):
+    def test_defaults_without_database_credentials(self):
+        self.assertEqual(load_log_level(None, {}), logging.INFO)
+
+    def test_accepts_known_levels_case_insensitively(self):
+        for name, expected in (("debug", logging.DEBUG), (" INFO ", logging.INFO),
+                               ("WARNING", logging.WARNING), ("ERROR", logging.ERROR),
+                               ("CRITICAL", logging.CRITICAL)):
+            with self.subTest(name=name):
+                self.assertEqual(load_log_level(None, {"LOG_LEVEL": name}), expected)
+
+    def test_unknown_level_does_not_leak_invalid_value(self):
+        with self.assertRaises(ConfigurationError) as caught:
+            load_log_level(None, {"LOG_LEVEL": "fake_password"})
+        self.assertNotIn("fake_password", str(caught.exception))
+
+    def test_process_log_level_overrides_local_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / ".env"
+            path.write_text("LOG_LEVEL=ERROR\n", encoding="utf-8")
+            self.assertEqual(load_log_level(path, {}), logging.ERROR)
+            self.assertEqual(load_log_level(path, {"LOG_LEVEL": "WARNING"}), logging.WARNING)

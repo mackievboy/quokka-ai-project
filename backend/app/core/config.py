@@ -1,5 +1,6 @@
 """Backend-only PostgreSQL configuration; never include credentials in errors."""
 
+import logging
 import math
 import os
 import re
@@ -40,11 +41,10 @@ def _positive_number(values: Mapping[str, str | None], name: str, default: float
     return value
 
 
-def load_database_settings(
+def _read_environment(
     env_file: Path | None = ROOT_ENV_FILE,
     environ: Mapping[str, str] | None = None,
-) -> DatabaseSettings:
-    """Read the local env file without interpolation; process env takes precedence."""
+) -> dict[str, str | None]:
     try:
         values = dict(
             dotenv_values(env_file, encoding="utf-8-sig", interpolate=False)
@@ -54,6 +54,34 @@ def load_database_settings(
     except (OSError, UnicodeError):
         raise ConfigurationError("The backend environment file could not be read.") from None
     values.update(os.environ if environ is None else environ)
+    return values
+
+
+def load_log_level(
+    env_file: Path | None = ROOT_ENV_FILE,
+    environ: Mapping[str, str] | None = None,
+) -> int:
+    """Validate logging configuration without echoing an invalid environment value."""
+    values = _read_environment(env_file, environ)
+    name = (values.get("LOG_LEVEL") or "INFO").strip().upper()
+    levels = {
+        "DEBUG": logging.DEBUG,
+        "INFO": logging.INFO,
+        "WARNING": logging.WARNING,
+        "ERROR": logging.ERROR,
+        "CRITICAL": logging.CRITICAL,
+    }
+    if name not in levels:
+        raise ConfigurationError("LOG_LEVEL must be DEBUG, INFO, WARNING, ERROR or CRITICAL.")
+    return levels[name]
+
+
+def load_database_settings(
+    env_file: Path | None = ROOT_ENV_FILE,
+    environ: Mapping[str, str] | None = None,
+) -> DatabaseSettings:
+    """Read the local env file without interpolation; process env takes precedence."""
+    values = _read_environment(env_file, environ)
     uri = values.get("DATABASE_URL")
     if not uri or not uri.strip():
         raise ConfigurationError("DATABASE_URL is required.")
