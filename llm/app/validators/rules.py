@@ -76,6 +76,8 @@ def check_ad(request: AdRequest, content: AdContent) -> list[Issue]:
     has_free_menu = 0 in menu_prices
     # 쓸 수 있는 가격: 메뉴 가격(0원 제외, 0원은 "무료"로 씀) + 프로모션 글에 적힌 금액
     allowed_prices = {price for price in menu_prices if price} | _prices(promotion)
+    # 프로모션에만 있는 금액. 홍보 문구에는 쓰지 않는다 (포스터 프로모션 줄과 중복, PR #12 이미지 담당 의견).
+    promotion_only_prices = _prices(promotion) - menu_prices
 
     # 내부용 칸: 비어 있지만 않으면 된다
     for field in ("analysis", "concept"):
@@ -95,6 +97,9 @@ def check_ad(request: AdRequest, content: AdContent) -> list[Issue]:
     no_emoji("promo_copy", promo, "홍보 문구")
     if "\n" in promo:
         add("promo_copy", "not_one_line", "홍보 문구는 한 줄이어야 합니다")
+    for price in sorted(_prices(promo) & promotion_only_prices):
+        add("promo_copy", "promotion_amount_in_promo",
+            f"홍보 문구에는 프로모션 금액을 넣지 않습니다 (포스터에 따로 들어감): {price:,}원")
 
     # 인스타그램 게시글
     caption = content.instagram_caption
