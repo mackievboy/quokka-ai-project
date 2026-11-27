@@ -27,8 +27,6 @@ LIMITS = {
     "angle_words": ", ".join(schemas.ANGLE_WORDS),
     "ad_title_max": schemas.AD_TITLE_MAX,
     "promo_copy_max": schemas.PROMO_COPY_MAX,
-    "features_max": schemas.FEATURES_MAX,
-    "feature_max": schemas.FEATURE_MAX,
     "caption_min": schemas.CAPTION_MIN,
     "caption_max": schemas.CAPTION_MAX,
     "caption_head": schemas.CAPTION_HEAD,
@@ -44,7 +42,7 @@ LIMITS = {
 }
 
 MOOD_NONE = "입력 없음 (가게·메뉴·장소를 분석해서 정할 것)"
-DESCRIPTION_NONE = "없음 (메뉴 이름에서 꾸밈말과 특징을 찾을 것)"
+DESCRIPTION_NONE = "없음 (메뉴 이름에서 꾸밈말을 찾을 것)"
 # 광고할 메뉴 가격을 비우면 광고 어디에도 가격을 쓰지 않는다 (2026-11-27 결정).
 # 규칙으로만 막지 않고, 전체 메뉴의 가격도 아예 보여 주지 않는다. 보지 못한 가격은 쓸 수 없다.
 FEATURED_PRICE_NONE = "없음 (광고 어디에도 가격을 쓰지 말 것)"
