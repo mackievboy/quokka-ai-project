@@ -24,11 +24,13 @@ SAMPLE_AD_CONTENT = {
     "landing_intro": "망원한강공원에서 만나는 꿀떡트럭. 국내산 쌀떡으로 만든 치즈 불닭 떡볶이를 맛보세요.",
     "image_prompt": {
         "positive": (
-            "Keep the cheese buldak tteokbokki from the photo centered, preserving its shape, "
-            "colors, composition and any original text, labels or logos on the packaging. "
-            "Warm sunset orange background, soft side light, cozy evening mood."
+            "Empty warm wooden tabletop with a clear space in the center, no food or dishes. "
+            "Warm sunset orange background, soft diffused light, cozy evening mood."
         ),
-        "negative": "advertising text, captions, extra logos, watermark, gibberish text, deformed food, extra dishes",
+        "negative": (
+            "food, dishes, plates, cups, people, hands, advertising text, captions, "
+            "extra logos, watermark, gibberish text"
+        ),
     },
 }
 
