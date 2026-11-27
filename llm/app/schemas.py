@@ -55,8 +55,7 @@ MENUS_MAX = 10  # 출처: 푸드트럭은 메뉴 종류가 많지 않음
 MENU_NAME_MAX = 20  # 화면: 랜딩 "이름 ··· 가격" 한 줄에서 가격(약 7자)을 빼면 12~13자, 길어도 두 줄
 PRICE_MIN = 0  # 출처: 시식·서비스 메뉴 등 0원 메뉴 허용
 PRICE_MAX = 1_000_000  # 출처: 0 하나 더 붙은 오타 방지
-MENU_DESCRIPTION_MAX = 100  # LLM 안전: 강조할 근거는 2~3문장이면 충분
-SIGNATURE_MENUS_MAX = 1  # 화면: 사진과 제목의 중심은 하나여야 LLM 결과가 흔들리지 않음
+MENU_DESCRIPTION_MAX = 100  # LLM 안전: 강조할 근거는 2~3문장이면 충분 (광고할 메뉴의 묘사)
 
 # 입력: 오늘 영업 정보 (사장님 입력)
 PLACE_MAX = 40  # 화면: 지도 핀 카드·랜딩에서 두 줄(20자×2) 안에 끝나도록
@@ -80,6 +79,22 @@ LANDING_INTRO_MAX = 120  # 화면: 20자×6줄, 첫 화면 안에 들어가도�
 PROMPT_POSITIVE_WORDS_MAX = 60  # 이미지 모델: SD 계열은 77토큰 단위로 읽어 길면 뒷부분이 약해짐
 PROMPT_NEGATIVE_WORDS_MAX = 40
 
+# 규칙 단어 (프롬프트 v4, 2026-11-27). system.txt의 $빈칸에 채운다.
+# 한곳에서 정해 두어 이후 검수기(app/validators/)도 같은 목록을 쓰게 한다.
+# 과장 표현: 근거를 확인할 수 없는 최상급·단정 표현
+BANNED_WORDS = ("최고", "1등", "유일", "100%", "최저가", "완벽", "역대급", "무조건")
+# negative 필수 단어 (빈 배경 생성용, 이미지 담당 결정 PR #8)
+# - 빈 배경에 음식·그릇·사람이 생기지 않게: 음식은 원본 사진에서 오려 붙인다.
+# - 새로 생기는 광고 문구·추가 로고를 막는다 (이미지 담당 의견, PR #6).
+# - 잡다한 장면을 막는다: 제품이 주인공. 소품은 가장자리에 1~2개 허용하므로 "props"는 넣지 않는다.
+NEGATIVE_REQUIRED = (
+    "food", "dishes", "plates", "cups", "people", "hands", "clutter",
+    "advertising text", "captions", "extra logos", "watermark", "gibberish text",
+)
+# 이미지 프롬프트에 쓰지 않는 카메라 각도·구도 말.
+# 사장님 사진의 촬영 각도를 알 수 없어서, 배경 각도를 정하면 붙인 음식과 어긋난다.
+ANGLE_WORDS = ("top-down", "overhead", "bird's-eye", "close-up", "eye level", "eye-level", "wide angle", "low angle")
+
 
 # ---------------------------------------------------------------------------
 # 입력 스키마: Backend → LLM
@@ -101,17 +116,15 @@ def _blank_to_none(value: object) -> object:
 
 
 class MenuItem(BaseModel):
+    # 가게 전체 메뉴 (DB). 이름과 가격만 받는다 (2026-11-27 결정).
+    # 묘사·대표 표시는 날마다 정하는 광고할 메뉴(FeaturedMenu)로 옮겼다.
     model_config = _INPUT_CONFIG
 
     name: Annotated[str, Field(min_length=1, max_length=MENU_NAME_MAX)]
     # 가격은 DB에는 필수지만 광고 생성에는 선택이다. 표시 여부는 규칙으로 정한다.
-    price: Annotated[int | None, Field(ge=PRICE_MIN, le=PRICE_MAX)] = None
-    # 강조할 점의 근거. 여기 없는 특징은 지어내지 않는다.
-    description: Annotated[str | None, Field(max_length=MENU_DESCRIPTION_MAX)] = None
-    # 대표 메뉴: 사진과 제목의 중심
-    is_signature: bool = False
-
-    _blank_description = field_validator("description", mode="before")(_blank_to_none)
+    # strict: 정수만 받는다. 기본(lax)은 false→0, true→1, "1000"→1000으로 바꿔 받아
+    # 잘못된 요청이 "무료"·"1원" 같은 허위 가격이 된다 (PR #12 Backend 리뷰).
+    price: Annotated[int | None, Field(strict=True, ge=PRICE_MIN, le=PRICE_MAX)] = None
 
 
 class StoreInfo(BaseModel):
@@ -121,17 +134,27 @@ class StoreInfo(BaseModel):
     category: Annotated[str, Field(min_length=1, max_length=CATEGORY_MAX)]
     menus: Annotated[list[MenuItem], Field(min_length=1, max_length=MENUS_MAX)]
 
-    @model_validator(mode="after")
-    def _check_signature_count(self) -> "StoreInfo":
-        count = sum(menu.is_signature for menu in self.menus)
-        if count > SIGNATURE_MENUS_MAX:
-            raise ValueError(f"대표 메뉴는 최대 {SIGNATURE_MENUS_MAX}개입니다 (현재 {count}개)")
-        return self
+
+class FeaturedMenu(BaseModel):
+    # 오늘 광고할 메뉴 (2026-11-27 결정). 포스터의 제품 이름이자 사진 속 음식.
+    # 사장님이 날마다 정한다. 등록된 메뉴에서 불러오든 직접 쓰든 같은 모양으로 온다.
+    # 전체 메뉴에 없는 이름도 받는다 (예: 팥붕어빵·슈붕어빵을 묶어 "붕어빵"으로 광고).
+    model_config = _INPUT_CONFIG
+
+    name: Annotated[str, Field(min_length=1, max_length=MENU_NAME_MAX)]
+    # 비우면(null·생략) 메뉴 가격을 쓰지 않는다 (다른 메뉴 가격도 포함, 2026-11-27 결정). 0은 무료.
+    # strict: 정수만 받는다. false가 0(무료)으로 바뀌면 숨길 가격까지 드러난다 (PR #12 Backend 리뷰).
+    price: Annotated[int | None, Field(strict=True, ge=PRICE_MIN, le=PRICE_MAX)] = None
+    # 강조할 점의 근거 (선택). 없으면 LLM은 메뉴 이름에서 꾸밈말을 찾는다.
+    description: Annotated[str | None, Field(max_length=MENU_DESCRIPTION_MAX)] = None
+
+    _blank_description = field_validator("description", mode="before")(_blank_to_none)
 
 
 class TodayBusiness(BaseModel):
     model_config = _INPUT_CONFIG
 
+    featured: FeaturedMenu  # 오늘 광고할 메뉴 (필수)
     place: Annotated[str, Field(min_length=1, max_length=PLACE_MAX)]
     # 시간대가 붙은 시각만 받는다 (예: 2026-11-27T17:00:00+09:00).
     # 서버(GCP)와 로컬 PC의 시간대가 달라도 한국 시간이 틀리지 않게 하려는 것이다.
