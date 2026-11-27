@@ -1,0 +1,53 @@
+# 서버 적용 전 검토할 초안. 기존 quokka-comfyui를 자동으로 인수하지 않는다.
+name: quokka-comfyui-deploy
+
+services:
+  comfyui:
+    # 기존 quokka-comfyui:1을 덮어쓰지 않도록 별도 이미지 태그를 사용한다.
+    image: quokka-comfyui:5ea159f-draft
+    build:
+      context: .
+    container_name: quokka-comfyui
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8188:8188"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    volumes:
+      - type: bind
+        source: ${COMFYUI_DATA_DIR:?COMFYUI_DATA_DIR에 실제 서버 데이터 절대 경로를 지정하세요}/input
+        target: /opt/ComfyUI/input
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${COMFYUI_DATA_DIR:?COMFYUI_DATA_DIR에 실제 서버 데이터 절대 경로를 지정하세요}/output
+        target: /opt/ComfyUI/output
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${COMFYUI_DATA_DIR:?COMFYUI_DATA_DIR에 실제 서버 데이터 절대 경로를 지정하세요}/user
+        target: /opt/ComfyUI/user
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${COMFYUI_DATA_DIR:?COMFYUI_DATA_DIR에 실제 서버 데이터 절대 경로를 지정하세요}/custom_nodes
+        target: /opt/ComfyUI/custom_nodes
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${COMFYUI_DATA_DIR:?COMFYUI_DATA_DIR에 실제 서버 데이터 절대 경로를 지정하세요}/models
+        target: /opt/ComfyUI/models
+        bind:
+          create_host_path: false
+    networks:
+      - quokka-app-net
+
+networks:
+  quokka-app-net:
+    external: true
+    name: quokka-app-net
