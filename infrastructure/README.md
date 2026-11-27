@@ -1,0 +1,6 @@
+# 인프라 실행 환경
+
+- [ComfyUI 실행 환경과 배포 초안](comfyui/README.md): 2026-11-27 서버 점검 결과, GPU 조회 오류의 복구 이력, 커밋을 고정한 Dockerfile과 Compose 초안.
+- [테스트 FastAPI 연결 검증](../backend/tests/foodtruck-api-check/README.md): 기존 FastAPI–ComfyUI 배포·연결 검증과 Mock 회귀 테스트.
+
+ComfyUI 배포 초안은 실제 서버에 적용하지 않았다. 실제 백엔드와 이미지 서비스의 업무 API 및 통합 배포 계약은 관련 담당자와 협의한다.
