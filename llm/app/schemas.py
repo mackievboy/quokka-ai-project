@@ -257,3 +257,41 @@ class AdContent(BaseModel):
     # 이미지 팀 전달용
     image_prompt: ImagePrompt = Field(description="글자 없는 광고 베이스 이미지용 프롬프트")
 
+
+# ---------------------------------------------------------------------------
+# API 응답 (POST /generate, baseline 6단계, 2026-11-27)
+#
+# LLM 쪽 초안이다. Backend와 shared/contracts/에서 합의하면 이 모양을 맞춘다.
+# 규칙 위반(issues)이 있어도 성공(200)으로 돌려준다. 결과를 버리지 않고
+# 사장님이 미리보기에서 보고 고치거나 다시 생성하게 한다 (4단계 A안).
+# ---------------------------------------------------------------------------
+
+
+class IssueItem(BaseModel):
+    field: str  # 문제가 있는 칸 (예: "hashtags[2]")
+    code: str  # 문제 종류 고정 이름 (예: "too_long")
+    message: str  # 사람이 읽는 설명
+
+
+class GenerationMeta(BaseModel):
+    # 비용·속도 기록용 (llm/AGENTS.md 실제 호출 기록 규칙)
+    model: str
+    elapsed_seconds: float
+    input_tokens: int
+    output_tokens: int
+
+
+class GenerateResponse(BaseModel):
+    content: AdContent
+    issues: list[IssueItem]
+    meta: GenerationMeta
+
+
+class ErrorDetail(BaseModel):
+    kind: str  # config_error / api_error / incomplete / invalid_output / refusal
+    message: str  # API 키·내부 오류 원문·사장님 입력은 넣지 않는다
+    retryable: bool  # 같은 요청을 다시 보내면 성공할 수도 있는지. 실제 재시도 결정은 Backend가 한다
+
+
+class ErrorResponse(BaseModel):
+    error: ErrorDetail
