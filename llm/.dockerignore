@@ -1,0 +1,14 @@
+# Docker 빌드에서 제외할 파일. Docker는 .gitignore를 보지 않으므로 따로 둔다.
+# 빌드 컨텍스트가 llm/일 때 적용된다 (docker build llm, compose context: ./llm).
+# .gitignore와 달리 "이름/"은 맨 위 폴더에만 맞으므로, 하위 폴더까지 빼려면 **/를 붙인다.
+
+# 비밀값: OPENAI_API_KEY·OPENAI_MODEL은 컨테이너 실행 시 환경변수로 넣는다. 이미지에 넣지 않는다.
+#   예: docker run --env-file llm/.env -p 8001:8001 <이미지>
+**/.env
+**/.env.*
+
+# 로컬 개발 파일 (Windows 가상환경·캐시)
+.venv
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
