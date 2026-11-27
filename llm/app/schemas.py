@@ -1,0 +1,194 @@
+# LLM 서비스의 입력·출력 스키마 (LLM 내부용 초안)
+#
+# - Backend와 주고받는 공식 계약은 shared/contracts/에서 합의한 뒤 이 파일을 맞춘다.
+#   입력 제한값은 Backend DB 칸 크기·Frontend 폼 검사와 같아야 하므로 그때 함께 맞춘다.
+# - 클래스 docstring과 Field description은 OpenAI structured output 요청에 그대로 실려
+#   매 호출 토큰을 쓴다. 개발자용 설명은 이렇게 주석(#)으로 쓰고,
+#   description에는 모델이 알아야 할 말만 짧게 쓴다.
+# - 입력 제한은 API가 받는 순간 이 스키마에서 검사한다.
+#   출력 제한(글자 수·개수·형식·입력과의 일치)은 프롬프트로 안내하고 app/validators/(검수기)에서 검사한다.
+#   출력 스키마는 결과의 "모양"만 정한다.
+
+from datetime import timedelta
+from typing import Annotated
+
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
+
+# ---------------------------------------------------------------------------
+# 제한값 (2026-11-27 결정, 실험하면서 바꿀 수 있음)
+#
+# 글자 수는 모두 공백 포함이다. 이유는 네 가지 중 하나 이상이다.
+#   출처: 값을 처음 만든 곳의 한도
+#   화면: 한 줄 글자 수 ≈ 쓸 수 있는 폭 ÷ 글자 크기 (한글은 한 글자 폭 ≈ 글자 크기)
+#         휴대폰: 폭 360dp - 좌우 여백 16dp×2 = 328dp, 본문 16sp → 한 줄 약 20자
+#         인스타 이미지: 1080px - 좌우 여백 60px×2 = 960px
+#   LLM 안전·비용: 입력이 길면 토큰 비용이 늘고 지시문을 끼워 넣을 공간이 생긴다
+#   플랫폼: 인스타그램 한도 (게시글 2,200자, 해시태그 30개, 피드는 앞부분만 보이고 "더 보기"로 접힘)
+# ---------------------------------------------------------------------------
+
+# 입력: 매장 정보 (DB)
+STORE_NAME_MAX = 30  # 출처: 국세청 상호 등록 한도 (띄어쓰기·영문 병기·괄호 포함 30자)
+CATEGORY_MAX = 10  # 화면: 목록에서 고르는 값이라 짧고, 모바일 한 줄에 들어가도록 넉넉히 10자
+MENUS_MAX = 10  # 출처: 푸드트럭은 메뉴 종류가 많지 않음
+MENU_NAME_MAX = 20  # 화면: 랜딩 "이름 ··· 가격" 한 줄에서 가격(약 7자)을 빼면 12~13자, 길어도 두 줄
+PRICE_MIN = 0  # 출처: 시식·서비스 메뉴 등 0원 메뉴 허용
+PRICE_MAX = 1_000_000  # 출처: 0 하나 더 붙은 오타 방지
+MENU_DESCRIPTION_MAX = 100  # LLM 안전: 강조할 근거는 2~3문장이면 충분
+SIGNATURE_MENUS_MAX = 1  # 화면: 사진과 제목의 중심은 하나여야 LLM 결과가 흔들리지 않음
+
+# 입력: 오늘 영업 정보 (사장님 입력)
+PLACE_MAX = 40  # 화면: 지도 핀 카드·랜딩에서 두 줄(20자×2) 안에 끝나도록
+BUSINESS_HOURS_MAX = timedelta(hours=24)  # 출처: 자정 넘는 영업은 허용, 날짜 잘못 고른 실수는 차단
+MOOD_MAX = 20  # LLM 안전: 프리셋 약 5자, 자유 입력도 10자 안팎. 그보다 길면 지시문일 가능성이 큼
+PROMOTION_MAX = 100  # LLM 안전: 할인·이벤트 2~3개가 들어가는 길이
+
+# 출력 (프롬프트 안내·검수기 검사용. 출력 스키마에는 넣지 않는다)
+AD_TITLE_MAX = 12  # 화면: 포스터 제목 약 80px(가정) → 960÷80 = 12자 한 줄
+PROMO_COPY_MAX = 20  # 화면: 홍보 문구 약 48px(가정) → 960÷48 = 20자 한 줄
+#   ↑ 포스터 글자 크기는 가정값이다. Pillow 합성 담당(이미지 팀)과 맞춰야 한다.
+CAPTION_MIN = 150  # 플랫폼: 너무 짧으면 게시글로서 정보가 부족함
+CAPTION_MAX = 500  # 플랫폼: 한도 2,200자보다 훨씬 짧게, 끝까지 읽히는 길이
+CAPTION_HEAD = 125  # 플랫폼: 가게 이름·장소·시간은 "더 보기"로 접히기 전 앞부분에 둔다
+HASHTAGS_MIN = 5  # 플랫폼: 한도는 30개지만 많으면 스팸처럼 보여 보통 5~10개
+HASHTAGS_MAX = 10
+HASHTAG_MAX = 20  # 화면: '#' 포함 20자, 모바일 한 줄
+LANDING_INTRO_SENTENCES = (2, 3)  # 화면: baseline은 2~3문장. 한 줄(20자)과 비교 실험 예정
+LANDING_INTRO_MAX = 120  # 화면: 20자×6줄, 첫 화면 안에 들어가도록
+PROMPT_POSITIVE_WORDS_MAX = 60  # 이미지 모델: SD 계열은 77토큰 단위로 읽어 길면 뒷부분이 약해짐
+PROMPT_NEGATIVE_WORDS_MAX = 40
+
+
+# ---------------------------------------------------------------------------
+# 입력 스키마: Backend → LLM
+# ---------------------------------------------------------------------------
+
+# 공통 설정
+# - extra="forbid": 스키마에 없는 칸(예: 오타 'promotin')이 오면 조용히 버리지 않고 거부한다.
+#   선택 칸 오타를 버리면 사장님이 적은 할인이 광고에서 말없이 빠진다.
+# - str_strip_whitespace: 앞뒤 공백을 지운다. 공백만 있는 필수 칸은 min_length=1에서 걸린다.
+_INPUT_CONFIG = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+def _blank_to_none(value: object) -> object:
+    # 선택 칸의 빈 문자열("", "   ")을 "없음"(None)으로 통일한다.
+    # 프롬프트 단계에서 ""와 None을 따로 처리하지 않아도 된다.
+    if isinstance(value, str) and not value.strip():
+        return None
+    return value
+
+
+class MenuItem(BaseModel):
+    model_config = _INPUT_CONFIG
+
+    name: Annotated[str, Field(min_length=1, max_length=MENU_NAME_MAX)]
+    # 가격은 DB에는 필수지만 광고 생성에는 선택이다. 표시 여부는 규칙으로 정한다.
+    price: Annotated[int | None, Field(ge=PRICE_MIN, le=PRICE_MAX)] = None
+    # 강조할 점의 근거. 여기 없는 특징은 지어내지 않는다.
+    description: Annotated[str | None, Field(max_length=MENU_DESCRIPTION_MAX)] = None
+    # 대표 메뉴: 사진과 제목의 중심
+    is_signature: bool = False
+
+    _blank_description = field_validator("description", mode="before")(_blank_to_none)
+
+
+class StoreInfo(BaseModel):
+    model_config = _INPUT_CONFIG
+
+    name: Annotated[str, Field(min_length=1, max_length=STORE_NAME_MAX)]
+    category: Annotated[str, Field(min_length=1, max_length=CATEGORY_MAX)]
+    menus: Annotated[list[MenuItem], Field(min_length=1, max_length=MENUS_MAX)]
+
+    @model_validator(mode="after")
+    def _check_signature_count(self) -> "StoreInfo":
+        count = sum(menu.is_signature for menu in self.menus)
+        if count > SIGNATURE_MENUS_MAX:
+            raise ValueError(f"대표 메뉴는 최대 {SIGNATURE_MENUS_MAX}개입니다 (현재 {count}개)")
+        return self
+
+
+class TodayBusiness(BaseModel):
+    model_config = _INPUT_CONFIG
+
+    place: Annotated[str, Field(min_length=1, max_length=PLACE_MAX)]
+    # 시간대가 붙은 시각만 받는다 (예: 2026-11-27T17:00:00+09:00).
+    # 서버(GCP)와 로컬 PC의 시간대가 달라도 한국 시간이 틀리지 않게 하려는 것이다.
+    # 사람이 읽는 형태("11월 27일(금) 17:00~22:00")로 바꾸는 일은 코드가 한다.
+    start_at: AwareDatetime
+    end_at: AwareDatetime
+    # 분위기: 프리셋 선택 또는 자유 입력. LLM에는 같은 문자열로 전달된다.
+    mood: Annotated[str | None, Field(max_length=MOOD_MAX)] = None
+    # 할인·이벤트: 여기 적힌 것만 광고에 쓴다.
+    promotion: Annotated[str | None, Field(max_length=PROMOTION_MAX)] = None
+
+    _blank_optional = field_validator("mood", "promotion", mode="before")(_blank_to_none)
+
+    @model_validator(mode="after")
+    def _check_hours(self) -> "TodayBusiness":
+        duration = self.end_at - self.start_at
+        if duration <= timedelta(0):
+            raise ValueError("종료 시각은 시작 시각보다 뒤여야 합니다")
+        if duration > BUSINESS_HOURS_MAX:
+            raise ValueError("영업 시간은 최대 24시간입니다")
+        return self
+
+
+class AdRequest(BaseModel):
+    model_config = _INPUT_CONFIG
+
+    store: StoreInfo  # 매장 정보 (DB)
+    today: TodayBusiness  # 오늘 영업 정보 (사장님 입력)
+
+
+# ---------------------------------------------------------------------------
+# 출력 스키마: LLM이 만드는 결과 (OpenAI structured output)
+#
+# OpenAI strict 모드 조건: 모든 칸 필수, extra="forbid"(additionalProperties: false).
+# 글자 수 제한은 넣지 않는다. 지켜진다는 보장이 없고, 스키마에서 거부하면 결과가 통째로
+# 버려져 어디가 틀렸는지 알 수 없다. 위 출력 제한값으로 검수기에서 검사한다.
+# ---------------------------------------------------------------------------
+
+
+class ImagePrompt(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    positive: str = Field(description="ComfyUI 긍정 프롬프트(영어). 이미지에 나와야 할 것")
+    negative: str = Field(description="ComfyUI 부정 프롬프트(영어). 이미지에 나오면 안 되는 것")
+
+
+# LLM이 한 번에 만들어 내는 광고 콘텐츠.
+# 필드 순서가 곧 모델이 쓰는 순서다. 분석·콘셉트를 먼저 쓰게 해서 나머지 문구와
+# 이미지 프롬프트가 같은 방향을 따르게 한다 (이전 프로젝트 이미지 실험에서 효과 확인).
+#
+# 포스터 구성 (2026-11-26 팀 결정, 2026-11-27 확정):
+# - ComfyUI는 글자 없는 공통 베이스 이미지를 만든다.
+# - 인스타 포스터: 이미지 팀이 Pillow로 가게 이름, 광고 문구(ad_title + promo_copy),
+#   가격, 장소, 시간을 합성한다. 가격·장소·시간·가게 이름은 입력 데이터를 그대로 쓴다.
+# - 앱 썸네일: 베이스 이미지 또는 원본 사진 (글자 없음)
+# - 랜딩페이지: 베이스 이미지 + 웹 UI 정보
+class AdContent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # 내부용: 사장님·손님에게 보여주지 않는다.
+    analysis: str = Field(description="입력에서 파악한 강조할 점과 그 근거")
+    concept: str = Field(description="광고의 톤, 배경, 조명 방향")
+
+    # 광고 문구 = 광고 제목 + 한 줄 홍보 문구 (포스터에 합성)
+    ad_title: str = Field(description="포스터에 크게 들어갈 짧은 광고 제목")
+    promo_copy: str = Field(description="광고 제목 아래에 들어갈 한 줄 홍보 문구")
+
+    # 인스타그램 (게시 기능은 baseline 이후 구현)
+    instagram_caption: str = Field(description="인스타그램 게시글 본문. 해시태그는 넣지 않는다")
+    hashtags: list[str] = Field(description="해시태그 목록. 각 항목은 #으로 시작")
+
+    # 랜딩페이지
+    landing_intro: str = Field(description="랜딩페이지 소개 문구")
+
+    # 이미지 팀 전달용
+    image_prompt: ImagePrompt = Field(description="글자 없는 광고 베이스 이미지용 프롬프트")
