@@ -55,8 +55,7 @@ MENUS_MAX = 10  # 출처: 푸드트럭은 메뉴 종류가 많지 않음
 MENU_NAME_MAX = 20  # 화면: 랜딩 "이름 ··· 가격" 한 줄에서 가격(약 7자)을 빼면 12~13자, 길어도 두 줄
 PRICE_MIN = 0  # 출처: 시식·서비스 메뉴 등 0원 메뉴 허용
 PRICE_MAX = 1_000_000  # 출처: 0 하나 더 붙은 오타 방지
-MENU_DESCRIPTION_MAX = 100  # LLM 안전: 강조할 근거는 2~3문장이면 충분
-SIGNATURE_MENUS_MAX = 1  # 화면: 사진과 제목의 중심은 하나여야 LLM 결과가 흔들리지 않음
+MENU_DESCRIPTION_MAX = 100  # LLM 안전: 강조할 근거는 2~3문장이면 충분 (광고할 메뉴의 묘사)
 
 # 입력: 오늘 영업 정보 (사장님 입력)
 PLACE_MAX = 40  # 화면: 지도 핀 카드·랜딩에서 두 줄(20자×2) 안에 끝나도록
@@ -67,6 +66,8 @@ PROMOTION_MAX = 100  # LLM 안전: 할인·이벤트 2~3개가 들어가는 길�
 # 출력 (프롬프트 안내·검수기 검사용. 출력 스키마에는 넣지 않는다)
 AD_TITLE_MAX = 12  # 화면: 포스터 제목 약 80px(가정) → 960÷80 = 12자 한 줄
 PROMO_COPY_MAX = 20  # 화면: 홍보 문구 약 48px(가정) → 960÷48 = 20자 한 줄
+FEATURES_MAX = 3  # 화면: 포스터에 짧게 나열하는 특징 (예: 겉바삭·속촉촉·버터향). 많으면 제품보다 글이 눈에 띔
+FEATURE_MAX = 8  # 화면: 특징 하나는 한눈에 읽히는 짧은 말 (예시 "겉바삭" 3자, 여유 두어 8자)
 #   ↑ 포스터 글자 크기는 가정값이다. Pillow 합성 담당(이미지 팀)과 맞춰야 한다.
 CAPTION_MIN = 150  # 플랫폼: 너무 짧으면 게시글로서 정보가 부족함
 CAPTION_MAX = 500  # 플랫폼: 한도 2,200자보다 훨씬 짧게, 끝까지 읽히는 길이
@@ -79,6 +80,22 @@ LANDING_INTRO_SENTENCES = (2, 3)  # 화면: baseline은 2~3문장. 한 줄(20자
 LANDING_INTRO_MAX = 120  # 화면: 20자×6줄, 첫 화면 안에 들어가도록
 PROMPT_POSITIVE_WORDS_MAX = 60  # 이미지 모델: SD 계열은 77토큰 단위로 읽어 길면 뒷부분이 약해짐
 PROMPT_NEGATIVE_WORDS_MAX = 40
+
+# 규칙 단어 (프롬프트 v4, 2026-11-27). system.txt의 $빈칸에 채운다.
+# 한곳에서 정해 두어 이후 검수기(app/validators/)도 같은 목록을 쓰게 한다.
+# 과장 표현: 근거를 확인할 수 없는 최상급·단정 표현
+BANNED_WORDS = ("최고", "1등", "유일", "100%", "최저가", "완벽", "역대급", "무조건")
+# negative 필수 단어 (빈 배경 생성용, 이미지 담당 결정 PR #8)
+# - 빈 배경에 음식·그릇·사람이 생기지 않게: 음식은 원본 사진에서 오려 붙인다.
+# - 새로 생기는 광고 문구·추가 로고를 막는다 (이미지 담당 의견, PR #6).
+# - 잡다한 장면을 막는다: 제품이 주인공. 소품은 가장자리에 1~2개 허용하므로 "props"는 넣지 않는다.
+NEGATIVE_REQUIRED = (
+    "food", "dishes", "plates", "cups", "people", "hands", "clutter",
+    "advertising text", "captions", "extra logos", "watermark", "gibberish text",
+)
+# 이미지 프롬프트에 쓰지 않는 카메라 각도·구도 말.
+# 사장님 사진의 촬영 각도를 알 수 없어서, 배경 각도를 정하면 붙인 음식과 어긋난다.
+ANGLE_WORDS = ("top-down", "overhead", "bird's-eye", "close-up", "eye level", "eye-level", "wide angle", "low angle")
 
 
 # ---------------------------------------------------------------------------
@@ -101,17 +118,13 @@ def _blank_to_none(value: object) -> object:
 
 
 class MenuItem(BaseModel):
+    # 가게 전체 메뉴 (DB). 이름과 가격만 받는다 (2026-11-27 결정).
+    # 묘사·대표 표시는 날마다 정하는 광고할 메뉴(FeaturedMenu)로 옮겼다.
     model_config = _INPUT_CONFIG
 
     name: Annotated[str, Field(min_length=1, max_length=MENU_NAME_MAX)]
     # 가격은 DB에는 필수지만 광고 생성에는 선택이다. 표시 여부는 규칙으로 정한다.
     price: Annotated[int | None, Field(ge=PRICE_MIN, le=PRICE_MAX)] = None
-    # 강조할 점의 근거. 여기 없는 특징은 지어내지 않는다.
-    description: Annotated[str | None, Field(max_length=MENU_DESCRIPTION_MAX)] = None
-    # 대표 메뉴: 사진과 제목의 중심
-    is_signature: bool = False
-
-    _blank_description = field_validator("description", mode="before")(_blank_to_none)
 
 
 class StoreInfo(BaseModel):
@@ -121,17 +134,26 @@ class StoreInfo(BaseModel):
     category: Annotated[str, Field(min_length=1, max_length=CATEGORY_MAX)]
     menus: Annotated[list[MenuItem], Field(min_length=1, max_length=MENUS_MAX)]
 
-    @model_validator(mode="after")
-    def _check_signature_count(self) -> "StoreInfo":
-        count = sum(menu.is_signature for menu in self.menus)
-        if count > SIGNATURE_MENUS_MAX:
-            raise ValueError(f"대표 메뉴는 최대 {SIGNATURE_MENUS_MAX}개입니다 (현재 {count}개)")
-        return self
+
+class FeaturedMenu(BaseModel):
+    # 오늘 광고할 메뉴 (2026-11-27 결정). 포스터의 제품 이름이자 사진 속 음식.
+    # 사장님이 날마다 정한다. 등록된 메뉴에서 불러오든 직접 쓰든 같은 모양으로 온다.
+    # 전체 메뉴에 없는 이름도 받는다 (예: 팥붕어빵·슈붕어빵을 묶어 "붕어빵"으로 광고).
+    model_config = _INPUT_CONFIG
+
+    name: Annotated[str, Field(min_length=1, max_length=MENU_NAME_MAX)]
+    # 비우면 광고 어디에도 가격을 쓰지 않는다 (다른 메뉴 가격도 포함, 2026-11-27 결정).
+    price: Annotated[int | None, Field(ge=PRICE_MIN, le=PRICE_MAX)] = None
+    # 강조할 점의 근거 (선택). 없으면 LLM은 메뉴 이름에서 꾸밈말·특징을 찾는다.
+    description: Annotated[str | None, Field(max_length=MENU_DESCRIPTION_MAX)] = None
+
+    _blank_description = field_validator("description", mode="before")(_blank_to_none)
 
 
 class TodayBusiness(BaseModel):
     model_config = _INPUT_CONFIG
 
+    featured: FeaturedMenu  # 오늘 광고할 메뉴 (필수)
     place: Annotated[str, Field(min_length=1, max_length=PLACE_MAX)]
     # 시간대가 붙은 시각만 받는다 (예: 2026-11-27T17:00:00+09:00).
     # 서버(GCP)와 로컬 PC의 시간대가 달라도 한국 시간이 틀리지 않게 하려는 것이다.
@@ -198,6 +220,9 @@ class AdContent(BaseModel):
     # 광고 문구 = 광고 제목 + 한 줄 홍보 문구 (포스터에 합성)
     ad_title: str = Field(description="포스터에 크게 들어갈 짧은 광고 제목")
     promo_copy: str = Field(description="광고 제목 아래에 들어갈 한 줄 홍보 문구")
+    # 포스터에 짧게 나열하는 제품 특징 (2026-11-27 추가, 프롬프트 v4).
+    # 광고할 메뉴의 이름(먼저)과 묘사(있으면)에 근거한다. 개수·길이는 검수기에서 검사한다.
+    features: list[str] = Field(description="광고할 메뉴의 이름과 묘사에 근거한 짧은 제품 특징. 찾을 것이 없으면 빈 목록")
 
     # 인스타그램 (게시 기능은 baseline 이후 구현)
     instagram_caption: str = Field(description="인스타그램 게시글 본문. 해시태그는 넣지 않는다")

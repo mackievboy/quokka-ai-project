@@ -20,10 +20,15 @@ PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 KST = timezone(timedelta(hours=9), "KST")
 WEEKDAYS = "월화수목금토일"
 
-# system.txt의 $빈칸에 채울 제한값. 숫자는 schemas.py 상수 한곳에서만 정한다.
+# system.txt의 $빈칸에 채울 값. 숫자와 규칙 단어는 schemas.py 상수 한곳에서만 정한다.
 LIMITS = {
+    "banned_words": ", ".join(schemas.BANNED_WORDS),
+    "negative_required": ", ".join(schemas.NEGATIVE_REQUIRED),
+    "angle_words": ", ".join(schemas.ANGLE_WORDS),
     "ad_title_max": schemas.AD_TITLE_MAX,
     "promo_copy_max": schemas.PROMO_COPY_MAX,
+    "features_max": schemas.FEATURES_MAX,
+    "feature_max": schemas.FEATURE_MAX,
     "caption_min": schemas.CAPTION_MIN,
     "caption_max": schemas.CAPTION_MAX,
     "caption_head": schemas.CAPTION_HEAD,
@@ -39,6 +44,10 @@ LIMITS = {
 }
 
 MOOD_NONE = "입력 없음 (가게·메뉴·장소를 분석해서 정할 것)"
+DESCRIPTION_NONE = "없음 (메뉴 이름에서 꾸밈말과 특징을 찾을 것)"
+# 광고할 메뉴 가격을 비우면 광고 어디에도 가격을 쓰지 않는다 (2026-11-27 결정).
+# 규칙으로만 막지 않고, 전체 메뉴의 가격도 아예 보여 주지 않는다. 보지 못한 가격은 쓸 수 없다.
+FEATURED_PRICE_NONE = "없음 (광고 어디에도 가격을 쓰지 말 것)"
 PROMOTION_NONE = "없음"  # system.txt: 프로모션이 "없음"이면 할인·이벤트를 언급하지 않는다
 
 
@@ -68,11 +77,10 @@ def _format_price(price: int | None) -> str:
     return f"{price:,}원"
 
 
-def _format_menu(menu: MenuItem) -> str:
-    parts = [_clean(menu.name) + (" [대표]" if menu.is_signature else ""), _format_price(menu.price)]
-    if menu.description:
-        parts.append("묘사: " + _clean(menu.description))
-    return "- " + " | ".join(parts)
+def _format_menu(menu: MenuItem, *, show_price: bool) -> str:
+    if not show_price:
+        return f"- {_clean(menu.name)}"
+    return f"- {_clean(menu.name)} | {_format_price(menu.price)}"
 
 
 def _format_day(moment: datetime) -> str:
@@ -96,10 +104,15 @@ def render_prompts(request: AdRequest) -> Prompts:
     빈칸이 남은 프롬프트가 OpenAI로 나가지 않게 하려는 것이다.
     """
     system = Template(_load("system.txt")).substitute(LIMITS)
+    featured = request.today.featured
+    show_prices = featured.price is not None
     user = Template(_load("user.txt")).substitute(
         store_name=_clean(request.store.name),
         category=_clean(request.store.category),
-        menus="\n".join(_format_menu(menu) for menu in request.store.menus),
+        menus="\n".join(_format_menu(menu, show_price=show_prices) for menu in request.store.menus),
+        featured_name=_clean(featured.name),
+        featured_price=_format_price(featured.price) if show_prices else FEATURED_PRICE_NONE,
+        featured_description=_clean(featured.description) if featured.description else DESCRIPTION_NONE,
         place=_clean(request.today.place),
         hours=_format_hours(request.today),
         mood=_clean(request.today.mood) if request.today.mood else MOOD_NONE,
