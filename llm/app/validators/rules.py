@@ -1,0 +1,200 @@
+"""규칙 검사: 생성 결과(AdContent)의 내용이 규칙을 지켰는지 코드로 확인한다 (AI 사용 안 함).
+
+- 모양(칸·타입) 검사는 generate_ad()가 이미 했다. 여기서는 내용만 본다.
+- 규칙은 prompts/system.txt에 쓴 것을 그대로 옮겼고, 숫자·단어는 schemas.py 상수를 쓴다.
+- 문제가 있으면 Issue 목록을 돌려준다. 결과를 버리지 않고 함께 돌려주어
+  사장님이 미리보기에서 보고 직접 고치거나 다시 생성하게 한다 (2026-11-27 결정, A안).
+- 한계: "줄 서서 먹는 집"처럼 목록에 없는 과장·근거 없는 주장은 잡지 못한다.
+"""
+
+from dataclasses import dataclass
+
+import regex
+
+from app import schemas
+from app.schemas import KST, AdContent, AdRequest
+from app.validators.text import char_count, emoji_count, has_emoji, head
+
+# 1,000원 / 6000원 / 6,000 원
+_PRICE = regex.compile(r"(\d{1,3}(?:,\d{3})+|\d+)\s*원")
+# 17:00
+_TIME = regex.compile(r"\d{1,2}:\d{2}")
+# 글자·숫자만 남기기 (띄어쓰기·기호 제거). 해시태그와 가게 이름·장소 비교에 쓴다.
+_NOT_WORD = regex.compile(r"[^\p{L}\p{N}]+")
+# 문장 끝 (대략적인 문장 세기)
+_SENTENCE_END = regex.compile(r"[.!?。…]+")
+_HANGUL = regex.compile(r"\p{Hangul}")
+
+# 장소·가게 이름 태그로 인정할 최소 글자 수. "#망"처럼 한 글자 태그로 통과하지 않게 한다.
+_TAG_BODY_MIN = 2
+
+
+@dataclass(frozen=True)
+class Issue:
+    field: str  # 문제가 있는 칸 (예: "hashtags[2]")
+    code: str  # 문제 종류 (예: "too_long"). 화면·통계에서 쓸 고정 이름
+    message: str  # 사람이 읽는 설명
+
+
+def _normalize(text: str) -> str:
+    return _NOT_WORD.sub("", text).lower()
+
+
+def _prices(text: str) -> set[int]:
+    return {int(match.replace(",", "")) for match in _PRICE.findall(text)}
+
+
+def check_ad(request: AdRequest, content: AdContent) -> list[Issue]:
+    """생성 결과가 규칙을 지켰는지 검사한다. 문제가 없으면 빈 목록."""
+    issues: list[Issue] = []
+
+    def add(field: str, code: str, message: str) -> None:
+        issues.append(Issue(field, code, message))
+
+    def length(field: str, text: str, low: int, high: int, name: str) -> None:
+        count = char_count(text)
+        if count < low:
+            add(field, "too_short" if count else "empty", f"{name}: {low}자 이상이어야 합니다 (현재 {count}자)")
+        elif count > high:
+            add(field, "too_long", f"{name}: {high}자 이내여야 합니다 (현재 {count}자)")
+
+    def no_emoji(field: str, text: str, name: str) -> None:
+        if has_emoji(text):
+            add(field, "emoji_not_allowed", f"{name}에는 이모지를 쓸 수 없습니다")
+
+    store = request.store
+    today = request.today
+    featured = today.featured
+    promotion = today.promotion or ""
+    # 광고할 메뉴 가격을 비우면 광고 어디에도 가격을 쓰지 않는다 (다른 메뉴 가격·0원 메뉴의 "무료" 포함).
+    # 프로모션에 사장님이 직접 적은 금액(묶음 가격 등)만은 허용한다.
+    show_prices = featured.price is not None
+    if show_prices:
+        menu_prices = {menu.price for menu in store.menus if menu.price is not None} | {featured.price}
+    else:
+        menu_prices = set()
+    has_free_menu = 0 in menu_prices
+    # 쓸 수 있는 가격: 메뉴 가격(0원 제외, 0원은 "무료"로 씀) + 프로모션 글에 적힌 금액
+    allowed_prices = {price for price in menu_prices if price} | _prices(promotion)
+
+    # 내부용 칸: 비어 있지만 않으면 된다
+    for field in ("analysis", "concept"):
+        if not getattr(content, field).strip():
+            add(field, "empty", f"{field} 칸이 비어 있습니다")
+
+    # 광고 제목
+    title = content.ad_title
+    length("ad_title", title, 1, schemas.AD_TITLE_MAX, "광고 제목")
+    no_emoji("ad_title", title, "광고 제목")
+    if _PRICE.search(title) or _TIME.search(title):
+        add("ad_title", "price_or_time_in_title", "광고 제목에는 가격·시간을 넣지 않습니다 (포스터에 따로 들어감)")
+
+    # 홍보 문구
+    promo = content.promo_copy
+    length("promo_copy", promo, 1, schemas.PROMO_COPY_MAX, "홍보 문구")
+    no_emoji("promo_copy", promo, "홍보 문구")
+    if "\n" in promo:
+        add("promo_copy", "not_one_line", "홍보 문구는 한 줄이어야 합니다")
+
+    # 인스타그램 게시글
+    caption = content.instagram_caption
+    length("instagram_caption", caption, schemas.CAPTION_MIN, schemas.CAPTION_MAX, "인스타그램 게시글")
+    emojis = emoji_count(caption)
+    if emojis > schemas.CAPTION_EMOJI_MAX:
+        add("instagram_caption", "too_many_emoji", f"이모지는 {schemas.CAPTION_EMOJI_MAX}개 이내 (현재 {emojis}개)")
+    if "#" in caption:
+        add("instagram_caption", "hashtag_in_caption", "게시글 본문에는 해시태그를 넣지 않습니다")
+    # 앞 125자 안에 가게 이름·장소·시간 ("더 보기"로 접히기 전)
+    # 가게 이름·장소는 띄어쓰기·기호를 빼고 비교하고, 시각은 "17:00" 형태 그대로 찾는다.
+    # (시각까지 기호를 빼면 "17:00"이 "17,000원"의 "17000"과 섞일 수 있다)
+    caption_head = head(caption, schemas.CAPTION_HEAD)
+    caption_head_key = _normalize(caption_head)
+    for name, value, found in (
+        ("가게 이름", store.name, _normalize(store.name) in caption_head_key),
+        ("장소", today.place, _normalize(today.place) in caption_head_key),
+        ("시작 시각", f"{today.start_at.astimezone(KST):%H:%M}", f"{today.start_at.astimezone(KST):%H:%M}" in caption_head),
+        ("종료 시각", f"{today.end_at.astimezone(KST):%H:%M}", f"{today.end_at.astimezone(KST):%H:%M}" in caption_head),
+    ):
+        if not found:
+            add("instagram_caption", "missing_in_head",
+                f"게시글 앞 {schemas.CAPTION_HEAD}자 안에 {name}({value})이(가) 없습니다")
+
+    # 해시태그
+    tags = content.hashtags
+    if not schemas.HASHTAGS_MIN <= len(tags) <= schemas.HASHTAGS_MAX:
+        add("hashtags", "tag_count",
+            f"해시태그는 {schemas.HASHTAGS_MIN}~{schemas.HASHTAGS_MAX}개 (현재 {len(tags)}개)")
+    bodies: list[str] = []
+    for index, tag in enumerate(tags):
+        field = f"hashtags[{index}]"
+        if not tag.startswith("#") or tag.count("#") != 1 or len(tag) < 2:
+            add(field, "bad_tag_format", f"해시태그는 #으로 시작하는 태그 하나여야 합니다 ({tag!r})")
+        if regex.search(r"\s", tag):
+            add(field, "space_in_tag", f"해시태그에 띄어쓰기가 있습니다 ({tag!r})")
+        if char_count(tag) > schemas.HASHTAG_MAX:
+            add(field, "too_long", f"해시태그는 # 포함 {schemas.HASHTAG_MAX}자 이내 (현재 {char_count(tag)}자)")
+        no_emoji(field, tag, "해시태그")
+        bodies.append(_normalize(tag))
+    if len(set(bodies)) != len(bodies):
+        add("hashtags", "duplicate_tag", "같은 해시태그가 반복됩니다")
+    store_key, place_key, category_key = _normalize(store.name), _normalize(today.place), _normalize(store.category)
+    if not any(len(body) >= _TAG_BODY_MIN and body in store_key for body in bodies) and store_key not in bodies:
+        add("hashtags", "missing_store_tag", "가게 이름 태그가 없습니다")
+    if not any(len(body) >= _TAG_BODY_MIN and body in place_key for body in bodies):
+        add("hashtags", "missing_place_tag", "장소 태그가 없습니다 (장소 글에 있는 지명으로)")
+    if not any(category_key in body for body in bodies):
+        add("hashtags", "missing_category_tag", f"카테고리 태그가 없습니다 ({store.category})")
+
+    # 랜딩페이지 소개 문구
+    landing = content.landing_intro
+    length("landing_intro", landing, 1, schemas.LANDING_INTRO_MAX, "랜딩 소개 문구")
+    sentences = [part for part in _SENTENCE_END.split(landing) if part.strip()]
+    low, high = schemas.LANDING_INTRO_SENTENCES
+    if landing.strip() and not low <= len(sentences) <= high:
+        add("landing_intro", "sentence_count", f"랜딩 소개 문구는 {low}~{high}문장 (현재 약 {len(sentences)}문장)")
+
+    # 이미지 프롬프트
+    prompt = content.image_prompt
+    for field, text, word_max in (
+        ("image_prompt.positive", prompt.positive, schemas.PROMPT_POSITIVE_WORDS_MAX),
+        ("image_prompt.negative", prompt.negative, schemas.PROMPT_NEGATIVE_WORDS_MAX),
+    ):
+        words = len(text.split())
+        if words == 0:
+            add(field, "empty", "이미지 프롬프트가 비어 있습니다")
+        elif words > word_max:
+            add(field, "too_many_words", f"{word_max}단어 이내 (현재 {words}단어)")
+        if _HANGUL.search(text):
+            add(field, "not_english", "이미지 프롬프트는 영어로 씁니다")
+    positive = prompt.positive.lower()
+    angles = [word for word in schemas.ANGLE_WORDS if word in positive]
+    if angles:
+        add("image_prompt.positive", "camera_angle",
+            f"카메라 각도·구도는 쓰지 않습니다 (사진과 어긋남): {', '.join(angles)}")
+    negative = prompt.negative.lower()
+    missing = [word for word in schemas.NEGATIVE_REQUIRED if word not in negative]
+    if missing:
+        add("image_prompt.negative", "missing_required", f"negative 필수 단어가 없습니다: {', '.join(missing)}")
+
+    # 사실 규칙: 사장님·손님에게 보이는 글 전체
+    visible = {
+        "ad_title": title,
+        "promo_copy": promo,
+        "instagram_caption": caption,
+        "landing_intro": landing,
+        "hashtags": " ".join(tags),
+    }
+    for field, text in visible.items():
+        for word in schemas.BANNED_WORDS + schemas.COMPARISON_WORDS:
+            if word in text:
+                add(field, "exaggeration", f"과장·비교 표현을 쓸 수 없습니다: {word}")
+        for price in sorted(_prices(text) - allowed_prices):
+            add(field, "price_mismatch", f"입력에 없는 가격입니다: {price:,}원")
+        for word in schemas.PROMOTION_WORDS:
+            if word not in text:
+                continue
+            if word in promotion or (word == "무료" and has_free_menu):
+                continue
+            add(field, "unsupported_promotion", f"프로모션 칸에 없는 할인·이벤트 표현입니다: {word}")
+
+    return issues
