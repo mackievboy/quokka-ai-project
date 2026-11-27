@@ -150,7 +150,9 @@ class MenuItem(BaseModel):
 
     name: Annotated[str, Field(min_length=1), _chars(MENU_NAME_MAX, emoji=False)]
     # 가격은 DB에는 필수지만 광고 생성에는 선택이다. 표시 여부는 규칙으로 정한다.
-    price: Annotated[int | None, Field(ge=PRICE_MIN, le=PRICE_MAX)] = None
+    # strict: 정수만 받는다. 기본(lax)은 false→0, true→1, "1000"→1000으로 바꿔 받아
+    # 잘못된 요청이 "무료"·"1원" 같은 허위 가격이 된다 (PR #12 Backend 리뷰).
+    price: Annotated[int | None, Field(strict=True, ge=PRICE_MIN, le=PRICE_MAX)] = None
 
 
 class StoreInfo(BaseModel):
@@ -168,8 +170,9 @@ class FeaturedMenu(BaseModel):
     model_config = _INPUT_CONFIG
 
     name: Annotated[str, Field(min_length=1), _chars(MENU_NAME_MAX, emoji=False)]
-    # 비우면 광고 어디에도 가격을 쓰지 않는다 (다른 메뉴 가격도 포함, 2026-11-27 결정).
-    price: Annotated[int | None, Field(ge=PRICE_MIN, le=PRICE_MAX)] = None
+    # 비우면(null·생략) 메뉴 가격을 쓰지 않는다 (다른 메뉴 가격도 포함, 2026-11-27 결정). 0은 무료.
+    # strict: 정수만 받는다. false가 0(무료)으로 바뀌면 숨길 가격까지 드러난다 (PR #12 Backend 리뷰).
+    price: Annotated[int | None, Field(strict=True, ge=PRICE_MIN, le=PRICE_MAX)] = None
     # 강조할 점의 근거 (선택). 없으면 LLM은 메뉴 이름에서 꾸밈말을 찾는다.
     description: Annotated[str | None, _chars(MENU_DESCRIPTION_MAX)] = None
 
