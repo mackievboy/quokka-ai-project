@@ -5,8 +5,9 @@ Python 3.12·FastAPI 앱 생성·환경 설정·로그·DB 자원 관리·검증
 실행 경로를 유지한다. 설정 검증과 DB 연결은 lifespan 진입 시 수행한다.
 
 Supabase PostgreSQL에는 `asyncpg`로 접속한다. 앱 시작 시 읽기 전용
-`SELECT 1`을 확인하고 종료 시 풀을 정리한다. 업무 테이블·JWT 검증·매장 인가·RLS는
-아직 구현되지 않았다. 현재 풀의 기본 트랜잭션은 읽기 전용이며 사용자 API에 연결하지 않는다.
+`SELECT 1`을 확인하고 종료 시 풀을 정리한다. JWT 검증기와 인증 의존성은 독립 모듈로 제공한다.
+업무 테이블·보호 API·매장 인가·RLS는 아직 구현되지 않았다.
+현재 풀의 기본 트랜잭션은 읽기 전용이며 사용자 API에 연결하지 않는다.
 
 ## 의존성과 실행
 
@@ -23,13 +24,15 @@ Linux에서는 `python3.12 -m venv backend/.venv`와 `.venv/bin/python`을 사�
 Backend Dockerfile도 `python:3.12-slim`을 사용한다. 다른 서비스의 환경은 변경하지 않는다.
 
 직접 의존성은 현재 Python 3.12에서 검증한 FastAPI 0.165.0, Uvicorn 0.54.0,
-asyncpg 0.31.0, python-dotenv 1.2.1로 고정한다. 테스트용 HTTPX는 0.28.1이다.
+asyncpg 0.31.0, python-dotenv 1.2.1, PyJWT[crypto] 2.15.1, HTTPX 0.28.1로 고정한다.
 이 버전은 Backend 범위의 기준이며 팀 전체 lock 도구·정책을 확정하지 않는다.
 전이 의존성 전체 lock은 아직 없으므로 설치 시점에 따라 달라질 수 있고 `pip check`로 확인한다.
 
 `asyncpg==0.31.0`은 비동기 SQL·트랜잭션·연결 풀을 한 라이브러리로 제공한다.
 동기 드라이버의 스레드 실행이나 ORM 도입 없이 연결부터 검증하기 위해 선택했다.
-`python-dotenv==1.2.1`은 로컬 설정 로딩, 개발용 `httpx`는 FastAPI TestClient에 사용한다.
+`python-dotenv==1.2.1`은 로컬 설정 로딩에 사용한다. PyJWT의 암호화 확장은 비대칭 서명 검증에,
+HTTPX는 비동기 JWKS 조회와 FastAPI 테스트에 사용한다. 직접 암호화 구현이나 동기 키 조회를
+추가하지 않고 검증된 라이브러리를 사용한다. 이 의존성은 Backend 안에만 적용한다.
 
 ## 설정
 
@@ -87,6 +90,54 @@ cd backend
 .venv/Scripts/python.exe -m app.core.database
 ```
 
+## JWT 인증 기반
+
+[합의 기록과 후속 협의](docs/auth-decisions.md)에 PR #10의 승인·종료 상태와 구현 경계를 기록했다.
+Frontend가 전달한 Supabase Access Token의 서명을 검증하며 로그인·토큰 발급은 Supabase Auth의 책임이다.
+현재 앱은 검증기를 자동 생성하거나 보호 라우터를 활성화하지 않는다. 기존 앱 시작에 JWT 설정이
+추가로 필수가 되는 것은 아니며, 아래 설정은 `load_jwt_settings()`를 호출할 때 필요하다.
+
+| 변수 | 검증기에서 필수 | 의미 |
+|---|---|---|
+| `SUPABASE_URL` | 예 | 프로젝트의 HTTPS origin. 경로·인증정보·query를 넣지 않는다. |
+| `SUPABASE_JWT_AUDIENCE` | 예 | 실제 Access Token에 기대하는 audience 한 개. 자동 추정하지 않는다. |
+| `SUPABASE_JWT_ALGORITHMS` | 예 | 실제 서명 방식. ES256 또는 RS256, 전환 시 명시적 쉼표 목록. |
+| `SUPABASE_JWT_ISSUER` | 아니오 | 기본은 프로젝트 URL + `/auth/v1`. 실제 발급자와 정확히 일치해야 한다. |
+| `SUPABASE_JWKS_URL` | 아니오 | 기본은 프로젝트 URL + `/auth/v1/.well-known/jwks.json`. 같은 HTTPS origin과 해당 경로만 허용한다. |
+
+실제 audience·알고리즘은 프로젝트 인증 설정을 확인해 제공해야 한다. 토큰이나 JWKS에 적힌 값을
+허용 정책으로 자동 채택하지 않는다. Publishable Key·Secret Key·DB 비밀번호는 JWT 검증에 사용하지 않는다.
+공용 `.env.example`과 실제 `.env`는 이번 작업에서 변경하지 않았다.
+
+Backend 작업 경로에서의 내부 사용 예시는 다음과 같다. `access_token`은 호출자가 받은 입력이며
+예제에 실제 값을 넣거나 결과·토큰을 로그로 출력하지 않는다.
+
+```python
+from app.core.config import load_jwt_settings
+from app.security.jwt import jwt_verifier
+
+async def verify_input(access_token: str):
+    async with jwt_verifier(load_jwt_settings()) as verifier:
+        return await verifier.verify(access_token)
+```
+
+위 예시는 한 번의 검증과 자원 해제만 보여준다. 실제 앱에서는 컨텍스트를 lifespan당 한 번 열어
+HTTP 클라이언트와 키 캐시를 요청 간 재사용하고 종료 시 닫는다. import 시에는 외부 연결이 없다.
+
+`authentication_dependency(verifier)`는 단일 Authorization Bearer 헤더만 읽는다.
+query·쿠키·body의 사용자 ID로 인증하지 않는다. `AuthenticatedUser`에는 검증된 UUID와 만료만 담고
+사용자 메타데이터·토큰·매장·관리자 권한은 담지 않는다.
+
+`MissingAccessToken`, `InvalidAccessToken`, `AuthenticationUnavailable`은 내부 예외다.
+키 조회 장애를 잘못된 토큰과 구분하며 실제 API의 HTTP 상태·오류 응답 변환은 별도 계약으로 연결한다.
+의존성을 그대로 라우터에 추가하는 것만으로 HTTP 오류 처리가 완성되지는 않는다.
+
+키 캐시는 기본 300초, 재조회 간격 30초, 전체 조회 제한 5초다. 응답은 최대 64 KiB·64개 키이며
+압축·리다이렉트·외부 키 헤더는 거부한다. TLS 검증은 켜져 있고 프록시 환경변수를 자동 사용하지 않는다.
+JWT는 최대 16 KiB, ES256·RS256만 지원한다. 만료·위조·다른 issuer/audience·필수 claim 누락을 거부한다.
+새 키는 재조회 간격 동안 거부될 수 있고, 폐기된 키는 캐시 갱신까지 남을 수 있다.
+만료된 캐시로 조회 장애를 우회하지 않는다. 로그아웃의 즉시 토큰 폐기·매장 인가·RLS는 별도 작업이다.
+
 ## 검증
 
 `backend/`를 작업 경로로 실행한다. 단위 테스트는 `.env`와 외부 DB를 사용하지 않는다.
@@ -121,7 +172,7 @@ Python 기준 불일치는 종료 코드 2, 테스트·의존성 실패는 해�
 현재 `/health`는 앱 생존 확인이며 응답은 `{"status":"ok"}`다. 매 요청 DB를 검사하지 않는다.
 앱 시작 시 설정·DB 점검이 실패하면 시작 자체가 실패한다.
 
-2026-11-27 baseline 검증: Python 3.12.10에서 백엔드 단위 테스트 34개와
+2026-11-27 JWT 기반 포함 검증: Python 3.12.10에서 백엔드 단위 테스트 62개와
 기존 ComfyUI 테스트 7개, `pip check`가 통과했다.
 테스트는 Python 표준 라이브러리 `unittest`를 사용한다. 설치된 Starlette에서 기존 HTTPX
 TestClient 사용의 deprecation 경고가 발생하지만 테스트 실패는 아니다.
@@ -130,7 +181,8 @@ TestClient 사용의 deprecation 경고가 발생하지만 테스트 실패는 �
 Python 3.12.10에서 TLS 인증서·호스트 검증, DB 인증 및 읽기 전용 `SELECT 1`이 통과했다.
 검증 실행기는 로컬 격리 환경 `.venv/python312-env/Scripts/python.exe`였다.
 `.env`·DB 데이터는 변경하지 않았으며, RLS·사용자 권한 검증은 수행하지 않았다.
-이번 baseline 검증에서는 실제 DB·외부 API를 호출하지 않았다.
+이번 검증에서는 실제 DB·외부 API를 호출하지 않았다. JWT 테스트는 테스트 중 생성한 가짜 EC·RSA 키와
+Mock HTTP를 사용한다. 실제 Supabase 토큰·카카오 로그인·배포 환경 CORS는 아직 검증하지 않았다.
 
 ## Docker 실행
 
@@ -152,10 +204,11 @@ Dockerfile·복사 범위·CA 경로만 정적으로 확인했으며 통합 실�
 ## 남은 권한 작업
 
 Supabase API 키는 SQL 연결에 사용하지 않는다. 사용자 JWT는 PostgreSQL에 자동 전달되지 않는다.
-일반 점주 요청에 이 풀을 연결하기 전에 JWT 검증·매장 인가·최소 권한 DB 역할·RLS 사용자 문맥을
+일반 점주 요청에 이 풀을 연결하기 전에 JWT 검증기를 보호 API에 연결하고 매장 인가·최소 권한 DB 역할·RLS 사용자 문맥을
 합의하고 구현해야 한다. 연결 성공만으로 RLS가 적용되었다고 판단하지 않는다.
 테이블·정책·Migration·공통 API 계약은 이번 구현 범위에 포함하지 않는다.
 
-인증 전달 방식은 [협의 Draft PR #10](https://github.com/mackievboy/quokka-ai-project/pull/10)에서
-별도로 검토한다. 이 baseline은 Bearer/쿠키·갱신·CORS·공통 응답 형식을 구현하거나 확정하지 않는다.
+인증 전달은 [PR #10](https://github.com/mackievboy/quokka-ai-project/pull/10)의 Bearer 방향으로 진행한다.
+승인·추가 확인과 남은 항목은 [합의 기록](docs/auth-decisions.md)을 따른다.
+브라우저 토큰 저장·갱신·로그아웃·CORS·공통 응답 형식과 실제 업무 API 연결은 후속 협의 대상이다.
 CI·공용 `.env.example`·루트 README·AGENTS의 현황 갱신은 공용 파일이므로 이번 변경에서 제외한다.

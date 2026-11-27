@@ -1,4 +1,4 @@
-"""Backend-only PostgreSQL configuration; never include credentials in errors."""
+"""Backend-only database and JWT configuration; keep errors free of credentials."""
 
 import logging
 import math
@@ -14,8 +14,64 @@ from dotenv import dotenv_values
 ROOT_ENV_FILE = Path(__file__).resolve().parents[3] / ".env"
 
 
+def _https_url(value: str):
+    try:
+        if not isinstance(value, str) or any(char.isspace() or ord(char) < 32 for char in value):
+            raise ValueError
+        parsed = urlsplit(value)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+                or parsed.password is not None or parsed.query or parsed.fragment):
+            raise ValueError
+        if parsed.port is not None and not 1 <= parsed.port <= 65535:
+            raise ValueError
+        return parsed
+    except (ValueError, TypeError, AttributeError):
+        raise ConfigurationError("JWT URLs must be valid HTTPS URLs without credentials or query.") from None
+
+
 class ConfigurationError(ValueError):
     """A configuration error whose message is safe to display."""
+
+
+@dataclass(frozen=True, repr=False)
+class JwtSettings:
+    project_url: str
+    audience: str
+    algorithms: tuple[str, ...]
+    issuer: str | None = None
+    jwks_url: str | None = None
+    cache_ttl: float = 300.0
+    refresh_cooldown: float = 30.0
+    request_timeout: float = 5.0
+
+    def __post_init__(self):
+        base = _https_url(self.project_url)
+        if base.path not in {"", "/"}:
+            raise ConfigurationError("SUPABASE_URL must be the project origin.")
+        root = self.project_url.rstrip("/")
+        issuer = self.issuer or root + "/auth/v1"
+        _https_url(issuer)
+        jwks_url = self.jwks_url or root + "/auth/v1/.well-known/jwks.json"
+        jwks = _https_url(jwks_url)
+        if ((base.hostname, base.port or 443) != (jwks.hostname, jwks.port or 443)
+                or jwks.path != "/auth/v1/.well-known/jwks.json"):
+            raise ConfigurationError("JWKS must use the configured project's HTTPS JWKS endpoint.")
+        if (not isinstance(self.audience, str) or not self.audience.strip()
+                or self.audience != self.audience.strip() or len(self.audience) > 256):
+            raise ConfigurationError("SUPABASE_JWT_AUDIENCE must be explicitly configured.")
+        if (not isinstance(self.algorithms, tuple) or not self.algorithms
+                or any(not isinstance(value, str) or value not in {"ES256", "RS256"}
+                       for value in self.algorithms)
+                or len(set(self.algorithms)) != len(self.algorithms)):
+            raise ConfigurationError("JWT algorithms must be an explicit subset of ES256 and RS256.")
+        for value, upper in ((self.cache_ttl, 600), (self.refresh_cooldown, 600),
+                             (self.request_timeout, 30)):
+            if type(value) not in {int, float} or not math.isfinite(value) or not 0 < value <= upper:
+                raise ConfigurationError("JWT cache and request limits must be bounded positive numbers.")
+        if self.refresh_cooldown > self.cache_ttl:
+            raise ConfigurationError("JWT refresh cooldown must not exceed cache TTL.")
+        object.__setattr__(self, "issuer", issuer)
+        object.__setattr__(self, "jwks_url", jwks_url)
 
 
 @dataclass(frozen=True)
@@ -74,6 +130,24 @@ def load_log_level(
     if name not in levels:
         raise ConfigurationError("LOG_LEVEL must be DEBUG, INFO, WARNING, ERROR or CRITICAL.")
     return levels[name]
+
+
+def load_jwt_settings(
+    env_file: Path | None = ROOT_ENV_FILE,
+    environ: Mapping[str, str] | None = None,
+) -> JwtSettings:
+    """Load explicit verifier policy; do not guess audience or algorithms from a token."""
+    values = _read_environment(env_file, environ)
+    required = ("SUPABASE_URL", "SUPABASE_JWT_AUDIENCE", "SUPABASE_JWT_ALGORITHMS")
+    if any(not values.get(name) for name in required):
+        raise ConfigurationError("JWT verification requires SUPABASE_URL, audience and algorithms.")
+    return JwtSettings(
+        project_url=values["SUPABASE_URL"],
+        audience=values["SUPABASE_JWT_AUDIENCE"],
+        algorithms=tuple(part.strip() for part in values["SUPABASE_JWT_ALGORITHMS"].split(",")),
+        issuer=values.get("SUPABASE_JWT_ISSUER"),
+        jwks_url=values.get("SUPABASE_JWKS_URL"),
+    )
 
 
 def load_database_settings(
