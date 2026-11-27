@@ -15,8 +15,20 @@ from app import schemas
 from app.schemas import KST, AdContent, AdRequest
 from app.validators.text import char_count, emoji_count, has_emoji, head
 
-# 1,000원 / 6000원 / 6,000 원
-_PRICE = regex.compile(r"(\d{1,3}(?:,\d{3})+|\d+)\s*원")
+# 가격: 1,000원 / 6000원 / 6,000 원 / 5천 원 / 1만 원 / 1만5천원 / 1.5만 원 / 1만 2,000원
+# 숫자 없이 "원"만 있는 말("원조", "회원")은 가격이 아니다.
+_NUMBER = r"\d{1,3}(?:,\d{3})+|\d+"
+_PRICE = regex.compile(
+    r"(?<![\d.,])(?:"
+    rf"(?P<man>\d+(?:\.\d+)?)\s*만\s*(?:(?P<man_cheon>\d+)\s*천\s*)?(?P<man_rest>{_NUMBER})?"
+    rf"|(?P<cheon>\d+(?:\.\d+)?)\s*천\s*(?P<cheon_rest>{_NUMBER})?"
+    rf"|(?P<plain>{_NUMBER})"
+    r")\s*원"
+)
+# 할인율: 10% / 10 % / 10퍼센트
+_PERCENT = regex.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:%|퍼센트)")
+# 묶음 이벤트: 1+1 / 2 + 1
+_BUNDLE = regex.compile(r"(?<!\d)(\d+)\s*\+\s*(\d+)(?!\d)")
 # 17:00
 _TIME = regex.compile(r"\d{1,2}:\d{2}")
 # 글자·숫자만 남기기 (띄어쓰기·기호 제거). 해시태그와 가게 이름·장소 비교에 쓴다.
@@ -44,11 +56,36 @@ def _normalize(text: str) -> str:
     return _NOT_WORD.sub("", text).lower()
 
 
+def _number(text: str | None) -> float:
+    return float(text.replace(",", "")) if text else 0.0
+
+
+def _price_value(match: regex.Match) -> int:
+    # "1만5천" → 10000 + 5000, "1.5만" → 15000, "5천" → 5000
+    if match["man"] is not None:
+        value = _number(match["man"]) * 10_000 + _number(match["man_cheon"]) * 1_000 + _number(match["man_rest"])
+    elif match["cheon"] is not None:
+        value = _number(match["cheon"]) * 1_000 + _number(match["cheon_rest"])
+    else:
+        value = _number(match["plain"])
+    return round(value)
+
+
 def _prices(text: str) -> set[int]:
-    return {int(match.replace(",", "")) for match in _PRICE.findall(text)}
+    return {_price_value(match) for match in _PRICE.finditer(text)}
+
+
+def _percents(text: str) -> set[str]:
+    return {match.group(1) for match in _PERCENT.finditer(text)}
+
+
+def _bundles(text: str) -> set[tuple[str, str]]:
+    return {(match.group(1), match.group(2)) for match in _BUNDLE.finditer(text)}
 
 
 def _compact(text: str) -> str:
+    # 가격은 같은 모양("15000원")으로 바꾼 뒤 띄어쓰기·쉼표를 뺀다. "1만 5천 원" = "15,000원"
+    text = _PRICE.sub(lambda match: f"{_price_value(match)}원", text)
     return _SPACE_OR_COMMA.sub("", text)
 
 
@@ -58,6 +95,8 @@ def _promotion_clauses(promotion: str) -> dict[int, set[str]]:
     예: "음료 1잔 무료, 3개 주문 시 15,000원" → {15000: {"3개주문시15000원"}}
     """
     clauses: dict[int, set[str]] = {}
+    # 금액 안의 쉼표("2,000")에서 나누지 않도록, 나누기 전에 금액을 쉼표 없는 모양으로 바꾼다.
+    promotion = _PRICE.sub(lambda match: f"{_price_value(match)}원", promotion)
     for part in _PROMO_CLAUSE_SPLIT.split(promotion):
         for price in _prices(part):
             clauses.setdefault(price, set()).add(_compact(part.strip()))
@@ -99,6 +138,8 @@ def check_ad(request: AdRequest, content: AdContent) -> list[Issue]:
     # 프로모션에만 있는 금액. 홍보 문구에는 쓰지 않는다 (포스터 프로모션 줄과 중복, PR #12 이미지 담당 의견).
     promotion_only_prices = _prices(promotion) - menu_prices
     promotion_clauses = _promotion_clauses(promotion)
+    promotion_percents = _percents(promotion)
+    promotion_bundles = _bundles(promotion)
 
     # 내부용 칸: 비어 있지만 않으면 된다
     for field in ("analysis", "concept"):
@@ -230,5 +271,11 @@ def check_ad(request: AdRequest, content: AdContent) -> list[Issue]:
             if word in promotion or (word == "무료" and has_free_menu):
                 continue
             add(field, "unsupported_promotion", f"프로모션 칸에 없는 할인·이벤트 표현입니다: {word}")
+        # 할인율·묶음 이벤트는 숫자까지 프로모션과 같아야 한다 (PR #12 Frontend 리뷰).
+        # 예: 프로모션 "10% 할인"인데 "90% 할인", 프로모션 "1+1"인데 "2+1"
+        for percent in sorted(_percents(text) - promotion_percents):
+            add(field, "unsupported_promotion", f"프로모션 칸에 없는 할인율입니다: {percent}%")
+        for first, second in sorted(_bundles(text) - promotion_bundles):
+            add(field, "unsupported_promotion", f"프로모션 칸에 없는 묶음 이벤트입니다: {first}+{second}")
 
     return issues
