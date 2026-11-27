@@ -14,6 +14,7 @@
 """
 
 import os
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -29,7 +30,7 @@ from openai.lib._parsing._responses import type_to_text_format_param
 from pydantic import ValidationError
 
 from app import schemas
-from app.schemas import KST, AdContent, AdRequest, MenuItem, TodayBusiness
+from app.schemas import KST, AdContent, AdRequest, ImagePrompt, MenuItem, TodayBusiness
 
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 
@@ -151,6 +152,8 @@ class AdGenerationError(Exception):
       incomplete     출력이 중간에 끊김 (토큰 한도 등)
       invalid_output 받은 JSON이 AdContent 스키마와 맞지 않음
     메시지에는 API 키와 사장님 입력을 넣지 않는다.
+    OpenAI 원래 오류(SDK 예외)는 원인으로 붙이지 않는다(raise ... from None). 원문에 사장님 입력이
+    섞일 수 있고, logger.exception() 같은 기록에 traceback째 남기 때문이다 (PR #13 Backend 리뷰).
     """
 
     def __init__(self, kind: str, message: str) -> None:
@@ -194,6 +197,30 @@ MAX_RETRIES = 0
 
 _AD_CONTENT_FORMAT = type_to_text_format_param(AdContent)
 
+# OpenAI 응답에서 메시지에 넣어도 되는 짧은 코드 모양 (예: server_error, max_output_tokens).
+# 그 밖의 글은 원문이 섞일 수 있어 넣지 않는다.
+_SAFE_CODE = re.compile(r"[a-z_]{1,40}")
+# 오류 메시지에 그대로 보여 줘도 되는 칸 이름. 모델이 만든 모르는 칸 이름(입력이 섞일 수 있음)은 숨긴다.
+_KNOWN_FIELDS = frozenset(AdContent.model_fields) | frozenset(ImagePrompt.model_fields)
+UNKNOWN_FIELD = "(추가 필드)"
+
+
+def _safe_code(value: object) -> str:
+    return value if isinstance(value, str) and _SAFE_CODE.fullmatch(value) else "알 수 없음"
+
+
+def _safe_location(loc: tuple[object, ...]) -> str:
+    parts = []
+    for part in loc:
+        if isinstance(part, int):
+            parts.append(f"[{part}]")
+        elif part in _KNOWN_FIELDS:
+            parts.append(("." if parts else "") + part)
+        else:
+            parts.append(("." if parts else "") + UNKNOWN_FIELD)
+            break
+    return "".join(parts) or "(전체)"
+
 
 class OpenAIAdClient:
     """OpenAI Responses API로 AdContent 모양의 JSON 글을 받아 온다.
@@ -226,17 +253,25 @@ class OpenAIAdClient:
                 store=False,
             )
         # APITimeoutError는 APIConnectionError의 하위 종류라 먼저 잡는다.
-        except openai.APITimeoutError as error:
-            raise AdGenerationError("api_error", "OpenAI 응답 시간 초과") from error
-        except openai.APIConnectionError as error:
-            raise AdGenerationError("api_error", "OpenAI 연결 실패") from error
+        # 원래 오류는 붙이지 않는다(from None). HTTP 상태 코드만 남긴다.
+        except openai.APITimeoutError:
+            raise AdGenerationError("api_error", "OpenAI 응답 시간 초과") from None
+        except openai.APIConnectionError:
+            raise AdGenerationError("api_error", "OpenAI 연결 실패") from None
         except openai.APIStatusError as error:
-            raise AdGenerationError("api_error", f"OpenAI 오류 응답 (HTTP {error.status_code})") from error
+            raise AdGenerationError("api_error", f"OpenAI 오류 응답 (HTTP {error.status_code})") from None
 
+        # HTTP 200이어도 응답 안의 status·error로 실패를 알릴 수 있다. "completed"만 성공으로 받는다.
         if response.status == "incomplete":
             details = response.incomplete_details
-            reason = details.reason if details and details.reason else "알 수 없음"
+            reason = _safe_code(details.reason if details else None)
             raise AdGenerationError("incomplete", f"출력이 중간에 끊겼습니다 (이유: {reason})")
+        if response.status != "completed" or response.error is not None:
+            # OpenAI 쪽 실패라 출력 스키마 오류(invalid_output)와 섞지 않는다. 오류 원문은 넣지 않는다.
+            code = _safe_code(response.error.code if response.error else None)
+            raise AdGenerationError(
+                "api_error", f"OpenAI 생성 실패 (상태: {_safe_code(response.status)}, 코드: {code})"
+            )
         for item in response.output:
             if item.type == "message" and any(part.type == "refusal" for part in item.content):
                 raise AdGenerationError("refusal", "모델이 생성을 거절했습니다")
@@ -261,7 +296,8 @@ def generate_ad(request: AdRequest, client: AdClient) -> GenerationResult:
         content = AdContent.model_validate_json(reply.text)
     except ValidationError as error:
         # 어느 칸이 틀렸는지만 알려 준다. 모델이 쓴 내용(입력이 섞일 수 있음)은 넣지 않는다.
-        locations = sorted({".".join(str(part) for part in err["loc"]) or "(전체)" for err in error.errors()})
+        # 모르는 칸 이름도 모델이 만든 글이라 "(추가 필드)"로 바꾼다 (PR #13 Backend 리뷰).
+        locations = sorted({_safe_location(err["loc"]) for err in error.errors()})
         raise AdGenerationError(
             "invalid_output", f"출력이 AdContent 스키마와 맞지 않습니다: {', '.join(locations)}"
         ) from None
