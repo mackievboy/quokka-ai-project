@@ -24,6 +24,10 @@ _NOT_WORD = regex.compile(r"[^\p{L}\p{N}]+")
 # 문장 끝 (대략적인 문장 세기)
 _SENTENCE_END = regex.compile(r"[.!?。…]+")
 _HANGUL = regex.compile(r"\p{Hangul}")
+# 프로모션 글을 조건 묶음으로 나누는 기준: 쉼표(숫자 사이 쉼표 "2,000" 제외)·슬래시·가운뎃점·줄바꿈
+_PROMO_CLAUSE_SPLIT = regex.compile(r"(?<!\d),|,(?!\d{3})|[/·\n]")
+# 조건 묶음 비교용: 띄어쓰기와 쉼표 차이는 봐준다 ("3개 2000원" = "3개 2,000원")
+_SPACE_OR_COMMA = regex.compile(r"[\s,]+")
 
 # 장소·가게 이름 태그로 인정할 최소 글자 수. "#망"처럼 한 글자 태그로 통과하지 않게 한다.
 _TAG_BODY_MIN = 2
@@ -42,6 +46,22 @@ def _normalize(text: str) -> str:
 
 def _prices(text: str) -> set[int]:
     return {int(match.replace(",", "")) for match in _PRICE.findall(text)}
+
+
+def _compact(text: str) -> str:
+    return _SPACE_OR_COMMA.sub("", text)
+
+
+def _promotion_clauses(promotion: str) -> dict[int, set[str]]:
+    """프로모션 금액마다, 그 금액이 들어 있는 조건 묶음(띄어쓰기·쉼표 제거)을 모은다.
+
+    예: "음료 1잔 무료, 3개 주문 시 15,000원" → {15000: {"3개주문시15000원"}}
+    """
+    clauses: dict[int, set[str]] = {}
+    for part in _PROMO_CLAUSE_SPLIT.split(promotion):
+        for price in _prices(part):
+            clauses.setdefault(price, set()).add(_compact(part.strip()))
+    return clauses
 
 
 def check_ad(request: AdRequest, content: AdContent) -> list[Issue]:
@@ -78,6 +98,7 @@ def check_ad(request: AdRequest, content: AdContent) -> list[Issue]:
     allowed_prices = {price for price in menu_prices if price} | _prices(promotion)
     # 프로모션에만 있는 금액. 홍보 문구에는 쓰지 않는다 (포스터 프로모션 줄과 중복, PR #12 이미지 담당 의견).
     promotion_only_prices = _prices(promotion) - menu_prices
+    promotion_clauses = _promotion_clauses(promotion)
 
     # 내부용 칸: 비어 있지만 않으면 된다
     for field in ("analysis", "concept"):
@@ -195,6 +216,14 @@ def check_ad(request: AdRequest, content: AdContent) -> list[Issue]:
                 add(field, "exaggeration", f"과장·비교 표현을 쓸 수 없습니다: {word}")
         for price in sorted(_prices(text) - allowed_prices):
             add(field, "price_mismatch", f"입력에 없는 가격입니다: {price:,}원")
+        # 프로모션 금액은 조건과 함께 적힌 그대로 쓴다. "2,000원"만 쓰면 1개 가격으로 읽힌다 (PR #14 이미지 담당 의견).
+        # 띄어쓰기·숫자 쉼표 차이는 봐준다. 말을 바꿔 쓴 경우("3개에 2,000원")도 이슈로 알린다.
+        if field in ("instagram_caption", "landing_intro"):
+            text_key = _compact(text)
+            for price in sorted(_prices(text) & promotion_only_prices):
+                if not any(clause in text_key for clause in promotion_clauses.get(price, ())):
+                    add(field, "promotion_condition_missing",
+                        f"프로모션 금액은 조건과 함께 프로모션에 적힌 그대로 씁니다: {price:,}원")
         for word in schemas.PROMOTION_WORDS:
             if word not in text:
                 continue
