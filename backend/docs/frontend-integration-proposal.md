@@ -73,6 +73,8 @@ OAuth에 필요한 외부 브라우저와 앱 복귀는 모바일 인증의 일�
 
 `client.ts`의 개발 주소 설정명은 `EXPO_PUBLIC_API_BASE_URL`이며 `health.ts`는 실제 `/health` 응답의
 `status="ok"`를 검사한다. 이 변수는 앱에 공개되는 서버 주소용이고 비밀정보를 넣지 않는다.
+확인한 `18a63fd`의 주소 설정은 HTTP와 HTTPS 모두를 허용한다. HTTP 주소가 설정 가능한 현재 동작을
+보호 API의 Bearer 전송 허용으로 해석하지 않는다. HTTPS 전용 토큰 전송 제한은 보호 API 연결 전 구현·검증할 항목이다.
 현재 서버 실접속·OAuth·업무 DTO의 런타임 검증을 완료한 것으로 보고하지 않는다.
 
 ## 3. 첫 공개 조회 API 제안
@@ -195,8 +197,10 @@ Supabase Auth → 앱이 Access Token을 확보 → Backend에 Bearer로 전달 
    앱 scheme/App Link·복귀 경로·환경별 허용 URL을 Frontend·인프라와 명시한다.
 3. 앱이 SDK 흐름에 맞게 복귀·세션 설정을 처리한다. PKCE 적용과 코드 교환·실패 복귀는
    사용 SDK·빌드 환경을 확인한 뒤 결정한다. Backend에 Kakao provider token·Refresh Token을 보내지 않는다.
-4. 앱 API adapter는 합의한 Backend origin에만 `Authorization: Bearer <access_token>`을 붙인다.
-   공개 조회는 비로그인으로 동작하고 다른 이미지·외부 URL에 인증 헤더를 전달하지 않는다.
+4. 앱 API adapter는 설정·합의한 **HTTPS Backend origin**에만 `Authorization: Bearer <access_token>`을 붙인다.
+   origin의 scheme·host·port를 확인하며 HTTP 주소에는 토큰을 보내지 않는다. 공개 조회는 비로그인으로 동작하고
+   다른 이미지·외부 URL·다른 origin으로의 리다이렉트에 인증 헤더를 전달하지 않도록 동작을 검증한다.
+   이 조건은 보호 API 연결 전 Frontend에서 구현·검증할 항목이며 현재 client.ts에 적용됐다고 가정하지 않는다.
 5. Backend는 검증된 사용자 ID로 매장 권한을 조회한다. 앱 화면의 점주·관리자 선택이나 프로필 값으로 권한을 부여하지 않는다.
 
 Expo OAuth 검증은 [Expo 공식 안내](https://docs.expo.dev/guides/authentication/)에 맞는
@@ -226,9 +230,15 @@ Kakao client secret은 포함하지 않는다. 인증 헤더·복귀 URL의 코�
 | 단계 | 준비·완료 조건 | 담당 |
 |---|---|---|
 | A. 계약 협의 | 확보한 `18a63fd` Mock·타입의 차이표 검토, 공개/비공개 경계·최소 ERD·첫 API·모바일 로그인 경로 합의 | Frontend·Backend, 인프라·보안 리뷰 |
-| B. 접속 확인 | 인프라가 공유한 환경별 HTTPS 주소·실행 커밋으로 `/health`를 실제 에뮬레이터·기기에서 확인. 앱의 localhost와 PC/팀 서버 주소를 구분 | Infrastructure·Frontend·Backend |
+| B. 접속 확인 | 합의한 Backend 커밋과 개발 HTTPS 주소를 공유하고 Android 기기 또는 에뮬레이터의 `EXPO_PUBLIC_API_BASE_URL`에 설정. `/health`의 HTTP 200과 JSON `{"status":"ok"}` 응답까지 확인 | Infrastructure·Frontend·Backend |
 | C. 첫 공개 조회 | 승인된 ERD·Migration·권한으로 목록·검색·상세, 이어 메뉴·영업 조회 구현. 가상 데이터·명세·동일 커밋을 공유해 화면별 Mock 교체 | Backend → Frontend |
 | D. 점주 관리 | JWT를 보호 API에 연결, 매장 권한·RLS·사용자 문맥 격리 및 타 매장 접근 차단 검증 후 매장·메뉴·일정 쓰기 연결 | Backend·Frontend, 인프라·보안 리뷰 |
+
+[인프라 코멘트](https://github.com/mackievboy/quokka-ai-project/pull/16#issuecomment-7214639933)에 따르면
+기존 GCP 확인은 서버 내부 `127.0.0.1:8002`의 `/health` 결과다. 이를 Android 외부 접속이나 HTTPS 검증 완료로 보고하지 않는다.
+B 단계에서는 앱의 localhost와 PC/팀 서버 주소를 구분하고 위 HTTPS 주소를 앱에 설정해 확인한다.
+배포한 Backend 커밋·앱 빌드·기기/에뮬레이터 구분·확인 시점·HTTP 상태·응답 JSON을 결과로 기록한다.
+개발 HTTPS 주소 공유와 실제 기기 접속·TLS·응답 검증은 아직 미실행이다. `/health` 성공은 보호 API 인증·인가 완료와 구분한다.
 
 개발 서버 주소·배포 시점은 아직 미확정이다. 인프라 준비는 계약 협의와 병행하고,
 완료 날짜는 첫 API 범위와 실행 환경을 합의한 뒤 정한다. 관리자 UI 구현은 서버 관리자 권한 구현 완료를 뜻하지 않는다.
@@ -236,6 +246,9 @@ Kakao client secret은 포함하지 않는다. 인증 헤더·복귀 URL의 코�
 
 검증 계획은 공개 정상/빈 목록/페이지 경계/검색 중복/다른 날짜·시간대·좌표·0원·비공개 필드 비노출,
 인증 누락·위조·만료·키 장애, 앱 복귀·취소·재시작·갱신 경쟁, 점주 A의 매장 B 접근 차단을 포함한다.
+보호 API 연결 전 가짜 토큰과 가짜 전송 계층으로 합의한 HTTPS Backend에만 Bearer가 전달되는지 확인한다.
+HTTP 주소와 허용하지 않은 host·port·scheme, 외부 이미지 URL·다른 origin 리다이렉트에는 Bearer가 전달되지 않아야 한다.
+실제 토큰을 HTTP로 보내 확인하지 않으며 프론트 구현·검증 결과는 담당자와 별도로 기록한다.
 운영 DB·실제 개인정보·유료 API 호출 없이 가상 데이터·Mock으로 먼저 확인하고 실제 통합 환경 검증을 별도 기록한다.
 
 ## 7. 리뷰 체크리스트와 공통 계약 반영
@@ -243,12 +256,15 @@ Kakao client secret은 포함하지 않는다. 인증 헤더·복귀 URL의 코�
 - [x] Frontend 댓글로 Bearer·공개 조회 우선·모바일 인증 협의·A → B → C → D 방향 동의를 확인했다.
 - [x] 사용자에게 Android·카카오 우선, 점주 공개 선택, 일정 기본 계산과 임시 휴무·조기 종료 우선 방향을 확인했다.
 - [x] 원격 `codex/android-ui` / `18a63fd`의 타입·데이터 소스·Mock을 읽고 첫 차이표를 작성했다.
+- [x] 인프라 코멘트의 B단계 HTTPS 접속 완료 조건과 Bearer 전송 제한 검증 계획을 기록했다.
 - [ ] Frontend가 차이표와 상세 필드·필터·화면 전환을 확인했다.
 - [ ] 첫 공개 API 경로·검색·정렬·페이지·필수/null·시간·가격·오류 의미를 합의했다.
 - [ ] 최소 ERD와 공개/비공개·매장 권한·RLS 경계를 검토했다.
 - [ ] Expo 빌드 환경·로그인 복귀·세션 저장·갱신·로그아웃·실패 정책을 합의했다.
 - [ ] 국세청 검증 성공 후 자동 진행 요구와 실제 사업주·매장 권한 보호를 만족하는 후속 신청·권한 계약을 합의했다.
 - [ ] 인프라가 개발 주소·실행 커밋·설정 공급·접속 확인 절차를 검토했다.
+- [ ] Android 기기 또는 에뮬레이터에서 B단계 HTTPS `/health` 200·JSON 응답과 실행 커밋을 확인했다.
+- [ ] 보호 API 연결 전 HTTPS Backend 전용 Bearer 전송과 HTTP·다른 origin 미전송을 구현·검증했다.
 - [ ] 합의 항목별 담당자·코멘트 링크·결정일·검증 기준과 남은 미결정 항목을 기록했다.
 - [ ] 사용자 승인과 관련 담당자 협의 후 공식 API·ERD·보안·shared 계약에 반영할 변경 범위를 정했다.
 
