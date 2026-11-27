@@ -2,16 +2,34 @@
 
 처음 생성은 OpenAI 호출 1번으로 AdContent의 모든 필드를 만든다 (2026-11-27 결정).
 분석·콘셉트를 먼저 쓰게 해서 문구와 이미지 프롬프트의 방향을 맞추기 위해서다.
-OpenAI 호출은 baseline 3단계에서 이 파일에 추가한다.
+
+흐름: AdRequest → render_prompts() → 클라이언트(진짜 OpenAI 또는 가짜) → JSON 글
+      → AdContent 검사 → GenerationResult
+결과가 스키마에 맞는지는 두 겹으로 지킨다.
+  1. OpenAI 구조화 출력(strict)에 AdContent 스키마를 넘겨 그 모양으로만 답하게 한다.
+  2. 받은 JSON 글을 generate_ad()가 AdContent로 다시 검사한다.
+     클라이언트는 JSON 글만 돌려주고 검사는 항상 여기서 하므로, 가짜 클라이언트로
+     확인한 검사 동작이 실제 호출에도 똑같이 적용된다.
+글자 수·금지어 같은 내용 검사는 app/validators/(4단계)에서 한다.
 """
 
+import os
+import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from string import Template
-from typing import NamedTuple
+from typing import NamedTuple, Protocol
+
+import openai
+
+# SDK 내부 함수(이름이 _로 시작)다. pydantic 모델을 OpenAI strict 모드에 맞는 스키마로
+# 바꿔 준다($ref 풀기 등). requirements.txt에서 openai를 <4로 묶어 깨질 위험을 줄였다.
+from openai.lib._parsing._responses import type_to_text_format_param
+from pydantic import ValidationError
 
 from app import schemas
-from app.schemas import AdRequest, MenuItem, TodayBusiness
+from app.schemas import AdContent, AdRequest, MenuItem, TodayBusiness
 
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 
@@ -117,3 +135,142 @@ def render_prompts(request: AdRequest) -> Prompts:
         promotion=_clean(request.today.promotion) if request.today.promotion else PROMOTION_NONE,
     )
     return Prompts(system=system, user=user)
+
+
+# ---------------------------------------------------------------------------
+# 생성: 클라이언트 → JSON 글 → AdContent 검사
+# ---------------------------------------------------------------------------
+
+
+class AdGenerationError(Exception):
+    """광고 생성 실패.
+
+    kind로 실패 종류를 구분한다. 재시도 여부는 호출하는 쪽(Backend·큐)이 kind를 보고 정한다.
+      config_error   환경변수 없음 (호출 전에 발견)
+      api_error      시간 초과, 연결 실패, 인증·한도 등 OpenAI 오류 응답
+      refusal        모델이 생성을 거절함
+      incomplete     출력이 중간에 끊김 (토큰 한도 등)
+      invalid_output 받은 JSON이 AdContent 스키마와 맞지 않음
+    메시지에는 API 키와 사장님 입력을 넣지 않는다.
+    """
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+@dataclass(frozen=True)
+class ClientReply:
+    """클라이언트가 돌려주는 것: 검사 전 JSON 글과 기록용 정보."""
+
+    text: str
+    model: str
+    input_tokens: int
+    output_tokens: int
+
+
+class AdClient(Protocol):
+    """진짜(OpenAIAdClient)와 가짜(tests/fakes.py) 클라이언트가 지키는 모양."""
+
+    def complete(self, prompts: Prompts) -> ClientReply: ...
+
+
+@dataclass(frozen=True)
+class GenerationResult:
+    """생성 결과. 기록용 정보는 llm/AGENTS.md의 실제 호출 기록 규칙(모델·응답 시간·토큰)에 쓴다."""
+
+    content: AdContent
+    model: str
+    elapsed_seconds: float
+    input_tokens: int
+    output_tokens: int
+
+
+# OpenAI 호출 설정 (2026-11-27 결정)
+CONNECT_TIMEOUT_SECONDS = 5.0
+READ_TIMEOUT_SECONDS = 60.0
+# 자동 재시도 끔: 유료 호출이 몰래 여러 번 나가지 않게 한다.
+# 재시도 여부·횟수는 Backend·인프라와 정할 계약 항목이다.
+MAX_RETRIES = 0
+
+_AD_CONTENT_FORMAT = type_to_text_format_param(AdContent)
+
+
+class OpenAIAdClient:
+    """OpenAI Responses API로 AdContent 모양의 JSON 글을 받아 온다.
+
+    환경변수 OPENAI_API_KEY, OPENAI_MODEL을 쓴다 (llm/.env, Git에 올리지 않음).
+    모델 이름은 팀 모델이 정해지지 않아 코드에 고정하지 않는다.
+    http_client는 확인용으로 가짜 네트워크를 끼울 때만 넘긴다.
+    """
+
+    def __init__(self, *, http_client: object | None = None) -> None:
+        missing = [name for name in ("OPENAI_API_KEY", "OPENAI_MODEL") if not os.environ.get(name)]
+        if missing:
+            raise AdGenerationError("config_error", f"환경변수가 없습니다: {', '.join(missing)}")
+        self._model = os.environ["OPENAI_MODEL"]
+        self._client = openai.OpenAI(
+            api_key=os.environ["OPENAI_API_KEY"],
+            timeout=openai.Timeout(READ_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS),
+            max_retries=MAX_RETRIES,
+            http_client=http_client,
+        )
+
+    def complete(self, prompts: Prompts) -> ClientReply:
+        try:
+            response = self._client.responses.create(
+                model=self._model,
+                instructions=prompts.system,
+                input=prompts.user,
+                text={"format": _AD_CONTENT_FORMAT},
+                # OpenAI 쪽에 응답을 저장하지 않는다 (사장님 입력이 담겨 있음).
+                store=False,
+            )
+        # APITimeoutError는 APIConnectionError의 하위 종류라 먼저 잡는다.
+        except openai.APITimeoutError as error:
+            raise AdGenerationError("api_error", "OpenAI 응답 시간 초과") from error
+        except openai.APIConnectionError as error:
+            raise AdGenerationError("api_error", "OpenAI 연결 실패") from error
+        except openai.APIStatusError as error:
+            raise AdGenerationError("api_error", f"OpenAI 오류 응답 (HTTP {error.status_code})") from error
+
+        if response.status == "incomplete":
+            details = response.incomplete_details
+            reason = details.reason if details and details.reason else "알 수 없음"
+            raise AdGenerationError("incomplete", f"출력이 중간에 끊겼습니다 (이유: {reason})")
+        for item in response.output:
+            if item.type == "message" and any(part.type == "refusal" for part in item.content):
+                raise AdGenerationError("refusal", "모델이 생성을 거절했습니다")
+
+        usage = response.usage
+        return ClientReply(
+            text=response.output_text,
+            model=response.model,
+            input_tokens=usage.input_tokens if usage else 0,
+            output_tokens=usage.output_tokens if usage else 0,
+        )
+
+
+def generate_ad(request: AdRequest, client: AdClient) -> GenerationResult:
+    """입력으로 광고 콘텐츠를 만들고, 결과가 AdContent 스키마에 맞는지 검사해 돌려준다."""
+    prompts = render_prompts(request)
+    started = time.perf_counter()
+    reply = client.complete(prompts)
+    elapsed = time.perf_counter() - started
+
+    try:
+        content = AdContent.model_validate_json(reply.text)
+    except ValidationError as error:
+        # 어느 칸이 틀렸는지만 알려 준다. 모델이 쓴 내용(입력이 섞일 수 있음)은 넣지 않는다.
+        locations = sorted({".".join(str(part) for part in err["loc"]) or "(전체)" for err in error.errors()})
+        raise AdGenerationError(
+            "invalid_output", f"출력이 AdContent 스키마와 맞지 않습니다: {', '.join(locations)}"
+        ) from None
+
+    return GenerationResult(
+        content=content,
+        model=reply.model,
+        elapsed_seconds=round(elapsed, 2),
+        input_tokens=reply.input_tokens,
+        output_tokens=reply.output_tokens,
+    )
