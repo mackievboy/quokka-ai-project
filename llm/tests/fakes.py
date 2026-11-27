@@ -25,9 +25,10 @@ SAMPLE_AD_CONTENT = {
     "image_prompt": {
         "positive": (
             "Keep the cheese buldak tteokbokki from the photo centered, preserving its shape, "
-            "colors and composition. Warm sunset orange background, soft side light, cozy evening mood."
+            "colors, composition and any original text, labels or logos on the packaging. "
+            "Warm sunset orange background, soft side light, cozy evening mood."
         ),
-        "negative": "text, letters, watermark, logo, gibberish text, deformed food, extra dishes",
+        "negative": "advertising text, captions, extra logos, watermark, gibberish text, deformed food, extra dishes",
     },
 }
 
