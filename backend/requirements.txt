@@ -1,2 +1,4 @@
 fastapi
 uvicorn[standard]
+asyncpg==0.31.0
+python-dotenv==1.2.1
