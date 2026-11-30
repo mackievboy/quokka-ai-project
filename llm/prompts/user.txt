@@ -5,11 +5,14 @@
 카테고리: $category
 </가게>
 
-<메뉴>
+<전체 메뉴>
 $menus
-</메뉴>
+</전체 메뉴>
 
 <오늘 영업>
+광고할 메뉴: $featured_name
+광고할 메뉴 가격: $featured_price
+광고할 메뉴 묘사: $featured_description
 장소: $place
 시간: $hours
 분위기: $mood
