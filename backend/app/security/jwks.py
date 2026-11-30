@@ -48,11 +48,6 @@ class JwksCache:
             try:
                 async with asyncio.timeout(self.settings.request_timeout):
                     keys = await self._fetch()
-            except asyncio.CancelledError:
-                # An interrupted fetch cannot establish that an unknown kid is invalid.
-                # Keep the cooldown and valid cached keys, but report lookup unavailability.
-                self._refresh_failed = True
-                raise
             except Exception:
                 self._refresh_failed = True
                 raise AuthenticationUnavailable() from None

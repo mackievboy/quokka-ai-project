@@ -144,12 +144,6 @@ JWT는 최대 16 KiB, ES256·RS256만 지원한다. 만료·위조·다른 issue
 만료된 로컬 캐시로 조회 장애를 우회하지 않는 정책만으로 상위 캐시의 최신성까지 보장하지 않는다.
 로그아웃의 즉시 토큰 폐기·매장 인가·RLS는 별도 작업이다.
 
-JWKS 조회 도중 요청이 취소되면 취소는 호출자에게 그대로 전달한다. 조회 결과를 받지 못한 상태에서는
-재조회 대기 간격 동안 알 수 없는 키를 `InvalidAccessToken`으로 단정하지 않고
-`AuthenticationUnavailable`로 구분한다. 이때도 유효한 기존 캐시 키는 사용할 수 있지만 만료 키는
-사용하지 않는다. 조회를 기다리는 다른 요청 하나의 취소는 진행 중인 조회를 중단하지 않는다.
-이는 내부 실패 분류의 보완이며 HTTP 상태·오류 envelope나 앱 시작 설정을 변경하지 않는다.
-
 ## 검증
 
 `backend/`를 작업 경로로 실행한다. 단위 테스트는 `.env`와 외부 DB를 사용하지 않는다.
@@ -188,21 +182,6 @@ Python 기준 불일치는 종료 코드 2, 테스트·의존성 실패는 해�
 기존 ComfyUI 테스트 7개, `pip check`가 통과했다.
 테스트는 Python 표준 라이브러리 `unittest`를 사용한다. 설치된 Starlette에서 기존 HTTPX
 TestClient 사용의 deprecation 경고가 발생하지만 테스트 실패는 아니다.
-
-2026-11-30 안정성 점검에서는 수정 전 백엔드 62개·ComfyUI Mock 7개·`pip check`가 통과했다.
-추가한 회귀 검사에서 유효 캐시를 가진 상태의 JWKS 갱신 취소 후 새 키 조회가 토큰 무효로
-잘못 분류되는 결함을 먼저 재현하고 수정했다. 취소 후 실패 분류·재조회 복구, 만료 키 거부,
-대기 요청 취소 시 공유 조회 유지의 테스트 3개를 추가했다.
-저장소 루트에서 다음 명령으로 Python 3.12.10의 백엔드 65개·ComfyUI Mock 7개와
-의존성 호환성 검사가 모두 통과했다. 실제 DB·Supabase·OpenAI·GPU는 호출하지 않았다.
-
-```powershell
-backend/.venv/python312-env/Scripts/python.exe backend/scripts/check.py
-```
-
-위 실행기는 해당 PC의 기존 격리 환경 경로다. 다른 개발자는 앞의 표준 가상환경 명령을 사용한다.
-Windows에서 검증했으며 Linux 실행·Docker 빌드·실제 통합 환경 검증은 이번 점검에 포함하지 않았다.
-
 이전 DB 연결 작업에서는 기본 신뢰 저장소만 사용한 실제 접속이 TLS 검증 코드 19로 실패했으나,
 `backend/certs/prod-ca-2021.crt`를 실행 프로세스의 `DATABASE_SSL_ROOT_CERT`로 지정한 뒤
 Python 3.12.10에서 TLS 인증서·호스트 검증, DB 인증 및 읽기 전용 `SELECT 1`이 통과했다.
@@ -239,7 +218,3 @@ Supabase API 키는 SQL 연결에 사용하지 않는다. 사용자 JWT는 Postg
 승인·추가 확인과 남은 항목은 [합의 기록](docs/auth-decisions.md)을 따른다.
 브라우저 토큰 저장·갱신·로그아웃·CORS·공통 응답 형식과 실제 업무 API 연결은 후속 협의 대상이다.
 CI·공용 `.env.example`·루트 README·AGENTS의 현황 갱신은 공용 파일이므로 이번 변경에서 제외한다.
-
-공개 조회의 필드·필수/null·검색·페이지·영업 경계·오류 예시와 리뷰 질문은
-[Frontend 연동 협의안 8절](docs/frontend-integration-proposal.md#8-첫-공개-조회-계약-상세-후보--검토-대기)에 정리했다.
-Frontend 확인 전의 Backend 제안이며 공식 API·ERD·shared 계약이나 업무 API 구현을 뜻하지 않는다.
