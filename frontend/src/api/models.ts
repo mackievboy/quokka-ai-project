@@ -1,3 +1,4 @@
+// 화면과 기능에서 사용하는 도메인 타입입니다. Backend JSON DTO와 직접 동일시하지 않습니다.
 export interface MenuItem {
   id: string
   name: string

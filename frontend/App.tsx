@@ -7,6 +7,7 @@ import * as Linking from 'expo-linking'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 
 import { AppStateProvider, useAppState } from './src/hooks/useAppState'
+import { isOwnerApproved } from './src/features/ownerApplication/model'
 import type { CustomerTabParamList, OwnerTabParamList, RootStackParamList } from './src/navigation/types'
 import { AdminApplicationsScreen } from './src/pages/admin/AdminApplicationsScreen'
 import { AdminDashboardScreen } from './src/pages/admin/AdminDashboardScreen'
@@ -73,7 +74,7 @@ function CustomerTabNavigator() {
 
 function OwnerTabNavigator() {
   const { ownerApplicationStatus } = useAppState()
-  if (ownerApplicationStatus !== 'approved') return <OwnerAccessRequiredScreen />
+  if (!isOwnerApproved(ownerApplicationStatus)) return <OwnerAccessRequiredScreen />
   return (
     <OwnerTabs.Navigator screenOptions={tabScreenOptions}>
       <OwnerTabs.Screen name="OwnerDashboard" component={OwnerDashboardScreen} options={{ title: '홈' }} />
@@ -84,8 +85,8 @@ function OwnerTabNavigator() {
   )
 }
 
-function ApprovedSchedule() { const { ownerApplicationStatus } = useAppState(); return ownerApplicationStatus === 'approved' ? <ScheduleManagementScreen /> : <OwnerAccessRequiredScreen /> }
-function ApprovedAdCreator() { const { ownerApplicationStatus } = useAppState(); return ownerApplicationStatus === 'approved' ? <AdCreatorScreen /> : <OwnerAccessRequiredScreen /> }
+function ApprovedSchedule() { const { ownerApplicationStatus } = useAppState(); return isOwnerApproved(ownerApplicationStatus) ? <ScheduleManagementScreen /> : <OwnerAccessRequiredScreen /> }
+function ApprovedAdCreator() { const { ownerApplicationStatus } = useAppState(); return isOwnerApproved(ownerApplicationStatus) ? <AdCreatorScreen /> : <OwnerAccessRequiredScreen /> }
 
 const linking = {
   prefixes: [Linking.createURL('/'), 'quokkafoodtruck://'],

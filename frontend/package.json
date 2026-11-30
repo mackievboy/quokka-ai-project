@@ -7,6 +7,7 @@
     "start": "expo start",
     "android": "expo start --android",
     "typecheck": "tsc --noEmit",
+    "test:owner-state": "node scripts/validate-owner-workflows.cjs",
     "doctor": "npx expo-doctor",
     "export:android": "expo export --platform android --output-dir dist/android"
   },

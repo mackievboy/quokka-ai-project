@@ -1,3 +1,5 @@
+import { parseBackendError } from './errors'
+
 export type ApiConfiguration =
   | { state: 'configured'; baseUrl: string }
   | { state: 'missing' }
@@ -10,12 +12,13 @@ export class ApiClientError extends Error {
     message: string,
     readonly kind: 'configuration' | 'timeout' | 'network' | 'http' | 'invalid-response',
     readonly status?: number,
+    readonly backendCode?: string,
+    readonly fields: readonly string[] = [],
   ) {
     super(message)
     this.name = 'ApiClientError'
   }
 }
-
 export function readApiConfiguration(): ApiConfiguration {
   const rawBaseUrl = process.env.EXPO_PUBLIC_API_BASE_URL?.trim()
   if (!rawBaseUrl) return { state: 'missing' }
@@ -54,7 +57,13 @@ export async function requestJson<T>(path: `/${string}`, options: ApiRequestOpti
     })
 
     if (!response.ok) {
-      throw new ApiClientError('Backend가 정상 응답을 반환하지 않았습니다.', 'http', response.status)
+      let parsedError: ReturnType<typeof parseBackendError> = null
+      try {
+        parsedError = parseBackendError(await response.json())
+      } catch {
+        // 오류 본문이 JSON이 아니어도 상태 코드 기반 화면 처리는 유지합니다.
+      }
+      throw new ApiClientError('Backend가 정상 응답을 반환하지 않았습니다.', 'http', response.status, parsedError?.code ?? undefined, parsedError?.fields ?? [])
     }
 
     try {

@@ -6,6 +6,7 @@ import type {
   MenuItem,
 } from './models'
 
+// 화면은 이 도메인 경계만 사용하고, 향후 Backend DTO 변환은 api/adapters에서 수행합니다.
 interface DataSource {
   readonly kind: 'mock' | 'backend'
 }

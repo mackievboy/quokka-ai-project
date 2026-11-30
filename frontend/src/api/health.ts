@@ -1,4 +1,5 @@
 import { ApiClientError, readApiConfiguration, requestJson } from './client'
+import { parseBackendHealthDto } from './adapters/healthAdapter'
 
 export interface BackendHealthResponse {
   status: 'ok'
@@ -13,12 +14,8 @@ export type BackendConnectionState =
 
 export async function getBackendHealth(): Promise<BackendHealthResponse> {
   const response = await requestJson<unknown>('/health')
-  if (
-    typeof response !== 'object'
-    || response === null
-    || !('status' in response)
-    || response.status !== 'ok'
-  ) {
+  const dto = parseBackendHealthDto(response)
+  if (dto?.status !== 'ok') {
     throw new ApiClientError('Backend health 응답 형식이 예상과 다릅니다.', 'invalid-response')
   }
   return { status: 'ok' }

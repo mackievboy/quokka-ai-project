@@ -6,7 +6,9 @@ import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { AppButton } from '../../components/AppButton'
 import { AppCard } from '../../components/AppCard'
 import { AppScreen } from '../../components/AppScreen'
-import { useAppState, type OwnerApplicationStatus } from '../../hooks/useAppState'
+import { isOwnerApproved } from '../../features/ownerApplication/model'
+import { ownerStatusPresentation } from '../../features/ownerApplication/statusPresentation'
+import { useAppState } from '../../hooks/useAppState'
 import type { RootStackParamList } from '../../navigation/types'
 import { colors, spacing } from '../../styles/theme'
 
@@ -18,24 +20,16 @@ export function CustomerProfileScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
   const { account, ownerApplicationStatus } = useAppState()
 
-  const ownerStatus: Record<OwnerApplicationStatus, { label: string; description: string; button: string }> = {
-    'not-applied': { label: '점주 미신청', description: '사업자·푸드트럭 정보를 제출하면 점주 심사가 시작됩니다.', button: '점주 등록 신청' },
-    pending: { label: '점주 심사 대기', description: '신청 정보를 검토하고 있습니다. 승인 전에는 점주 관리 화면을 사용할 수 없습니다.', button: '신청 상태 확인' },
-    approved: { label: '점주 승인', description: '점주 관리 기능을 사용할 수 있습니다.', button: '점주 대시보드 열기' },
-    rejected: { label: '점주 신청 반려', description: '반려 사유를 확인하고 정보를 수정할 수 있습니다.', button: '반려 사유 확인' },
-    resubmittable: { label: '재신청 가능', description: '정보와 증빙 자료를 수정한 뒤 다시 신청해 주세요.', button: '정보 수정·재신청' },
-  }
-
   const openOwnerFlow = () => {
     if (!account) {
       navigation.navigate('OwnerLogin', { intent: 'owner-application' })
       return
     }
-    if (ownerApplicationStatus === 'not-applied' || ownerApplicationStatus === 'resubmittable') {
+    if (ownerApplicationStatus === 'not-applied' || ownerApplicationStatus === 'resubmittable' || ownerApplicationStatus === 'supplement-requested' || ownerApplicationStatus === 'verification-failed') {
       navigation.navigate('OwnerRegistration')
       return
     }
-    if (ownerApplicationStatus === 'approved') {
+    if (isOwnerApproved(ownerApplicationStatus)) {
       navigation.navigate('OwnerTabs')
       return
     }
@@ -50,6 +44,14 @@ export function CustomerProfileScreen() {
     else navigation.navigate('CustomerInfo', { page: 'app-info' })
   }
 
+  const ownerButtonLabel = ownerApplicationStatus === 'not-applied'
+    ? '점주 등록 신청'
+    : isOwnerApproved(ownerApplicationStatus)
+      ? '점주 대시보드 열기'
+      : ownerApplicationStatus === 'resubmittable' || ownerApplicationStatus === 'supplement-requested' || ownerApplicationStatus === 'verification-failed'
+        ? '정보 수정·재신청'
+        : '신청 상태 확인'
+
   return (
     <AppScreen title="내 정보">
       <View style={styles.profile}><View style={styles.avatar}><MaterialCommunityIcons name="account" size={42} color={colors.brownSoft} /></View><Text style={styles.name}>{account?.displayName ?? '소비자 님'}</Text><Text style={styles.caption}>{account ? `${account.provider === 'kakao' ? '카카오' : '네이버'} Mock 계정으로 로그인됨` : '로그인 없이 둘러보는 중이에요'}</Text></View>
@@ -59,16 +61,16 @@ export function CustomerProfileScreen() {
       {account ? (
         <View style={styles.ownerBox}>
           <Text style={styles.ownerEyebrow}>점주 권한 상태</Text>
-          <Text style={styles.ownerTitle}>{ownerStatus[ownerApplicationStatus].label}</Text>
-          <Text style={styles.ownerText}>{ownerStatus[ownerApplicationStatus].description}</Text>
-          <AppButton label={ownerStatus[ownerApplicationStatus].button} variant="green" onPress={openOwnerFlow} />
+          <Text style={styles.ownerTitle}>{ownerStatusPresentation[ownerApplicationStatus].label}</Text>
+          <Text style={styles.ownerText}>{ownerStatusPresentation[ownerApplicationStatus].description}</Text>
+          <AppButton label={ownerButtonLabel} variant="green" onPress={openOwnerFlow} />
           <Pressable accessibilityRole="button" onPress={() => navigation.navigate('AccountSettings')}><Text style={styles.logout}>계정 설정·로그아웃</Text></Pressable>
         </View>
       ) : (
         <View style={styles.ownerBox}>
           <Text style={styles.ownerTitle}>계정으로 더 편리하게 이용하세요</Text>
-          <Text style={styles.ownerText}>카카오 또는 네이버로 일반 계정을 만들 수 있습니다. 푸드트럭 운영은 로그인 후 별도로 신청합니다.</Text>
-          <AppButton label="카카오·네이버 로그인" variant="green" onPress={() => navigation.navigate('OwnerLogin', { intent: 'profile' })} />
+          <Text style={styles.ownerText}>1차 지원 대상인 카카오 Mock 계정으로 로그인할 수 있습니다. 소비자 공개 조회는 로그인 없이 계속 이용할 수 있습니다.</Text>
+          <AppButton label="카카오 로그인" variant="green" onPress={() => navigation.navigate('OwnerLogin', { intent: 'profile' })} />
           <Pressable accessibilityRole="button" onPress={openOwnerFlow}><Text style={styles.ownerApply}>로그인하고 점주 등록 신청 →</Text></Pressable>
         </View>
       )}
