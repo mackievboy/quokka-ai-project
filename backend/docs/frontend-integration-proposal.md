@@ -1,9 +1,10 @@
 # Expo 인증 및 공개 조회 API·최소 ERD 협의안
 
-- 상태: **Draft / PR #20 후속 답변 반영, 남은 선택지 최종 확인 요청**, 2026-11-30 갱신.
+- 상태: **Draft / C1~C6 답변·지역 계층 변경 수용 및 Backend 상세안 작성**, 2026-11-30 갱신.
 - 목적: 프론트 Mock을 실제 Backend API로 교체할 첫 범위와 모바일 인증을 협의한다.
-- 작성 범위: Backend 제안 문서 한 개. API·테이블·Migration·앱·배포 구현은 포함하지 않는다.
+- 작성 범위: Backend 협의안과 상세안 두 문서. API·테이블·Migration·앱·배포 구현은 포함하지 않는다.
   8절의 후보, 9절의 담당자 답변·검증 근거, 10절의 최종 확인 선택지를 구분하며 공식 공통 계약을 대신하지 않는다.
+- Backend 상세안: [공개 조회·DTO·ERD·RLS·이미지 전달/정리](public-read-backend-design.md). 구체 제약·역할·동시성·검증 계획의 최신 후보는 이 문서를 따른다.
 - 생산자·소비자: Backend 공개 데이터 API → Expo Android 앱, Expo의 Supabase Access Token → Backend JWT 검증.
 - 리뷰 대상: Frontend mackievboy, Backend jins091125-gif, Image hwangsiiii, Infrastructure·보안 seolwoom.
 
@@ -18,6 +19,7 @@
 | 추가 Frontend 답변 | 사용자가 대화로 전달한 답변을 반영한 뒤, [PR #20 Frontend 댓글](https://github.com/mackievboy/quokka-ai-project/pull/20#issuecomment-7269971388)로 D1·D3·D5 동의와 D2 조건부 동의를 확인했다. 타입·화면 전환 계획에 대한 동의를 실제 업무 API 연결 완료로 기록하지 않는다. |
 | 이미지·인프라 답변 | [이미지 D4](https://github.com/mackievboy/quokka-ai-project/pull/20#issuecomment-7270089578)는 공개 승인 매장 대표 이미지 파생본·교체/철회 방향에 동의했다. [인프라 D2·D4](https://github.com/mackievboy/quokka-ai-project/pull/20#issuecomment-7270087874)는 cursor 초기 수치를 조건부 수용하고 키·캐시·저장 책임의 추가 결정을 요청했다. 구체적인 미확정 책임과 검증 기록은 9절을 따른다. |
 | 후속 책임 답변 | Frontend R1·R5 동의/R6 조건부 동의, Image R1~R4 및 Backend 업로드 우선안 동의, Infra R1·R2·R5 동의와 R3 발급/R4 삭제 실행자 제안·R6 조건부 동의를 9절에 반영했다. Backend는 URL 발급 담당·Infra 정리 작업의 분담안을 수용하는 입장으로 최종 확인을 요청한다. 전달 방식·기간·원자성·실행 검증까지 확정한 것은 아니다. |
+| C1~C6 답변 반영 | Image·Infra C1~C3 수용, Frontend C2 조건부/C3·C5·C6 수용, Infra C5 조건부/C6 수용을 확인했다. 시·도 하위 포함·시·군·구 정확 일치라는 Frontend C4 변경을 Backend가 수용하고 상세안으로 구체화했다. 새 DTO/썸네일 수치·권한/제약/복구 설계는 추가 리뷰 대상이다. |
 | 신규 Backend 제안 | 전달받은 답변을 반영한 DTO·카탈로그·위치 선택·오류·논리 ERD 후보는 8절에 정리했다. Frontend 답변의 동의 범위를 넘어서는 새 세부안은 관련 담당자 검토 후 확정한다. |
 
 프로젝트는 모바일 앱을 기준으로 한다. 웹 서비스·브라우저 저장소·CORS·쿠키 기반 세션 설계는 이번 협의 범위에서 제외한다.
@@ -164,7 +166,7 @@ HTTP 상태·오류 코드·필드·재시도 가능성은 Frontend와 합의한
 ## 4. 최소 ERD 후보
 
 아래는 관계와 데이터 경계를 논의하기 위한 논리 모델이다. SQL·실제 테이블·타입·제약을 생성하지 않는다.
-매장 한 개와 푸드트럭 한 대의 대응 관계, 복수 차량·다중 매장 허용 여부도 확인해야 한다.
+MVP의 매장당 차량 한 대·동시 한 회차는 Frontend C5가 수용했다. 복수 차량 확장·사업자 다중 매장 정책은 별도 범위다.
 
 ```mermaid
 erDiagram
@@ -248,7 +250,7 @@ Kakao client secret은 포함하지 않는다. 인증 헤더·복귀 URL의 코�
 | 단계 | 준비·완료 조건 | 담당 |
 |---|---|---|
 | A. 계약 협의 | `f3170fd` / PR #19 소스와 PR #20 담당자 답변의 차이표 검토, 공개/비공개 경계·최소 ERD·첫 API 합의. 모바일 인증 상세는 별도 후속 협의 | Frontend·Backend, 인프라·보안 리뷰 |
-| B. 접속 확인 | 초기 Cloudflare 앱 성공, 15:24 KST경 Mac curl의 ngrok HTTP 200/JSON, 15:27 KST경 Android ngrok 성공 표시를 별도 보고로 기록. 기존 GCP 배포 SHA와 ngrok 대상의 동일성·기기/앱/서버 요청 근거 대조는 미완료. 고정 개발 주소는 별도 | Infrastructure·Frontend·Backend |
+| B. 접속 확인 | Infra가 ngrok→NGINX→backend 경로와 Mac 15:24:34/okhttp 3건 HTTP 200을 로그 대조해 보고. 배포 기록상 19d9bdf이나 이미지 Git SHA 라벨 없음. Android 성공 화면과 정확한 요청·기기/앱 대조는 미완료 | Infrastructure·Frontend·Backend |
 | C. 첫 공개 조회 | 승인된 ERD·Migration·권한으로 목록·검색·상세, 이어 메뉴·영업 조회 구현. 가상 데이터·명세·동일 커밋을 공유해 화면별 Mock 교체 | Backend → Frontend |
 | D. 점주 관리 | JWT를 보호 API에 연결, 매장 권한·RLS·사용자 문맥 격리 및 타 매장 접근 차단 검증 후 매장·메뉴·일정 쓰기 연결 | Backend·Frontend, 인프라·보안 리뷰 |
 
@@ -259,11 +261,12 @@ B 단계에서는 앱의 localhost와 PC/팀 서버 주소를 구분하고 위 H
 이후 [Frontend 댓글](https://github.com/mackievboy/quokka-ai-project/pull/20#issuecomment-7269971388)에서
 Android Expo Go 실기기·임시 Cloudflare HTTPS를 통한 `/health` 성공 화면 확인이 보고됐다.
 따라서 현재 상태는 **성공 보고 확보 / 세부 실행 근거 대조 대기**다. 이 문서 작성자가 기기·서버에 직접 재접속한 결과가 아니다.
-이후 ngrok의 Mac curl과 Android 앱 성공이 서로 다른 시각·요청으로 추가 보고됐다. 기존 GCP 배포 기록은
-19d9bdf지만 ngrok의 대상이 같은 배포인지는 미확인이다. 상세 이력은 9.2에 분리하며 B단계를 완료로 표시하지 않는다.
+이후 Mac curl과 Android 앱 성공이 별도 보고됐고, Infra가 ngrok→NGINX→backend:8000 경로/컨테이너와
+요청 로그를 대조했다. 배포 기록상 소스는 19d9bdf지만 이미지 Git SHA 라벨은 없으므로 빌드 SHA 직접 증명과 구분한다.
+Android 성공 화면에 해당하는 요청/기기/앱 근거는 미완료다. 상세 이력은 9.2에 분리하며 B단계를 완료로 표시하지 않는다.
 `/health` 성공은 보호 API 인증·인가 완료와 구분한다.
 
-임시 Quick Tunnel 성공 보고와 고정 개발 HTTPS origin 준비를 분리한다. 고정 주소·배포 시점은 아직 미확정이다.
+임시 Quick Tunnel과 ngrok 계정의 재사용 개발 주소를 구분한다. 팀 도메인의 관리형 Cloudflare origin·재부팅 후 복구 검증은 별도다.
 인프라 준비는 계약 협의와 병행하고,
 완료 날짜는 첫 API 범위와 실행 환경을 합의한 뒤 정한다. 관리자 UI 구현은 서버 관리자 권한 구현 완료를 뜻하지 않는다.
 관리자 API·광고 생성·예약·QR·점주 개인 SNS 연동을 첫 조회 범위에 추가하지 않는다.
@@ -289,6 +292,7 @@ HTTP 주소와 허용하지 않은 host·port·scheme, 외부 이미지 URL·다
 - [x] `f3170fd` / PR #19 및 head `d523f15`의 API/health 경계를 읽기 전용으로 대조했다. 타입 전환·빌드 완료 검증은 아니다.
 - [x] Android Expo Go·임시 HTTPS `/health` 성공 보고를 기록했다. B단계의 세부 근거 대조는 미완료다.
 - [x] Frontend·Image·Infra의 R1~R6 후속 답변, 요청별 HTTPS 추가 보고와 남은 선택지를 9~10절에 반영했다.
+- [x] C1~C6 최신 답변과 지역 계층 변경 수용 답변을 반영하고 Backend DTO·ERD·RLS·이미지 전달/정리 상세안을 작성했다. 실제 구현/DB 검증 완료는 아니다.
 - [ ] Frontend 전환 구현과 세부 필드 제약·카탈로그·키/캐시 정책까지 전체 검토를 완료했다.
 - [ ] 첫 공개 API 경로·검색·정렬·페이지·필수/null·시간·가격·오류 의미를 합의했다.
 - [ ] 최소 ERD와 공개/비공개·매장 권한·RLS 경계를 검토했다.
@@ -323,7 +327,7 @@ HTTP 주소와 허용하지 않은 host·port·scheme, 외부 이미지 URL·다
 | 미입력 | 0=무료, null='가격 정보 없음'. 가격 미입력 메뉴 공개 허용 제안. | Backend도 공개 허용을 우선안으로 제안. | 공개/판매 조건·가격 상한·DB 제약. |
 | 대체 표시 | 이미지 없음은 일러스트/플레이스홀더, 거리 없음은 생략, 지역 없음은 '지역 정보 없음'. | API는 null을 반환하고 문구·기본 이미지는 앱에서 표시하는 안. | 상세 DTO와 이미지 승인·철회. |
 | 평점·리뷰 | 실제 원천 확보 전 소비자 화면에서 숨기는 데 동의. | 첫 공개 조회 DTO에서 제외. | 가짜 평점·리뷰 수를 채우지 않음. |
-| 지역·거리 | D2 조건부 동의. code/name, 단일 위치 선택, 미상 거리 뒤 배치, 수동 지역 검색 수용. | 현재 A 선택 중 B 검색 제외라는 답변을 Frontend도 확인. GET /store-filter-options는 Frontend 선호. | 지역 계층·코드 원천·선택지 응답 제약과 전환 구현. |
+| 지역·거리 | C4 변경 수용: 시·도 하위 포함, 시·군·구 정확 일치, 부모 code/level 필요. | 단일 선택 위치만 필터링, 현재 A 선택 중 다음 B 제외 유지. Backend가 상세안 작성. | 실제 지역 코드 목록·선택지 제약/Frontend 매핑 검토와 구현. |
 | 페이지 | 20/100·추가 로딩·초기화·중복/늦은 응답 방지, 페이지별 현재 데이터 조회의 MVP 수용. | 2048자·첫 발급부터 10분은 Frontend·Infra 조건부 초기값. 연속 조회로 연장하지 않음. | 실측 조정·서명 키 관리/회전·페이지 변동의 UI 검증. |
 | 영업 | D3 동의. 시작 포함/종료 제외, 기본 7일/최대 31일, 중복 회차 판단 불가·빈 기간 구분 수용. | true/false/null·휴무 우선·다음 안내 상세 우선 유지. | 휴무·조기 종료 저장 모델·겹침 제약·실제 상태 계산 검증. |
 | 오류 | D5 동의. 조회 입력은 400 선호, error.code/message/fields와 INVALID_CURSOR 재조회 수용. | 모르는 code의 안전한 기본 안내 포함. | 공통 명세·code별 제약·런타임 오류 변환/화면 매핑 구현. |
@@ -356,7 +360,7 @@ HTTP 주소와 허용하지 않은 host·port·scheme, 외부 이미지 URL·다
 | 매장 상세 추가 | description: 문자열 또는 null | 목록의 기본 필드에 소개를 추가. |
 | 매장 상세 추가 | current_session, next_session: 공개 회차 객체 또는 null | 오늘/다음 영업 안내용 단일 회차 요약. 전체 메뉴·향후 일정 배열은 별도 API로 조회. |
 | 공개 메뉴 | id, store_id: UUID 문자열, name: 문자열 | 소속 매장의 공개 메뉴만 반환. |
-| 공개 메뉴 | price: 0 이상 정수 또는 null, currency: KRW | 0은 무료, null은 미입력. bool·실수·문자열 가격의 자동 변환을 허용하지 않는 안. 상한 미정. |
+| 공개 메뉴 | price: 0 이상 정수 또는 null, currency: KRW | 0은 무료, null은 미입력. bool·실수·문자열 가격의 자동 변환 금지 후보. 상세안의 100000000 상한은 새 Backend 리뷰 후보. |
 | 공개 메뉴 | is_sold_out: boolean | 품절 메뉴도 공개하되 품절을 표시하는 Backend 후보. 판매 중지/비공개/삭제 메뉴는 제외. |
 | 공개 회차 | id, store_id: UUID 문자열, start_at, end_at: ISO 8601 문자열 | timezone 포함, 종료 > 시작. end_at에는 확정 조기 종료를 적용하는 후보. 응답 UTC·앱 Asia/Seoul 표시. |
 | 공개 회차 | region: {code, name} 또는 null, place_name: 문자열 또는 null, latitude, longitude | 장소·지역·좌표 미정 허용 후보. 좌표 쌍 규칙은 위치 객체와 같음. |
@@ -458,11 +462,11 @@ HTTP 주소와 허용하지 않은 host·port·scheme, 외부 이미지 URL·다
 
 - category·region은 표시명과 별개의 불변 code를 사용하고 응답은 {code, name}으로 제안한다.
   검색 파라미터 category·region에는 code를 넣는다. 이름 변경이 code 변경을 요구하지 않으며
-  앱의 '전체'는 파라미터 생략으로 처리한다. 코드 목록·관리 주체·지역 계층·행정구역 코드 채택 여부는 미정이다.
+  앱의 '전체'는 파라미터 생략으로 처리한다. Backend가 초기 목록/코드 매핑을 관리하는 안이다. 실제 전체 코드 원천/Seed 검증은 후속 작업이다.
 - 선택지 제공의 우선 후보는 읽기 전용 GET /store-filter-options와 {categories, regions} 응답이다.
-  지역은 region_parent로 직접 하위 선택지를 요청하는 안을 제안한다. 실제 필드·목록 상한·계층·버전은
-  추가 검토 대상이며, Frontend는 PR #20에서 이 별도 경로를 선호한다고 답변했다.
-  4개 업무 경로 외의 추가 메타데이터 계약으로 응답 상한·지역 계층·코드 관리·공통 명세는 미확정이다.
+  지역은 region_parent로 직접 하위 선택지를 요청한다. Frontend의 시·도 → 시·군·구 요구를 수용하고
+  {code,name,parent_code,level}과 catalog_version을 제공하는 상세안을 작성했다. 필드/항목/바이트 상한은 새 리뷰 후보다.
+  4개 업무 경로 외의 추가 메타데이터 계약이며, Frontend C4 동의와 Backend 상세안을 공통 명세 확정으로 확대하지 않는다.
   대안은 버전을 맞춘 앱 내 카탈로그다. 첫 페이지의 매장 결과에서 선택지를 추출하면 빈 지역이나
   다음 페이지의 카테고리를 누락하므로 선택지 전체의 근거로 사용하지 않는 안이다.
 - q는 앞뒤 공백 제거 후 최대 100 Unicode code point, 빈 값은 검색 필터 없음으로 제안한다.
@@ -470,8 +474,7 @@ HTTP 주소와 허용하지 않은 host·port·scheme, 외부 이미지 URL·다
   받지 않고 %, _ 같은 검색 입력은 리터럴로 취급하는 안이다. 매장명/메뉴명은 OR, 다른 필터는 AND다.
 - region과 좌표를 함께 지정하면 먼저 아래 선택 위치의 지역을 필터링하고 그 위치까지 거리를 계산한다.
   좌표는 쌍으로 받고 유한값·범위를 검사한다. GPS 권한이 없어도 q/category/region/open_now 조회는 가능하다.
-- open_now는 true일 때만 is_open=true로 제한한다. 생략/false는 영업 필터 없음이라는 Backend 후보이며
-  Frontend의 '현재 영업 필터 동의'가 이 false 의미까지 승인한 것으로 기록하지 않는다.
+- open_now는 true일 때만 is_open=true로 제한, 생략/false는 영업 필터 없음이다. Frontend가 C6에서 이 의미를 수용했다.
 - 알 수 없는 code·좌표 한쪽 누락·잘못된 타입·중복 query 파라미터·허용하지 않은 sort는 입력 오류 후보다.
   허용 code의 폐기/대체·카탈로그 버전 불일치 처리도 구현 전에 결정한다.
 
@@ -487,7 +490,9 @@ HTTP 주소와 허용하지 않은 host·port·scheme, 외부 이미지 URL·다
    다음 회차나 다른 지역의 좌표를 대신 사용하지 않는다. 일부 정보만 있으면 해당 정보와 null 좌표를 반환한다.
 
 region 필터는 이 선택 결과의 region code에 적용하는 안이다. 과거/미선택 미래 회차 또는 기본 활동 지역을
-동시에 OR 검색하지 않는다. 하위 지역 포함 여부는 지역 계층을 확정할 때 함께 결정한다.
+동시에 OR 검색하지 않는다. C4 변경에 따라 **시·도 선택 시 해당 부모와 소속 시·군·구 포함, 시·군·구 선택 시 정확 일치**로 수정했다.
+코드 접두사가 아니라 카탈로그 parent_code/level로 확장한다. 기본 활동 지역이 시·도만 있으면 특정 구 소속을 추정하지 않는다.
+지역 변경은 [Backend 답변](https://github.com/mackievboy/quokka-ai-project/pull/20#issuecomment-7274446097)과 상세안 3절을 따른다.
 앱은 next_session을 '예정 위치', base_region을 '기본 활동 지역'으로 구분해 현재 영업 위치로 오해하지 않게 한다.
 
 거리는 요청 기준 좌표와 선택한 **확정 회차의 좌표**가 모두 있을 때만 계산한다.
@@ -647,11 +652,11 @@ CDN purge·앱 캐시 갱신은 별도이며 관련 책임 후보·허용 지연
 | 번호 | PR #20까지 확인한 동의·조건 | 남은 결정·검증 | 관련 리뷰·전환 책임 |
 |---|---|---|---|
 | D1 | Frontend 동의: 목록/상세 envelope, category/display_location, snake_case adapter, 가격 0/null·품절 공개·판매 중지/비공개/삭제 제외 | 필드별 상한·제약·실제 DTO와 adapter 전환. 평점/리뷰는 원천 확보 전 계속 제외 | Frontend adapter/화면·Backend DTO |
-| D2 | Frontend 조건부 동의: 단일 위치·미상 거리 뒤·현재 데이터 페이지, GET /store-filter-options 선호. 현재 A 선택 중 B 제외도 Frontend 확인. Infra: cursor 초기값 조건부 수용 | 카탈로그 원천/계층·응답 제약, 키 공급/회전·실측값 조정·동시 변경 검증. 10절 C4·C6에서 묶어 확인 | Frontend·Backend·Infrastructure/보안 |
+| D2 | C4 지역 계층 변경 Backend 수용, Frontend C6 조회 의미/상한 수용, Infra 키 공급·회전 무효화 수용 | 상세안의 카탈로그/DTO·cursor 검증/실제 전환과 규모 측정. 기존 동의를 다시 질문하지 않음 | Frontend·Backend·Infrastructure/보안 |
 | D3 | Frontend 동의: 경계·7/31일·휴무/조기 종료 우선·중복 판단 불가·빈 기간 구분 | 상세 override 모델·동시 회차 제약·시간 및 상태 회귀 검증 | Frontend 화면·Backend 일정/상태 모델 |
 | D4 | 후속 동의: Backend 공개 결정·업로드, Image 검증/로컬 정리, Infra 저장 권한·차단/CDN, Frontend 캐시 검토. Backend는 URL 발급·Infra 삭제 실행 분담안을 수용하는 입장 | 9.3 R1~R6의 세부 조건과 10절 C1~C3 최종 확인. 합의 방향과 실제 구현/운영 승인을 구분 | Image·Frontend·Backend·Infrastructure/보안 |
 | D5 | Frontend 동의: 400 선호, 오류 envelope·code/fields, INVALID_CURSOR 재조회·알 수 없는 code 기본 안내 | code별 세부 제약·공통 명세·오류 변환/화면 매핑 구현. 기존 전역 422 동작은 이번에 변경하지 않음 | Frontend 오류 매핑·Backend 변환 |
-| D6 | 이동성 고려·메뉴명 검색 요구 | 카탈로그 FK·한 차량/회차 가정·메뉴/일정 선행 모델·제약·Index·삭제/보관·공개 역할/RLS | Backend·데이터 소비자·보안 리뷰 |
+| D6 | Frontend가 차량 1대/동시 한 회차 수용. Infra가 공개 조회 DB 역할·검증/자격 공급을 조건부 수용 | Backend 상세안 4~5절 ERD/FK/겹침/Index·컬럼/역할/RLS 리뷰 및 실제 DB 검증. SQL 미생성 | Backend·데이터 소비자·보안 리뷰 |
 
 Frontend는 타입·데이터 소스 인자/페이지·대체 표시·늦은 응답 폐기를, Backend는 공개 데이터·단일 위치/영업
 계산·검색 중복 방지·오류 변환을 맡는 전환 후보로 기록한다. 합의 후 가상 데이터로 다음을 검증한다.
@@ -663,7 +668,7 @@ Frontend는 타입·데이터 소스 인자/페이지·대체 표시·늦은 응
 - 매장/메뉴/회차 비공개와 삭제 제외, 개인정보·사업자정보 비노출, DB 장애와 정상 빈 결과의 분리.
 
 위 업무 API·Mock·공통 계약은 아직 구현하지 않았으므로 실행 테스트 통과로 기록하지 않는다.
-현재 수정 범위는 이 문서 한 개다. 담당자 답변의 근거·동의 범위·새 후보를 유지하며, 공통 API·ERD·shared 또는
+현재 수정 범위는 이 협의안과 Backend 상세안 두 문서다. 담당자 답변의 근거·동의 범위·새 후보를 유지하며, 공통 API·ERD·shared 또는
 공용 파일 변경이 필요한 시점에는 사용자에게 보고하고 중단한다. 별도 협의·승인 없이 Router·Pydantic 모델·SQL을
 생성하거나 Frontend·이미지·인프라 소스를 수정하지 않는다.
 
@@ -679,6 +684,9 @@ Frontend는 타입·데이터 소스 인자/페이지·대체 표시·늦은 응
 | [Frontend 후속](https://github.com/mackievboy/quokka-ai-project/pull/20#issuecomment-7270706440), 06:29:39 UTC | R1·R5 동의, R6 조건부 동의. 현재 A 선택 중 B 검색 제외 확인. null 기본 이미지·버전 변경 조회·철회 캐시 검토, Mac curl/Android ngrok 성공 추가 보고 | 실제 캐시 라이브러리·오프라인/재조회 정책·반영 시간 측정, 실행 기기/버전/SHA 대조 |
 | [Image 후속](https://github.com/mackievboy/quokka-ai-project/pull/20#issuecomment-7270736450), 06:31:25 UTC | R1~R4 방향 동의, Backend 업로드 우선안 수용. 내부 인증 artifact 바이트 회수·SHA-256 검증 보고, 개정별 URL·참조 판정/삭제 분리 제안 | 실제 R2 연동·부분 실패 복구 미연동, 비정상 종료 임시 파일 주기 정리 미구현이라는 보고. 발급/삭제 세부 조건·기간 미정 |
 | [Infrastructure 후속](https://github.com/mackievboy/quokka-ai-project/pull/20#issuecomment-7271068252), 06:50:26 UTC | R1·R2·R5 동의, R3 Backend 발급/R4 Infra 정리 작업 제안, R6 조건부 동의. 기존 GCP 배포 기록 공유 | 전달 방식/TTL·삭제 중 재참조 충돌·기간/재시도·단계별 지연, ngrok 연결 대상/실행 SHA/서버 기록 대조 |
+| [Image C1~C3](https://github.com/mackievboy/quokka-ai-project/pull/20#issuecomment-7272564645), 08:10:06 UTC | 분담·Backend 중계·정리 방향 수용. 잔여 임시 파일은 활성 작업 없음/유예 경과/확정 산출물 제외, 상태 불명이면 보류 제안 | 썸네일 규격/상한·실제 중계/철회·중단/재시작 검증과 보관 수치 |
+| [Frontend C2~C6](https://github.com/mackievboy/quokka-ai-project/pull/20#issuecomment-7272909091), 08:26:21 UTC | HTTPS/버전 URL·성능 조건으로 중계 수용, 지역 부모 포함/구 정확 일치 제안, 단일 차량/회차·조회/cursor 의미 수용 | 새 상세 DTO/상한 매핑·실기기 캐시/오프라인/부하·B 기기/앱 증빙 |
+| [Infra C1~C6·B](https://github.com/mackievboy/quokka-ai-project/pull/20#issuecomment-7273794552), 09:08:29 UTC | Backend 중계/초기 CDN 우회·확정 객체 삭제·키 공급/회전 무효화 수용, DB 역할 조건부 수용. ngrok 대상/컨테이너/서버 로그 대조 보고 | 실제 DB 역할/행·컬럼·상속/우회 검증, 중계/삭제 실측·Android 요청의 화면 연결 |
 
 위 시각은 **댓글 작성 시각**이며 테스트 실행 시각이 아니다. 지역 질문에는
 [Backend 답변](https://github.com/mackievboy/quokka-ai-project/pull/20#issuecomment-7270313215)을 남겼다.
@@ -701,49 +709,54 @@ Frontend가 후속 댓글에서 이 지역 검색 정책을 확인했다. 지역
 
 ### 9.2 Android HTTPS 검증 기록 — 성공 보고 있음, 실행 근거 대조 대기
 
-6절 B는 **초기 Cloudflare 앱 성공 및 ngrok의 Mac curl/Android 성공 보고 확보, 실행 정보 대조 미완료**다.
+6절 B는 **앱 성공 보고 및 Infra의 ngrok 경로/서버 HTTP 로그 대조 보고 확보, 앱·빌드 증빙 대조 미완료**다.
 [Frontend 후속](https://github.com/mackievboy/quokka-ai-project/pull/20#issuecomment-7270706440)과
 [Infrastructure 후속](https://github.com/mackievboy/quokka-ai-project/pull/20#issuecomment-7271068252)을 근거로 아래 요청을 분리한다.
-작성자가 외부 주소·기기·서버에 새로 접속해 확인한 결과가 아니며, 직접 응답/화면/서버 로그 첨부의 대조는 미완료다.
+추가 서버 근거는 [Infra C단계/B 답변](https://github.com/mackievboy/quokka-ai-project/pull/20#issuecomment-7273794552)을 반영했다.
+작성자가 외부 주소·기기·서버에 새로 접속한 것은 아니며 실제 로그는 담당자 대조 보고, 직접 화면/응답 자료와의 연결은 미완료다.
 
 | 기록 | 시각·경로·환경 | 확보한 담당자 보고 | 연결하면 안 되는 근거 |
 |---|---|---|---|
-| B0 기존 GCP 배포 | 실행 시각은 해당 댓글에 없음. GCP GPU VM, Compose quokka-backend-dev, 테스트 Supabase | Infra 기록: Backend 19d9bdf, 컨테이너 내부 127.0.0.1:8000/health의 HTTP 200 및 status=ok | ngrok 대상이 이 배포라는 증거가 아니므로 B2/B3의 Backend SHA로 대입하지 않음 |
+| B0 기존 GCP 배포 | GCP GPU VM, Compose quokka-backend-dev, 테스트 Supabase. 후속 보고: 컨테이너 631373efa68a, 시작 2026-11-30 13:52:21 KST, 이미지 ID sha256:f5e08b809e84… | 기존 내부 health 200/status=ok, 후속으로 ngrok→NGINX→backend:8000 연결 및 실행 경로 대조. **배포 기록상** 소스 19d9bdf | 이미지 Git SHA 라벨은 비어 있음. 경로/배포 기록과 불변 빌드 SHA의 직접 증명을 구분 |
 | B1 최초 Cloudflare 앱 | 정확한 실행 시각·당시 주소는 미확인 | Android Expo Go 성공 화면 보고. Infra 기록상 앱 소스는 18a63fd에 로컬 수정 포함 | 깨끗한 18a63fd 빌드나 f3170fd/d523f15 실행으로 단정하지 않음. ngrok 요청과도 별개 |
-| B2 Mac curl | 2026-11-30 15:24 KST경(06:24 UTC경), 아래 ngrok 주소 | Frontend: HTTP 200 및 JSON {"status":"ok"} 확인 보고 | Android에서 같은 원본 HTTP 응답을 받았다는 증거가 아님 |
-| B3 Android 앱 | 2026-11-30 15:27 KST경(06:27 UTC경), 같은 ngrok 주소의 Expo Go 점주 대시보드 | Frontend: 'Backend 응답 확인' 표시, Expo의 EXPO_PUBLIC_API_BASE_URL 로딩·Android 번들 성공 보고 | Mac curl과 서로 다른 요청. 실행 앱 SHA·Expo Go/OS·Backend SHA와 직접 응답 자료는 별도 대조 |
+| B2 Mac curl | 2026-11-30 **15:24:34 KST**(06:24:34 UTC), 아래 ngrok 주소 | Infra가 curl/8.16.0 요청의 NGINX·Backend 로그 양쪽 HTTP 200을 대조, Frontend의 15:24경 보고와 일치. JSON status=ok는 Frontend 보고 근거 | Mac의 HTTP/JSON 근거를 Android 요청에 대입하지 않음 |
+| B3 Android 앱 | 화면 성공은 15:27 KST경. Infra의 okhttp/4.12.0 로그: **15:25:32, 15:26:20, 15:26:21 KST** | NGINX·Backend 양쪽 3건 HTTP 200 대조 보고. Android 앱으로 추정되지만 어느 요청이 성공 화면에 대응하는지는 미확인 | UA만으로 기기/사용자를 식별하지 않음. 앱 소스/Expo Go/OS·직접 JSON/화면 연결은 별도 대조 |
 
 B2/B3에 보고된 공개 개발 주소는 `https://unpledged-preschool-twenty.ngrok-free.dev`다.
-현재 접근 가능 여부·연결 대상·터널 유효기간은 재검증하지 않았다. 고정 개발 origin으로 채택한 주소도 아니다.
+현재 접근 가능 여부는 직접 재검증하지 않았다. 연결 대상은 Infra의 경로/컨테이너 대조 보고를 반영한다.
+Infra의 [ngrok 구성 기록](https://github.com/mackievboy/quokka-ai-project/blob/6c60cbbc1bb2a16ec8e7de017532db743828bf58/infrastructure/ngrok/README.md)은
+계정에 배정된 개발 주소를 재사용하는 구성이고 팀 도메인의 관리형 Cloudflare origin과는 구분한다.
 
 | 확인 항목 | 확보한 근거·현재 판정 | 추가 대조 담당·필요 자료 |
 |---|---|---|
 | 실행 환경·성공 표시 | B1·B3 앱 성공과 B2 curl 성공의 보고를 확보. 확인한 댓글에 직접 화면/네트워크 원본은 첨부되지 않음 | Frontend: 각 요청의 화면/실행 기록, Infra: 서버 측 요청 근거 |
 | 기기·OS | 모델명·Android 버전은 확인 자료 없음 | Frontend: 실제 기기 모델·OS 버전 |
 | 앱·Expo Go 버전 | 소스 선언은 앱 0.1.0/Expo ~58.1.0. B1은 18a63fd+로컬 수정이라는 Infra 기록. B3 실제 앱 소스 SHA·설치된 Expo Go 버전은 미확인. Frontend가 제시한 PR #19 head는 d523f15 | Frontend: B1/B3별 실제 앱 버전·소스 SHA/로컬 변경·Expo Go 버전. 비교 기준/선언값과 실행값을 구분 |
-| Backend 실행 커밋 | B0의 19d9bdf 기록 확보. ngrok 연결 대상·B2/B3 요청 처리 SHA는 미확인 | Infra: 터널의 upstream·실행 SHA/환경·보존된 서버 요청 기록을 서로 대조 |
-| 테스트 시각·주소 | B2/B3의 KST경 시각과 ngrok 주소 보고 확보. B1 시각·터널 유효기간은 미확인 | Frontend·Infra: 요청별 기록을 연결하고 근삿값/확정값을 구분 |
-| HTTP 상태 | B0/B2의 HTTP 200 보고 있음. B3는 앱 성공 표시이며 소스 response.ok는 2xx 검사 | Frontend·Infra: Android 요청의 HTTP 상태와 해당 서버 기록. B2 상태를 대신 사용하지 않음 |
+| Backend 실행 커밋 | ngrok upstream·컨테이너 대조와 배포 기록상 19d9bdf 보고 확보. 이미지 Git SHA 라벨 없음 | 다음 검증은 빌드/배포 SHA와 요청을 연결해 기록. 이번 자료만으로 불변 이미지의 Git SHA 직접 증명으로 표시하지 않음 |
+| 테스트 시각·주소 | B2는 서버 로그의 초 단위 시각, B3는 okhttp 3건과 앱 근사 시각이 별도 | Frontend·Infra: 정확한 앱 요청/화면 대응 확인, B1 시각은 미확인 유지 |
+| HTTP 상태 | B0/B2 및 Android 추정 okhttp 3건 HTTP 200 보고 확보 | 성공 화면의 요청과 okhttp 로그 대조. UA/시간 근접만으로 대응을 확정하지 않음 |
 | JSON 응답 | B0/B2의 status=ok 보고 있음. B3 코드 경로는 JSON/status 검사지만 직접 응답 자료는 미첨부 | Frontend·Infra: 각 요청의 실제 응답/화면/서버 근거 대조. 토큰·개인정보 제외 |
 | 보호 API·고정 HTTPS | 임시 health 성공과 별도. HTTPS 전용 Bearer·다른 origin/HTTP 미전송·OAuth·고정 개발 주소 검증은 미완료 | Frontend·Infrastructure·Backend: 보호 API 연결 전에 구현/검증 |
 
-현재 기록은 '담당자별 추가 보고 + 기존 고정 소스 대조' 수준이다. 기기·앱·터널 대상·Backend SHA와
-요청별 시각·상태·JSON을 연결한 근거가 확보되면 B 완료 판단을 갱신한다. Infra의 대조 예정 의견을 완료로 기록하지 않는다.
+현재 기록은 '담당자별 앱 보고 + Infra의 경로/서버 로그 대조 보고 + 기존 고정 소스 대조'다.
+기기·앱/빌드 SHA·요청별 시각/상태/JSON과 화면의 연결 근거가 확보되면 B 완료 판단을 갱신한다.
+완료된 서버 로그 대조는 반영하고 미완료인 Android 화면/빌드 대조와 분리한다.
 당시 근거가 보존되지 않았다면 미확인으로 남기고, 정보를 함께 기록하는 별도 재검증으로 보완한다. 새 검증으로 과거 요청의 SHA를 소급 확정하지 않는다.
 PR #19 본문의 점주 화면 터치 검증 미완료 기록은 이 제한적인 health 네트워크 성공 보고와 별개다.
 
 ### 9.3 이미지 공개·저장·캐시 책임 — 후속 동의와 최종 확인 (R1~R6)
 
 9.1의 후속 댓글에 따라 기존 후보를 갱신했다. **명시된 방향 동의와 새 분담 제안의 수용 입장**을 구분한다.
-Backend는 Infra가 제안한 R3 발급 실행 및 R4 Infra 정리 작업 분담을 수용하는 입장으로 10절 C1의 통합 확인을 요청한다.
+Backend가 수용한 R3 발급 실행/R4 Infra 정리 작업 분담은 Image·Infra가 C1에서 수용했다.
+중계/초기 CDN 우회와 정리 조건을 반영한 구체적인 Backend 설계는 [상세안 5~7절](public-read-backend-design.md)에 작성했다.
 이는 관련 담당자 전체의 세부 계약 확정·실제 구현·외부 자원 설정 승인이 아니다.
 
 | 번호·대상 | 받은 답변·Backend 입장 | 남은 선택·검증 |
 |---|---|---|
-| R1 공개 승인 | Frontend·Image·Infra 동의: Image는 규격/품질/무결성 결과, Backend는 점주 권한·매장 소속·공개 선택·자산 공개 허용을 확인해 공개/철회 결정. Infra는 이를 전달 경로에 반영 | 별도 관리자 승인 필요 여부는 후속 정책. 현재 모든 이미지에 필수로 추가하지 않음. C1에서 분담만 통합 확인 |
+| R1 공개 승인 | Frontend·Image·Infra 동의: Image는 규격/품질/무결성 결과, Backend는 점주 권한·매장 소속·공개 선택·자산 공개 허용을 확인해 공개/철회 결정. Infra는 이를 전달 경로에 반영 | C1 분담 수용 확인. 별도 관리자 승인 필요 여부는 후속 정책, 현재 모든 이미지에 필수로 추가하지 않음 |
 | R2 실제 업로드 | Image·Infra가 Backend 업로드안에 동의. Image가 보고한 개발용 인증 GET /internal/image-jobs/{job_id}/artifact에서 바이트 회수·SHA-256 재검증. Backend는 유형/크기/해시/소속 확인 후 개정별 R2 저장, Infra는 저장소 정책·최소 권한/secret 공급 | 신뢰한 내부 경로/인증만 사용, 임의 외부 URL 회수 금지. 작업·객체 버전·해시로 응답 유실/DB 전환 실패 대조. 실제 업로드/복구는 미연동이라는 보고 |
-| R3 URL 발급·전환 | Image·Infra는 이미지 바이트 변경 시 새 버전, 바이트/공개 자격 불변이면 기존 버전 유지에 동의. Infra가 Backend 발급/서명·Infra HTTPS/CDN 구성을 제안했고 Backend는 수용 입장 | 공개 전달과 내부 접근 URL 분리, 비공개 원본 미노출. 직접 공개/서명/중계 선택·TTL·기존 URL 새 요청 차단은 C2 |
-| R4 고아 객체 정리 | Image 로컬 임시 파일 정리, Backend 참조 판정에 방향 동의. Infra가 관리하는 최소 권한 작업의 R2 삭제 실행안을 Backend가 수용하는 입장 | 보관/유예/재시도, 삭제 중 재참조 차단을 C3에서 확인. Image의 비정상 종료 잔여 임시 파일 주기 정리는 미구현 보고 |
+| R3 URL 발급·전환 | Image·Infra는 버전별 URL과 Backend 중계를 수용, Frontend는 HTTPS/버전 URL·성능 조건부 수용. Infra 초기 CDN 우회 제안을 Backend가 수용 | 상세안 6절의 매 요청 공개 자격·버전 경로·no-store·오류/철회 동작과 새 썸네일 수치 검토. CDN/TTL 확장은 실측 후 |
+| R4 고아 객체 정리 | Image 로컬 임시 파일, Backend 판정/참조 차단, Infra 최소 권한 R2 삭제 분담을 C1/C3에서 수용 | 상세안 7절의 delete_pending·불변 대상/ticket·결과 멱등성·Image 활성/불명 작업 보류 검증. 보관/유예/재시도 수치는 실측 후 |
 | R5 철회와 캐시 | Frontend·Infra 동의: Backend 상태·참조 제거/대체/null, Infra 기존 URL 접근 차단·CDN purge, Frontend null 대체/새 버전 조회·기기 캐시 검토. API 응답 캐시도 포함 | 실제 재진입/새로고침/포그라운드/오프라인 정책과 캐시 라이브러리 검증. 버전 URL만으로 철회 완료로 보지 않음. C2/C3 |
 | R6 허용 지연·실패 복구 | Frontend·Infra 조건부 동의: Backend가 철회와 단계 상태 추적, Infra가 차단/CDN 결과·실패 보고, Frontend가 재조회·화면 반영 검증. 실패 단계가 남으면 전체 미완료 유지 | 가상 자산의 정상/실패/중복/지연 측정 후 단계별 허용 시간·재시도 한도 결정. 미측정 수치는 약속하지 않음. C3 |
 
@@ -766,12 +779,12 @@ R5에서 URL 참조를 빼는 것과 이미 발급된 URL의 새 요청을 막�
 
 이번 갱신은 문서·PR 답변에 한정한다. 실제 R2 업로드·삭제·CDN purge·환경 설정·배포·기기 검증은 수행하지 않았다.
 
-## 10. 남은 선택지 통합 최종 확인
+## 10. C1~C6 답변 반영과 Backend 상세안
 
-R1·R2와 지역 검색 설명에 이미 받은 동의를 다시 요청하지 않는다. 아래 C1~C6은 남은 결정만 묶은
-**Backend 확인안**이다. Backend는 이 문서 작성자인 우리 담당이며 외부 답변 대기 대상이 아니다.
-표의 Backend 입장은 우리가 제시하는 답변이고, 외부에는 마지막 열의 담당자에게 필요한 확인만 요청한다.
-우리가 작성할 상세 명세·수치안·ERD/보안 검증 계획은 Backend 후속 작업으로 구분한다.
+이미 받은 C1~C6의 동의를 다시 요청하지 않는다. 아래는 받은 답변에 대한 **Backend 반영 결과와 세부 리뷰 항목**이다.
+Backend는 이 문서 작성자인 우리 담당이며 외부 답변 대기 대상이 아니다.
+DTO·수치안·ERD/보안 검증·이미지 전달/정리 순서를 [Backend 상세안](public-read-backend-design.md)에 작성했다.
+마지막 열은 새 세부안/실측에 필요한 검토 담당이며 기존 합의에 다시 답하도록 요청하는 목록이 아니다.
 공통 계약에 영향을 주는 선택안·수치는 관련 담당자 협의 전 확정하지 않는다.
 세부 운영 수치의 실측·최소 ERD/보안 검토까지 남아 있으므로 이 확인 요청이 전체 서비스의 마지막 협의라는 뜻은 아니다.
 
@@ -779,9 +792,9 @@ R1·R2와 지역 검색 설명에 이미 받은 동의를 다시 요청하지 �
 
 | 번호 | Backend 입장·우리가 수행할 일 | 타팀에 확인할 내용 | 외부 답변 담당 |
 |---|---|---|---|
-| C1 분담 마무리 | Infra R3/R4 제안 수용: Backend가 공개 URL 제공/서명·공개 상태/참조·정리 대상 판정을 담당. Infra는 전달 경로·R2 정리 작업, Image는 로컬 임시 파일 담당이라는 분담안 제시 | 타팀 담당 범위에 변경이 필요한지 확인. Backend의 수용 여부를 다시 묻지 않음 | Infra·Image |
-| C2 전달·철회·TTL | Backend 우선 제안은 A: 공개 자격을 확인하는 Backend 중계. B: Infra 게이트 또는 C: 직접 공개/서명 전달은 운영 조건·기존 URL 차단 방식에 따라 비교할 대안. 공개/내부 URL 구분과 Backend 응답/접근 제어 상세안은 우리가 작성 | A 운영 가능 여부·Infra의 차단/CDN 제약과 TTL 조건, Frontend 이미지 로딩/캐시 요구. B/C가 필요하면 조건·대안을 제시. 방식·수치는 공동 확정 전 후보 | Infra·Frontend, Image는 산출물 제약만 검토 |
-| C3 정리·복구·지연 | Backend가 참조 판정·삭제 중 재참조 차단을 위한 조건부 상태 전환/참조 검사·작업/버전 대조를 설계하고, API 상태/지연 측정과 재시도·보관 수치안을 작성. 임의 운영 수치는 확정하지 않음 | Infra: 같은 버전 대상 삭제/재시도·저장소/CDN 지연/보관 제약. Image: 비정상 종료 임시 파일 정리 조건. Frontend: 기기 재조회/오프라인·지연 측정. 각자 제약·측정 근거를 공유하면 Backend가 통합안 작성 | Infra·Image·Frontend |
+| C1 분담 마무리 | Image·Infra가 현재 분담 수용. 상세안 5~7절에 공개/자산 조회·시스템 역할, Backend 판정/Infra 삭제 경계 작성 | 분담 재질문 없음. 실제 구현 시 인증/최소 권한·계약의 세부 검증 | Infra·Image |
+| C2 전달·철회·TTL | Image·Infra가 A안 수용, Frontend는 HTTPS/버전 URL/성능 조건부 수용. Backend는 비공개 R2·HTTPS 중계·초기 CDN 우회, 매 요청 자격 검사·no-store·버전 URL·404/503 동작을 상세안 6절에 작성 | 새 중계 경로/썸네일·timeout 수치와 Image 품질, Frontend 로딩·캐시, Infra 차단/부하 검토. TTL/CDN 확장은 실측 후 별도 | Infra·Frontend·Image |
+| C3 정리·복구·지연 | 받은 조건을 상세안 7절에 반영: 조건부 delete_pending·참조 금지·불변 ticket/세대 대조·멱등 결과/복구, Image 활성/불명 작업 보류·확정 파일 제외 | 보관/유예·재시도/지연 수치의 실측 및 보안 검토. 값 미정이면 자동 물리 삭제를 활성화하지 않음 | Infra·Image·Frontend |
 
 C3은 삭제와 재참조 사이의 경쟁을 막을 후보이며 SQL·작업 상태 enum·정리 Job 계약을 새로 고정하지 않는다.
 기존 승인본에 참조가 남아 있으면 교체 실패 정리에서 삭제하지 않는다. 철회 상태를 해제하거나 새 자산을
@@ -792,9 +805,9 @@ C3은 삭제와 재참조 사이의 경쟁을 막을 후보이며 SQL·작업 �
 
 | 번호 | Backend 입장·우리가 수행할 일 | 타팀에 확인할 내용 | 외부 답변 담당 |
 |---|---|---|---|
-| C4 카탈로그·입력/응답 | GET /store-filter-options·서버 관리 불변 code/name·선택 위치의 정확한 region code 일치를 우선안으로 제시. 초기 목록/코드 매핑·관리 방식·DTO 필수/null·필드 길이/가격/선택지 상한의 명세안은 Backend가 작성 | Frontend의 필요한 지역 선택 단계·상위 선택 시 하위 포함 필요 여부·화면에 필요한 목록/필드 요구. 공식 지역 코드나 앱 카탈로그가 필요하면 이유/요구를 제시 | Frontend |
-| C5 최소 ERD·공개 권한 | 8.8의 매장/메뉴/회차·동시 한 회차를 우선안으로 제시. FK/null/겹침/삭제·보관 제약, 공개 읽기 전용 최소 DB 역할·허용 컬럼·RLS 및 회귀/보안 검증 계획은 Backend가 작성. 공동 파일 반영 전 별도 범위 보고 | Frontend: 다중 차량/동시 회차가 첫 화면에 필요한지. Infra/보안: 최소 권한 DB 역할의 공급/운영 제약·설계 보안 검토. ERD·정책 작성을 타팀에 넘기지 않음 | Frontend·Infra/보안 |
-| C6 조회·cursor 세부 | Backend 제안: q 100 code point·다른 필터 AND·open_now 생략/false는 필터 없음·중복 query 거부·메뉴/일정 20/100, cursor 초기 2048자/10분·JWT와 별도 키·회전 시 기존 cursor 무효화 후 INVALID_CURSOR. 검증/키 버전/로그 제외 상세는 Backend가 작성 | Frontend: 조회 의미·상한 및 회전 시 첫 페이지 재조회 수용 여부. Infra: 키 공급/환경 분리/인스턴스 일치/회전 운영 조건. 유예가 필요하면 조건을 제시. 키 값은 공유하지 않음 | Frontend·Infra |
+| C4 카탈로그·입력/응답 | Frontend의 시·도 하위 포함/시·군·구 정확 일치 변경을 Backend가 수용. 상세안 2~3절에 parent_code/level·catalog_version·요청/DTO/초기 수치·가상 응답과 경계 사례 작성 | 새 제약/선택지의 실제 화면 매핑 리뷰. 전체 지역 원천/매핑·Seed 검증은 Backend 후속 작업 | Frontend |
+| C5 최소 ERD·공개 권한 | Frontend가 단일 차량/동시 회차 수용, Infra가 DB 역할 조건부 수용. Backend가 상세안 4~5절에 PK/FK/null/중복/인덱스·역할/행/컬럼/RLS 조건과 검증 행렬 작성 | Infra/보안과 실제 제한 역할·상속/BYPASSRLS·Data API 노출·확장/제약 적용 가능성 검증. SQL/설정 미적용 | Frontend·Infra/보안 |
+| C6 조회·cursor 세부 | Frontend/Infra 수용을 반영해 상세안 2.4절에 HMAC 조건 결합·만료/정렬/기간·키 회전 무효화·로그 제외 작성 | 실제 키 공급/인스턴스·과도한 크기/시간·페이지/회전 검증. 초기 2048자/10분은 조정 가능 | Frontend·Infra |
 
 현재/다음/기본 위치의 단일 선택·현재 A 선택 중 B 제외, live page MVP, 일정 경계/7·31일,
 가격 0/null·품절, 목록/상세 envelope·오류 구조에 대한 기존 동의는 유지한다.
