@@ -7,6 +7,7 @@ import { AppCard } from '../../components/AppCard'
 import { AppScreen } from '../../components/AppScreen'
 import { FormField } from '../../components/FormField'
 import { StatusView } from '../../components/StatusView'
+import { LLM_AD_LIMITS, countGraphemes, validateEditableAdOutput } from '../../features/advertising/validation'
 import { useAppState, type AdvertisementRecord, type ValidationIssue } from '../../hooks/useAppState'
 import type { RootStackParamList } from '../../navigation/types'
 import { colors, radius, spacing } from '../../styles/theme'
@@ -16,16 +17,19 @@ const demoIssues: ValidationIssue[] = [{ field: 'instagramCaption', code: 'revie
 export function AdResultScreen({ navigation, route }: Props) {
   const { saveAdvertisement } = useAppState()
   const { draft } = route.params
-  const originals = { title: `오늘은 ${draft.featuredName} 먹는 날!`, promo: draft.promotion || '따뜻한 한입으로 오늘을 채워요', caption: `오늘도 정성껏 준비한 ${draft.featuredName}을 만나보세요. 영업 위치와 시간은 앱에서 확인해 주세요.`, hashtags: '#쿼카푸드트럭 #오늘의메뉴 #푸드트럭' }
+  const originals = { title: '오늘의 추천 메뉴', promo: '오늘만 특별한 한입', caption: `오늘도 정성껏 준비한 ${draft.featuredName}을 만나보세요. 영업 위치와 시간은 앱에서 확인해 주세요.`, hashtags: '#쿼카푸드트럭 #오늘의메뉴 #푸드트럭' }
   const [title, setTitle] = useState(originals.title)
   const [promo, setPromo] = useState(originals.promo)
   const [caption, setCaption] = useState(originals.caption)
   const [hashtags, setHashtags] = useState(originals.hashtags)
   const [compare, setCompare] = useState<'original' | 'edited'>('edited')
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'failed'>('idle')
+  const outputIssues = validateEditableAdOutput({ title, promoCopy: promo })
+  const issueFor = (field: string) => outputIssues.find((issue) => issue.field === field)?.message
   if (route.params.failed) return <AppScreen title="광고 생성 실패"><StatusView tone="error" title="데모 광고를 만들지 못했어요" description="입력값은 유지했습니다. 다시 시도하거나 입력 화면으로 돌아갈 수 있습니다." actionLabel="다시 시도" onAction={() => navigation.replace('OwnerAdGenerating', { draft, attempt: 2 })} secondaryActionLabel="입력 수정" onSecondaryAction={() => navigation.replace('OwnerAdCreator')} /></AppScreen>
   const reset = () => { setTitle(originals.title); setPromo(originals.promo); setCaption(originals.caption); setHashtags(originals.hashtags) }
   const save = () => {
+    if (outputIssues.length) return
     setSaveState('saving')
     setTimeout(() => {
       const ad: AdvertisementRecord = { ...draft, id: `ad-${Date.now()}`, title: title.trim(), promoCopy: promo.trim(), instagramCaption: caption.trim(), hashtags: hashtags.split(/\s+/).filter(Boolean), createdAt: new Date().toLocaleDateString('ko-KR'), status: 'saved', issues: demoIssues }
@@ -35,10 +39,10 @@ export function AdResultScreen({ navigation, route }: Props) {
   return <AppScreen eyebrow="DEMO RESULT" title="광고 결과를 확인하고 수정하세요" subtitle="생성 결과는 Mock이며 모든 문구를 직접 고칠 수 있습니다.">
     <View style={styles.tabs}><AppButton style={styles.tab} label="원본 이미지" variant={compare === 'original' ? 'primary' : 'ghost'} onPress={() => setCompare('original')} /><AppButton style={styles.tab} label="광고 결과" variant={compare === 'edited' ? 'primary' : 'ghost'} onPress={() => setCompare('edited')} /></View>
     <View style={styles.preview}>{draft.imageUri ? <Image source={{ uri: draft.imageUri }} style={styles.image} /> : <View style={styles.placeholder}><Text style={styles.emoji}>🐟</Text></View>}{compare === 'edited' ? <View style={styles.overlay}><Text style={styles.demo}>DEMO AD</Text><Text style={styles.previewTitle}>{title}</Text><Text style={styles.previewPromo}>{promo}</Text>{draft.price !== null ? <Text style={styles.price}>{draft.price === 0 ? '무료' : `${draft.price.toLocaleString()}원`}</Text> : null}</View> : null}</View>
-    <AppCard style={styles.form}><FormField label="광고 제목" value={title} onChangeText={setTitle} /><FormField label="홍보 문구" multiline value={promo} onChangeText={setPromo} /><FormField label="인스타그램 게시글" multiline value={caption} onChangeText={setCaption} helper="SNS 자동 게시 기능은 제공하지 않습니다." /><FormField label="해시태그" value={hashtags} onChangeText={setHashtags} /></AppCard>
+    <AppCard style={styles.form}><FormField label="광고 제목" value={title} onChangeText={setTitle} error={issueFor('ad_title')} helper={`${countGraphemes(title)}/${LLM_AD_LIMITS.adTitle}자 · 한 줄, 이모지 사용 불가`} /><FormField label="홍보 문구" value={promo} onChangeText={setPromo} error={issueFor('promo_copy')} helper={`${countGraphemes(promo)}/${LLM_AD_LIMITS.promoCopy}자 · 한 줄, 이모지 사용 불가`} /><FormField label="인스타그램 게시글" multiline value={caption} onChangeText={setCaption} helper="SNS 자동 게시 기능은 제공하지 않습니다." /><FormField label="해시태그" value={hashtags} onChangeText={setHashtags} /></AppCard>
     <AppCard style={styles.issue}><Text style={styles.issueTitle}>검수 이슈 예시 · Issue(field, code, message)</Text>{demoIssues.map((issue) => <Text key={issue.code} style={styles.issueText}>• {issue.message}</Text>)}<Text style={styles.issueHint}>LLM 내부 초안을 표현한 UI이며 Backend 공식 계약이 아닙니다.</Text></AppCard>
     <View style={styles.actions}><AppButton style={styles.button} variant="ghost" label="원본 문구 복원" onPress={reset} /><AppButton style={styles.button} variant="secondary" label="이미지 다시 생성 UI" onPress={() => navigation.replace('OwnerAdGenerating', { draft, attempt: 2 })} /></View>
-    {saveState === 'failed' ? <StatusView tone="error" title="저장하지 못했어요" description="수정 내용은 화면에 유지됩니다." actionLabel="다시 저장" onAction={save} /> : <AppButton loading={saveState === 'saving'} disabled={saveState === 'saving' || !title.trim()} label="최종 승인하고 광고 저장" onPress={save} />}
+    {saveState === 'failed' ? <StatusView tone="error" title="저장하지 못했어요" description="수정 내용은 화면에 유지됩니다." actionLabel="다시 저장" onAction={save} /> : <AppButton loading={saveState === 'saving'} disabled={saveState === 'saving' || outputIssues.length > 0} label="최종 승인하고 광고 저장" onPress={save} />}
     {__DEV__ ? <AppButton variant="ghost" label="개발 모드: 저장 실패 상태" onPress={() => setSaveState('failed')} /> : null}
   </AppScreen>
 }

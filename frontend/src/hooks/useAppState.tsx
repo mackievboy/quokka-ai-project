@@ -2,10 +2,12 @@ import AsyncStorage from '@react-native-async-storage/async-storage'
 import { createContext, type PropsWithChildren, useContext, useEffect, useMemo, useState } from 'react'
 
 import { AuthStateProvider, useAuthState } from '../features/auth/AuthState'
+import type { ValidationIssue } from '../features/advertising/validation'
 import { OwnerApplicationStateProvider, useOwnerApplicationState } from '../features/ownerApplication/OwnerApplicationState'
 import { createEmptyOwnerApplicationState } from '../features/ownerApplication/model'
 
 export type { MockAccount, SocialProvider } from '../features/auth/AuthState'
+export type { ValidationIssue } from '../features/advertising/validation'
 export type {
   AdminOwnerDecision,
   OwnerApplicationInput,
@@ -16,12 +18,6 @@ export type {
   OwnerApprovalSource,
   OwnerBusinessRecord,
 } from '../features/ownerApplication/model'
-
-export interface ValidationIssue {
-  field: string
-  code: string
-  message: string
-}
 
 export interface AdvertisementDraft {
   featuredName: string
@@ -71,8 +67,8 @@ function CoreAppStateProvider({ children }: PropsWithChildren) {
       imageUri: null,
       tone: '따뜻하고 맛있어 보이게',
       promotion: '',
-      title: '오늘은 붕어빵 먹는 날!',
-      promoCopy: '퇴근길을 채우는 따뜻한 한입',
+      title: '오늘의 붕어빵',
+      promoCopy: '퇴근길 따뜻한 한입',
       instagramCaption: '오늘도 따뜻하게 구운 붕어빵을 준비했어요. 서울숲에서 만나요.',
       hashtags: ['#행복붕어빵', '#서울숲', '#붕어빵', '#푸드트럭', '#오늘간식'],
       createdAt: '2026.11.27',

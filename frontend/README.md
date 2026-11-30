@@ -27,6 +27,7 @@ Expo 개발 서버가 열리면 다음 방법 중 하나로 실행합니다.
 
 ```bash
 npm run typecheck
+npm run test:ad-validation
 npm run test:owner-state
 npm run doctor
 npx expo export --platform android --output-dir dist/android
@@ -58,6 +59,7 @@ EXPO_PUBLIC_API_BASE_URL=
 - `src/api`: 데모용 Mock 데이터
 - `src/api/dto`, `src/api/adapters`: 합의된 Backend DTO와 화면 도메인 변환 경계. 협의 중인 PR #16 DTO는 아직 고정하지 않음
 - `src/features/auth`: Mock 인증 세션 상태
+- `src/features/advertising`: LLM 내부 초안과 맞춘 광고 입력·결과 문구 검증 및 Unicode grapheme 계산
 - `src/features/ownerApplication`: 계정별 점주 신청 모델·Mock 저장소·자동 승인 상태 전이
 - `src/hooks`: 기존 화면 호환용 상태 facade와 앱 공통 로컬 상태
 
@@ -86,6 +88,8 @@ EXPO_PUBLIC_API_BASE_URL=
 점주 신청 Mock은 계정별 저장 키로 격리합니다. 입력한 대표자명·사업자번호·상호명·증빙 원본은 AsyncStorage에 저장하지 않고, 재시작 검증용 가상 사업자번호 `0000000000`, 가상 상호명, 매장 정보와 상태 이력만 저장합니다. 기존 공용 `quokka:owner-application`, `quokka:owner-status` 키는 앱 복원 시 제거합니다. 실제 서비스에서는 Backend·PostgreSQL이 사업자 정보를 암호화 저장하고 권한에 맞게 조회해야 합니다.
 
 LLM 화면은 내부 초안의 `today.featured` 및 `Issue(field, code, message)` 형태를 표현할 수 있게 설계했지만, 이를 Backend–Frontend 공식 API 계약으로 간주하지 않습니다. 모바일 앱은 LLM·ComfyUI를 직접 호출하지 않습니다.
+
+광고 생성용 메뉴 설명은 100자, 메뉴 이름·분위기는 20자, 프로모션은 100자로 검증합니다. 결과 편집 화면은 광고 제목 12자와 홍보 문구 20자, 한 줄, 이모지 금지 규칙을 적용합니다. 글자 수는 공백을 포함한 화면 기준 grapheme cluster로 계산하며, `Intl.Segmenter`가 없는 Hermes 환경에서는 `graphemer`로 동일한 단위를 계산합니다. 입력을 조용히 자르지 않고 오류를 표시한 뒤 생성·저장을 차단합니다.
 
 ## 주요 탐색 흐름
 
