@@ -40,6 +40,8 @@ _HANGUL = regex.compile(r"\p{Hangul}")
 _PROMO_CLAUSE_SPLIT = regex.compile(r"(?<!\d),|,(?!\d{3})|[/·\n]")
 # 조건 묶음 비교용: 띄어쓰기와 쉼표 차이는 봐준다 ("3개 2000원" = "3개 2,000원")
 _SPACE_OR_COMMA = regex.compile(r"[\s,]+")
+# _compact()를 거친 글에서 금액 찾기 (금액은 "15000원" 모양으로 바뀌어 있다)
+_COMPACT_PRICE = regex.compile(r"(?<!\d)(\d+)원")
 
 # 장소·가게 이름 태그로 인정할 최소 글자 수. "#망"처럼 한 글자 태그로 통과하지 않게 한다.
 _TAG_BODY_MIN = 2
@@ -101,6 +103,31 @@ def _promotion_clauses(promotion: str) -> dict[int, set[str]]:
         for price in _prices(part):
             clauses.setdefault(price, set()).add(_compact(part.strip()))
     return clauses
+
+
+def _unconditioned_prices(text: str, clauses: dict[int, set[str]], prices: set[int]) -> list[int]:
+    """프로모션 금액이 나올 때마다, 그 자리가 프로모션 조건 묶음 안에 있는지 본다 (PR #14 이미지 담당 의견).
+
+    - 묶음 앞에 숫자가 붙어 있으면 인정하지 않는다: "13개 2,000원" 안의 "3개 2,000원"
+    - 같은 금액이 여러 번 나오면 하나씩 본다: "3개 2,000원. 다른 메뉴는 2,000원."의 뒤쪽
+    조건 묶음 밖에 있는 금액을 나온 순서대로 돌려준다.
+    """
+    key = _compact(text)
+    covered: list[tuple[int, int, int]] = []  # (금액, 묶음 시작, 묶음 끝)
+    for price in prices:
+        for clause in clauses.get(price, ()):
+            for match in regex.finditer(regex.escape(clause), key, overlapped=True):
+                if match.start() > 0 and key[match.start() - 1].isdigit():
+                    continue
+                covered.append((price, match.start(), match.end()))
+    missing: list[int] = []
+    for match in _COMPACT_PRICE.finditer(key):
+        price = int(match.group(1))
+        if price not in prices:
+            continue
+        if not any(p == price and start <= match.start() and match.end() <= end for p, start, end in covered):
+            missing.append(price)
+    return missing
 
 
 def check_ad(request: AdRequest, content: AdContent) -> list[Issue]:
@@ -260,11 +287,9 @@ def check_ad(request: AdRequest, content: AdContent) -> list[Issue]:
         # 프로모션 금액은 조건과 함께 적힌 그대로 쓴다. "2,000원"만 쓰면 1개 가격으로 읽힌다 (PR #14 이미지 담당 의견).
         # 띄어쓰기·숫자 쉼표 차이는 봐준다. 말을 바꿔 쓴 경우("3개에 2,000원")도 이슈로 알린다.
         if field in ("instagram_caption", "landing_intro"):
-            text_key = _compact(text)
-            for price in sorted(_prices(text) & promotion_only_prices):
-                if not any(clause in text_key for clause in promotion_clauses.get(price, ())):
-                    add(field, "promotion_condition_missing",
-                        f"프로모션 금액은 조건과 함께 프로모션에 적힌 그대로 씁니다: {price:,}원")
+            for price in _unconditioned_prices(text, promotion_clauses, promotion_only_prices):
+                add(field, "promotion_condition_missing",
+                    f"프로모션 금액은 조건과 함께 프로모션에 적힌 그대로 씁니다: {price:,}원")
         for word in schemas.PROMOTION_WORDS:
             if word not in text:
                 continue
