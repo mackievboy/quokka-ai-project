@@ -15,6 +15,7 @@ import {
   type OwnerApplicationStatus,
 } from './model'
 import { mockOwnerApplicationRepository } from './mockRepository'
+import { restoreOwnerApplicationSnapshot } from './restoreOwnerApplication'
 
 const MOCK_STEP_DELAY_MS = 650
 const BUSINESS_MISMATCH_REASON = '가상 사업자번호와 입력한 상호 정보가 일치하지 않는 Mock 시나리오입니다.'
@@ -43,14 +44,19 @@ export function OwnerApplicationStateProvider({ children }: PropsWithChildren) {
   const [adminApplicationStates, setAdminApplicationStates] = useState<OwnerApplicationState[]>([])
   const activeAccountIdRef = useRef<string | null>(null)
   const runTokensRef = useRef(new Map<string, string>())
+  const restoreGenerationRef = useRef(0)
 
   useEffect(() => {
     activeAccountIdRef.current = account?.id ?? null
   }, [account?.id])
 
   const refreshAdminApplications = useCallback(async () => {
-    const states = await mockOwnerApplicationRepository.listAll()
-    setAdminApplicationStates(states)
+    try {
+      const states = await mockOwnerApplicationRepository.listAll()
+      setAdminApplicationStates(states)
+    } catch {
+      setAdminApplicationStates([])
+    }
   }, [])
 
   const persistAndPublish = useCallback(async (accountId: string, next: OwnerApplicationState) => {
@@ -96,30 +102,40 @@ export function OwnerApplicationStateProvider({ children }: PropsWithChildren) {
 
   useEffect(() => {
     if (!authReady) return
-    let cancelled = false
+    const accountId = account?.id ?? null
+    const generation = ++restoreGenerationRef.current
+    const isCurrentRestore = () => restoreGenerationRef.current === generation && activeAccountIdRef.current === accountId
+    runTokensRef.current.clear()
+    setOwnerReady(false)
+    setOwnerApplicationState(createEmptyOwnerApplicationState(accountId ?? ''))
+
     const restore = async () => {
-      setOwnerReady(false)
-      await mockOwnerApplicationRepository.clearLegacySharedState()
-      if (!account) {
-        if (!cancelled) {
-          setOwnerApplicationState(createEmptyOwnerApplicationState())
-          await refreshAdminApplications()
-          setOwnerReady(true)
+      try {
+        const snapshot = await restoreOwnerApplicationSnapshot({
+          accountId,
+          repository: mockOwnerApplicationRepository,
+          createEmptyState: createEmptyOwnerApplicationState,
+          isCurrent: isCurrentRestore,
+        })
+        if (!snapshot || !isCurrentRestore()) return
+        setOwnerApplicationState(snapshot.ownerState)
+        setAdminApplicationStates(snapshot.adminStates)
+        if (accountId && (snapshot.ownerState.status === 'business-verifying' || snapshot.ownerState.status === 'ownership-verifying')) {
+          void runVerification(accountId, snapshot.ownerState)
         }
-        return
-      }
-      const restored = await mockOwnerApplicationRepository.loadForAccount(account.id)
-      if (cancelled) return
-      setOwnerApplicationState(restored)
-      await refreshAdminApplications()
-      setOwnerReady(true)
-      if (restored.status === 'business-verifying' || restored.status === 'ownership-verifying') {
-        void runVerification(account.id, restored)
+      } catch {
+        if (!isCurrentRestore()) return
+        setOwnerApplicationState(createEmptyOwnerApplicationState(accountId ?? ''))
+        setAdminApplicationStates([])
+      } finally {
+        if (isCurrentRestore()) setOwnerReady(true)
       }
     }
     void restore()
-    return () => { cancelled = true }
-  }, [account, authReady, refreshAdminApplications, runVerification])
+    return () => {
+      if (restoreGenerationRef.current === generation) restoreGenerationRef.current += 1
+    }
+  }, [account?.id, authReady, runVerification])
 
   const value = useMemo<OwnerApplicationStateValue>(() => ({
     ownerReady,

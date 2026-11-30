@@ -29,6 +29,7 @@ Expo 개발 서버가 열리면 다음 방법 중 하나로 실행합니다.
 npm run typecheck
 npm run test:ad-validation
 npm run test:owner-state
+npm run test:pr19-regressions
 npm run doctor
 npx expo export --platform android --output-dir dist/android
 ```

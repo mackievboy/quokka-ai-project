@@ -1,10 +1,11 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { useAppState } from '../../hooks/useAppState'
+import { createMockLoginRunController, type MockLoginRunController } from '../../features/auth/mockLoginRun'
 import type { RootStackParamList } from '../../navigation/types'
 import { colors, radius, spacing } from '../../styles/theme'
 
@@ -14,10 +15,35 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
   const { signIn } = useAppState()
   const intent = route.params?.intent ?? 'profile'
   const [phase, setPhase] = useState<'idle' | 'loading' | 'failed' | 'cancelled'>('idle')
+  const loginRunRef = useRef<MockLoginRunController | null>(null)
+  if (!loginRunRef.current) loginRunRef.current = createMockLoginRunController()
+
+  const cancelPendingLogin = () => loginRunRef.current?.cancel() ?? false
+
+  useEffect(() => {
+    const cancelOnLeave = () => { cancelPendingLogin() }
+    const unsubscribeBlur = navigation.addListener('blur', cancelOnLeave)
+    const unsubscribeBeforeRemove = navigation.addListener('beforeRemove', cancelOnLeave)
+    return () => {
+      unsubscribeBlur()
+      unsubscribeBeforeRemove()
+      cancelPendingLogin()
+    }
+  }, [navigation])
 
   const continueWithKakao = (testAccount: 'primary' | 'secondary' = 'primary') => {
+    if (loginRunRef.current?.isPending()) return
     setPhase('loading')
-    setTimeout(() => { signIn('kakao', testAccount); if (intent === 'owner-application') navigation.replace('OwnerRegistration'); else navigation.replace('CustomerTabs', { screen: 'CustomerProfile' }) }, 450)
+    loginRunRef.current?.start(() => {
+      signIn('kakao', testAccount)
+      if (intent === 'owner-application') navigation.replace('OwnerRegistration')
+      else navigation.replace('CustomerTabs', { screen: 'CustomerProfile' })
+    }, 450)
+  }
+
+  const continueAsGuest = () => {
+    cancelPendingLogin()
+    navigation.replace('CustomerTabs')
   }
 
   return (
@@ -29,7 +55,7 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
         <Text style={styles.description}>로그인 후에도 소비자로 탐색할 수 있고, 푸드트럭 운영을 원하면 별도로 점주 등록을 신청합니다.</Text>
       </View>
       <View style={styles.buttons}>
-        <Pressable accessibilityRole="button" accessibilityLabel="카카오로 계속하기" style={[styles.provider, styles.kakao]} onPress={() => continueWithKakao()}>
+        <Pressable accessibilityRole="button" accessibilityLabel="카카오로 계속하기" accessibilityState={{ disabled: phase === 'loading' }} disabled={phase === 'loading'} style={[styles.provider, styles.kakao, phase === 'loading' && styles.disabledAction]} onPress={() => continueWithKakao()}>
           <MaterialCommunityIcons name="chat" size={21} color={colors.brown} />
           <Text style={styles.providerText}>카카오로 계속하기</Text>
         </Pressable>
@@ -39,12 +65,12 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
       {phase === 'loading' ? <View style={styles.phase}><ActivityIndicator color={colors.orange} /><Text style={styles.phaseText}>Mock 로그인 진행 중…</Text></View> : null}
       {phase === 'failed' ? <Text accessibilityLiveRegion="polite" style={styles.error}>로그인에 실패했습니다. 실제 OAuth는 연결되지 않았습니다.</Text> : null}
       {phase === 'cancelled' ? <Text accessibilityLiveRegion="polite" style={styles.error}>로그인이 취소되었습니다. 소비자 탐색은 계속할 수 있습니다.</Text> : null}
-      {__DEV__ ? <View style={styles.devActions}><Pressable onPress={() => continueWithKakao('secondary')}><Text style={styles.devLink}>테스트 계정 B로 로그인</Text></Pressable><Pressable onPress={() => setPhase('failed')}><Text style={styles.devLink}>실패 상태</Text></Pressable><Pressable onPress={() => setPhase('cancelled')}><Text style={styles.devLink}>취소 상태</Text></Pressable></View> : null}
+      {__DEV__ ? <View style={styles.devActions}><Pressable disabled={phase === 'loading'} onPress={() => continueWithKakao('secondary')}><Text style={styles.devLink}>테스트 계정 B로 로그인</Text></Pressable><Pressable onPress={() => { cancelPendingLogin(); setPhase('failed') }}><Text style={styles.devLink}>실패 상태</Text></Pressable><Pressable onPress={() => { cancelPendingLogin(); setPhase('cancelled') }}><Text style={styles.devLink}>취소 상태</Text></Pressable></View> : null}
       <View style={styles.mockBox}>
         <Text style={styles.mockTitle}>소셜 로그인 UI 데모</Text>
         <Text style={styles.mock}>1차 지원 대상은 카카오입니다. 실제 OAuth는 연결되지 않았으며 버튼을 누르면 계정별 상태가 분리된 Mock 일반 계정으로 진행합니다.</Text>
       </View>
-      <Pressable accessibilityRole="button" onPress={() => navigation.replace('CustomerTabs')}><Text style={styles.customer}>로그인 없이 계속 둘러보기</Text></Pressable>
+      <Pressable accessibilityRole="button" onPress={continueAsGuest}><Text style={styles.customer}>로그인 없이 계속 둘러보기</Text></Pressable>
     </SafeAreaView>
   )
 }
@@ -60,6 +86,7 @@ const styles = StyleSheet.create({
   buttons: { gap: spacing.sm, marginTop: spacing.xl },
   provider: { minHeight: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.sm, borderWidth: 1, borderColor: colors.line, borderRadius: radius.md },
   kakao: { backgroundColor: '#FEE500' },
+  disabledAction: { opacity: 0.65 },
   providerText: { color: colors.brown, fontSize: 14, fontWeight: '900' },
   disabledProvider: { marginTop: spacing.sm, opacity: 0.55, backgroundColor: colors.surface },
   phase: { flexDirection: 'row', justifyContent: 'center', gap: spacing.sm, marginTop: spacing.md },

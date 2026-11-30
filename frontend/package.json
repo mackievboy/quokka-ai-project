@@ -8,7 +8,8 @@
     "android": "expo start --android",
     "typecheck": "tsc --noEmit",
     "test:ad-validation": "node scripts/validate-ad-inputs.cjs",
-    "test:owner-state": "node scripts/validate-owner-workflows.cjs",
+    "test:owner-state": "node scripts/validate-owner-workflows.cjs && node scripts/validate-pr19-regressions.cjs",
+    "test:pr19-regressions": "node scripts/validate-pr19-regressions.cjs",
     "doctor": "npx expo-doctor",
     "export:android": "expo export --platform android --output-dir dist/android"
   },
