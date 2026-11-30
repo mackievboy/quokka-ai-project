@@ -1,0 +1,29 @@
+name: quokka-backend-dev
+
+services:
+  backend:
+    build:
+      context: ../../backend
+    env_file:
+      - ${QUOKKA_VM_CONFIG_DIR:?Set QUOKKA_VM_CONFIG_DIR}/backend.env
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 30s
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.11.2
+    command: ["tunnel", "--no-autoupdate", "run", "--token-file", "/run/secrets/tunnel_token"]
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    secrets:
+      - tunnel_token
+
+secrets:
+  tunnel_token:
+    file: ${QUOKKA_VM_CONFIG_DIR:?Set QUOKKA_VM_CONFIG_DIR}/tunnel-token
