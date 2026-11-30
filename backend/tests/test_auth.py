@@ -43,6 +43,20 @@ def token(key=EC_KEY, kid="key-1", algorithm="ES256", claims=None, remove=(), he
     return jwt.encode(payload, key, algorithm=algorithm, headers={"kid": kid, **(headers or {})})
 
 
+class PausedJwksStream(httpx.AsyncByteStream):
+    """Hold a fake JWKS response open until the test releases or cancels it."""
+
+    def __init__(self, keys):
+        self.body = json.dumps({"keys": keys}).encode()
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def __aiter__(self):
+        self.started.set()
+        await self.release.wait()
+        yield self.body
+
+
 class JwtVerificationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.requests = []
@@ -179,6 +193,75 @@ class JwtVerificationTests(unittest.IsolatedAsyncioTestCase):
         # A still-valid cached key can continue to verify during this failed refresh.
         self.assertEqual((await self.verifier.verify(token())).user_id, UUID(USER_ID))
         self.assertEqual(len(self.requests), 2)
+
+    async def test_cancelled_refresh_is_unavailable_until_retry_and_then_recovers(self):
+        await self.verifier.verify(token())
+        self.now[0] += 31
+        stream = PausedJwksStream([jwk(OTHER_KEY, "rotated")])
+        response = httpx.Response(200, stream=stream)
+        self.responses.append(response)
+        refresh = asyncio.create_task(self.verifier.verify(token(OTHER_KEY, "rotated")))
+        try:
+            await asyncio.wait_for(stream.started.wait(), 1)
+        finally:
+            refresh.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await refresh
+        self.assertTrue(response.is_closed)
+        # Cancellation did not establish whether the new key/token was valid.
+        for kid in ("rotated", "another-new-key"):
+            with self.assertRaises(AuthenticationUnavailable):
+                await self.verifier.verify(token(OTHER_KEY, kid))
+        self.assertEqual((await self.verifier.verify(token())).user_id, UUID(USER_ID))
+        self.assertEqual(len(self.requests), 2)
+        self.now[0] += 31
+        self.responses.append(httpx.Response(200, json={"keys": [jwk(OTHER_KEY, "rotated")]}))
+        self.assertEqual((await self.verifier.verify(token(OTHER_KEY, "rotated"))).user_id, UUID(USER_ID))
+        with self.assertRaises(InvalidAccessToken):
+            await self.verifier.verify(token(kid="still-unknown"))
+        self.assertEqual(len(self.requests), 3)
+
+    async def test_cancelled_refresh_never_uses_expired_keys(self):
+        await self.verifier.verify(token())
+        self.now[0] += 301
+        stream = PausedJwksStream([jwk()])
+        response = httpx.Response(200, stream=stream)
+        self.responses.append(response)
+        refresh = asyncio.create_task(self.verifier.verify(token()))
+        try:
+            await asyncio.wait_for(stream.started.wait(), 1)
+        finally:
+            refresh.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await refresh
+        self.assertTrue(response.is_closed)
+        with self.assertRaises(AuthenticationUnavailable):
+            await self.verifier.verify(token())
+        self.assertEqual(len(self.requests), 2)
+
+    async def test_cancelling_waiter_does_not_interrupt_shared_key_fetch(self):
+        stream = PausedJwksStream([jwk()])
+        response = httpx.Response(200, stream=stream)
+        self.responses.append(response)
+        leader = asyncio.create_task(self.verifier.verify(token()))
+        waiter = None
+        try:
+            await asyncio.wait_for(stream.started.wait(), 1)
+            waiter = asyncio.create_task(self.verifier.verify(token()))
+            await asyncio.sleep(0)
+            waiter.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await waiter
+            stream.release.set()
+            self.assertEqual((await asyncio.wait_for(leader, 1)).user_id, UUID(USER_ID))
+            self.assertEqual((await self.verifier.verify(token())).user_id, UUID(USER_ID))
+            self.assertEqual(len(self.requests), 1)
+            self.assertTrue(response.is_closed)
+        finally:
+            for task in (leader, waiter):
+                if task is not None and not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
 
     async def test_timeout_redirect_and_invalid_json_are_sanitized(self):
         encoded = token()
