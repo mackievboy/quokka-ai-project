@@ -9,13 +9,19 @@ import { AppCard } from '../../components/AppCard'
 import { AppScreen } from '../../components/AppScreen'
 import { Chip } from '../../components/Chip'
 import { FormField } from '../../components/FormField'
-import { LLM_AD_LIMITS, countGraphemes, validateAdGenerationInput } from '../../features/advertising/validation'
+import { LLM_AD_LIMITS, LLM_INPUT_COMPLEXITY_LIMITS, countInputGraphemesWithinRawLimit, validateAdGenerationInput } from '../../features/advertising/validation'
 import type { AdvertisementDraft, ValidationIssue } from '../../hooks/useAppState'
 import type { RootStackParamList } from '../../navigation/types'
 import { colors, radius, spacing } from '../../styles/theme'
 
 const menus = ['붕어빵 (팥)', '붕어빵 (슈크림)', '직접 입력']
 const tones = ['따뜻하고 맛있게', '귀엽고 발랄하게', '깔끔하고 믿음직하게']
+const inputCountLabel = (value: string, visibleLimit: number) => {
+  const count = countInputGraphemesWithinRawLimit(value, visibleLimit)
+  return count === null
+    ? `원문 최대 ${visibleLimit * LLM_INPUT_COMPLEXITY_LIMITS.rawCodepointsPerVisibleCharacter}코드포인트 초과`
+    : `${count}/${visibleLimit}자`
+}
 
 export function AdCreatorScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
@@ -56,14 +62,14 @@ export function AdCreatorScreen() {
     <AppCard style={styles.form}>
       <Text style={styles.section}>1. 오늘 광고할 메뉴</Text>
       <View style={styles.chips}>{menus.map((item) => <Chip key={item} label={item} selected={selectedMenu === item} onPress={() => chooseMenu(item)} />)}</View>
-      <FormField label="메뉴 이름" value={name} onChangeText={setName} error={issueFor('today.featured.name')} helper={`${countGraphemes(name)}/${LLM_AD_LIMITS.menuName}자 · 이모지는 사용할 수 없습니다.`} />
+      <FormField label="메뉴 이름" value={name} onChangeText={setName} error={issueFor('today.featured.name')} helper={`${inputCountLabel(name, LLM_AD_LIMITS.menuName)} · 이모지는 사용할 수 없습니다.`} />
       <FormField label="가격" optional keyboardType="number-pad" value={price} onChangeText={(value) => setPrice(value.replace(/[^0-9]/g, ''))} error={issueFor('today.featured.price')} helper="비워 둘 수 있으며 0원도 허용합니다. LLM 내부 초안의 today.featured.price에 대응합니다." />
-      <FormField label="광고용 메뉴 설명" optional multiline value={description} onChangeText={setDescription} error={issueFor('today.featured.description')} helper={`${countGraphemes(description)}/${LLM_AD_LIMITS.menuDescription}자 · 공백과 이모지도 화면에 보이는 한 글자로 계산합니다.`} />
+      <FormField label="광고용 메뉴 설명" optional multiline value={description} onChangeText={setDescription} error={issueFor('today.featured.description')} helper={`${inputCountLabel(description, LLM_AD_LIMITS.menuDescription)} · 공백과 이모지도 화면에 보이는 한 글자로 계산합니다.`} />
       <Pressable accessibilityRole="button" accessibilityLabel="메뉴 사진 선택" style={styles.upload} onPress={() => void pickImage()}>{imageUri ? <Image source={{ uri: imageUri }} style={styles.image} /> : <><Text style={styles.plus}>＋</Text><Text style={styles.uploadTitle}>메뉴 사진 선택</Text><Text style={styles.help}>선택한 사진은 이 기기에서만 미리 봅니다.</Text></>}</Pressable>
       {permissionError ? <Text accessibilityLiveRegion="polite" style={styles.error}>{permissionError}</Text> : null}
       <Text style={styles.section}>2. 광고 분위기</Text><View style={styles.chips}>{tones.map((item) => <Chip key={item} label={item} selected={tone === item} onPress={() => setTone(item)} />)}</View>
-      {issueFor('today.mood') ? <Text accessibilityLiveRegion="polite" style={styles.error}>{issueFor('today.mood')}</Text> : <Text style={styles.help}>선택한 분위기 {countGraphemes(tone)}/{LLM_AD_LIMITS.mood}자</Text>}
-      <FormField label="프로모션" optional multiline value={promotion} onChangeText={setPromotion} error={issueFor('today.promotion')} placeholder="예: 오후 5시 이후 2개 구매 시 1개 추가" helper={`${countGraphemes(promotion)}/${LLM_AD_LIMITS.promotion}자 · 혜택이 없다면 비워 두세요.`} />
+      {issueFor('today.mood') ? <Text accessibilityLiveRegion="polite" style={styles.error}>{issueFor('today.mood')}</Text> : <Text style={styles.help}>선택한 분위기 {inputCountLabel(tone, LLM_AD_LIMITS.mood)}</Text>}
+      <FormField label="프로모션" optional multiline value={promotion} onChangeText={setPromotion} error={issueFor('today.promotion')} placeholder="예: 오후 5시 이후 2개 구매 시 1개 추가" helper={`${inputCountLabel(promotion, LLM_AD_LIMITS.promotion)} · 혜택이 없다면 비워 두세요.`} />
     </AppCard>
     <AppButton label="광고 정보 최종 확인" onPress={next} />
     <Text style={styles.notice}>실제 OpenAI·ComfyUI·SNS API를 호출하지 않습니다.</Text>

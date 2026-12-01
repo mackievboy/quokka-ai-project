@@ -10,6 +10,11 @@ export const LLM_AD_LIMITS = {
   promoCopy: 20,
 } as const
 
+export const LLM_INPUT_COMPLEXITY_LIMITS = {
+  rawCodepointsPerVisibleCharacter: 10,
+  codepointsPerGrapheme: 10,
+} as const
+
 export interface ValidationIssue {
   field: string
   code: string
@@ -29,7 +34,7 @@ export interface EditableAdOutput {
 }
 
 interface GraphemeSegmenter {
-  segment: (input: string) => Iterable<unknown>
+  segment: (input: string) => Iterable<{ segment: string }>
 }
 
 interface GraphemeSegmenterConstructor {
@@ -62,13 +67,37 @@ function createNativeSegmenter(): GraphemeSegmenter | null {
 
 const nativeSegmenter = createNativeSegmenter()
 
+function* iterateGraphemes(value: string): Iterable<string> {
+  if (nativeSegmenter) {
+    for (const item of nativeSegmenter.segment(value)) yield item.segment
+    return
+  }
+  yield* fallbackSplitter.iterateGraphemes(value)
+}
+
+function hasMoreThanCodepoints(value: string, limit: number) {
+  let count = 0
+  for (const _codepoint of value) {
+    count += 1
+    if (count > limit) return true
+  }
+  return false
+}
+
 export function countGraphemesWithFallback(value: string) {
   return fallbackSplitter.countGraphemes(value)
 }
 
 export function countGraphemes(value: string) {
-  if (nativeSegmenter) return Array.from(nativeSegmenter.segment(value)).length
-  return countGraphemesWithFallback(value)
+  let count = 0
+  for (const _grapheme of iterateGraphemes(value)) count += 1
+  return count
+}
+
+export function countInputGraphemesWithinRawLimit(value: string, visibleLimit: number) {
+  const normalized = value.trim()
+  const rawLimit = visibleLimit * LLM_INPUT_COMPLEXITY_LIMITS.rawCodepointsPerVisibleCharacter
+  return hasMoreThanCodepoints(normalized, rawLimit) ? null : countGraphemes(normalized)
 }
 
 export function graphemeCounterSource() {
@@ -88,6 +117,49 @@ function lengthIssue(field: string, label: string, value: string, limit: number)
   return count > limit
     ? { field, code: 'too_long', message: `${label}은 최대 ${limit}자입니다. 현재 ${count}자입니다.` }
     : null
+}
+
+/**
+ * PR #14 LLM 입력 방어 규칙과 맞춘 프론트 로컬 검증입니다.
+ * 아래 code 값은 Backend Issue.code 공식 계약이 아니라 클라이언트 내부 식별자입니다.
+ */
+function inputComplexityIssue(field: string, label: string, value: string, visibleLimit: number): ValidationIssue | null {
+  const rawLimit = visibleLimit * LLM_INPUT_COMPLEXITY_LIMITS.rawCodepointsPerVisibleCharacter
+  // 전체 grapheme 분할 전에 최대치+1까지만 순회하여 과도하게 긴 원문을 빠르게 거부합니다.
+  if (hasMoreThanCodepoints(value, rawLimit)) {
+    return {
+      field,
+      code: 'frontend_raw_input_too_long',
+      message: `${label}의 원문이 너무 깁니다. 최대 ${rawLimit}코드포인트까지 입력해 주세요.`,
+    }
+  }
+  for (const grapheme of iterateGraphemes(value)) {
+    if (hasMoreThanCodepoints(grapheme, LLM_INPUT_COMPLEXITY_LIMITS.codepointsPerGrapheme)) {
+      return {
+        field,
+        code: 'frontend_grapheme_too_complex',
+        message: `${label}의 한 글자를 구성하는 문자가 너무 많습니다. 화면 글자 하나당 최대 ${LLM_INPUT_COMPLEXITY_LIMITS.codepointsPerGrapheme}코드포인트까지 허용합니다.`,
+      }
+    }
+  }
+  return null
+}
+
+function pushInputTextIssues(
+  issues: ValidationIssue[],
+  field: string,
+  label: string,
+  value: string,
+  limit: number,
+  emojiAllowed = true,
+) {
+  const complexity = inputComplexityIssue(field, label, value, limit)
+  if (complexity) {
+    issues.push(complexity)
+    return
+  }
+  pushIfPresent(issues, lengthIssue(field, label, value, limit))
+  if (!emojiAllowed) pushIfPresent(issues, emojiIssue(field, label, value))
 }
 
 function emojiIssue(field: string, label: string, value: string): ValidationIssue | null {
@@ -116,19 +188,18 @@ export function validateAdGenerationInput(input: AdGenerationInput): ValidationI
   if (!featuredName) {
     issues.push({ field: 'today.featured.name', code: 'required', message: '광고할 메뉴 이름을 입력해 주세요.' })
   } else {
-    pushIfPresent(issues, lengthIssue('today.featured.name', '메뉴 이름', featuredName, LLM_AD_LIMITS.menuName))
-    pushIfPresent(issues, emojiIssue('today.featured.name', '메뉴 이름', featuredName))
+    pushInputTextIssues(issues, 'today.featured.name', '메뉴 이름', featuredName, LLM_AD_LIMITS.menuName, false)
   }
 
-  if (description) pushIfPresent(issues, lengthIssue('today.featured.description', '메뉴 설명', description, LLM_AD_LIMITS.menuDescription))
+  if (description) pushInputTextIssues(issues, 'today.featured.description', '메뉴 설명', description, LLM_AD_LIMITS.menuDescription)
 
   if (!tone) {
     issues.push({ field: 'today.mood', code: 'required', message: '광고 분위기를 선택해 주세요.' })
   } else {
-    pushIfPresent(issues, lengthIssue('today.mood', '광고 분위기', tone, LLM_AD_LIMITS.mood))
+    pushInputTextIssues(issues, 'today.mood', '광고 분위기', tone, LLM_AD_LIMITS.mood)
   }
 
-  if (promotion) pushIfPresent(issues, lengthIssue('today.promotion', '프로모션', promotion, LLM_AD_LIMITS.promotion))
+  if (promotion) pushInputTextIssues(issues, 'today.promotion', '프로모션', promotion, LLM_AD_LIMITS.promotion)
 
   return issues
 }
