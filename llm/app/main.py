@@ -10,6 +10,7 @@ from functools import lru_cache
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app.generators.ad_copy import AdClient, AdGenerationError, OpenAIAdClient, generate_ad
@@ -25,17 +26,42 @@ from app.validators.rules import check_ad
 
 app = FastAPI(title="Quokka AI LLM")
 
-# 실패 종류(kind) → (HTTP 상태 코드, 다시 시도해도 되는지)
-# refusal: 같은 입력이면 또 거절될 가능성이 커서 재시도 대상이 아니다.
-_ERRORS: dict[str, tuple[int, bool]] = {
-    "config_error": (500, False),
-    "api_error": (502, True),
-    "incomplete": (502, True),
-    "invalid_output": (502, True),
-    "refusal": (502, False),
+# 오류 응답은 Backend 공개 조회 상세안(PR #20 8.7절)의 후보를 따른다.
+#   입력 오류 400 INVALID_REQUEST / 일시 장애 503 SERVICE_UNAVAILABLE / 내부 오류 500 INTERNAL_ERROR
+# 생성 실패 종류(kind) → (HTTP 상태 코드, code)
+# - api_error·incomplete·invalid_output: 다시 생성하면 성공할 수 있어 일시 장애로 본다.
+# - refusal: 같은 입력이면 또 거절될 가능성이 커서 일시 장애로 보지 않는다.
+_ERRORS: dict[str, tuple[int, str]] = {
+    "config_error": (500, "INTERNAL_ERROR"),
+    "api_error": (503, "SERVICE_UNAVAILABLE"),
+    "incomplete": (503, "SERVICE_UNAVAILABLE"),
+    "invalid_output": (503, "SERVICE_UNAVAILABLE"),
+    "refusal": (500, "GENERATION_REFUSED"),
 }
-# 서버 설정 문제는 호출하는 쪽에 자세히 알릴 필요가 없다 (어떤 설정인지는 서버 로그·관리자가 확인).
-_CONFIG_ERROR_MESSAGE = "서버 설정 문제로 광고를 생성할 수 없습니다"
+# code마다 정해진 안내 문장. 외부 오류 원문·설정 이름·사장님 입력은 응답에 넣지 않는다.
+_MESSAGES: dict[str, str] = {
+    "INVALID_REQUEST": "요청 내용을 확인해 주세요",
+    "INTERNAL_ERROR": "서버 오류로 광고를 생성할 수 없습니다",
+    "SERVICE_UNAVAILABLE": "광고 생성이 일시적으로 실패했습니다. 잠시 후 다시 시도해 주세요",
+    "GENERATION_REFUSED": "이 입력으로는 광고를 생성할 수 없습니다. 입력 내용을 확인해 주세요",
+}
+
+
+def _error(status: int, code: str, fields: list[str] | None = None) -> JSONResponse:
+    body = ErrorResponse(error=ErrorDetail(code=code, message=_MESSAGES[code], fields=fields or []))
+    return JSONResponse(status_code=status, content=body.model_dump())
+
+
+def _field_path(loc: tuple) -> str:
+    # ("body", "store", "menus", 0, "name") → "store.menus[0].name"
+    # 칸 이름으로 시작하지 않으면(예: JSON 자체가 깨져 위치 숫자만 있음) 칸을 특정할 수 없어 빈 글자.
+    parts = loc[1:] if loc and loc[0] == "body" else loc
+    if not parts or not isinstance(parts[0], str):
+        return ""
+    path = ""
+    for part in parts:
+        path += f"[{part}]" if isinstance(part, int) else (f".{part}" if path else str(part))
+    return path
 
 
 @lru_cache(maxsize=1)
@@ -50,11 +76,17 @@ def get_ad_client() -> AdClient:
 
 # 클라이언트를 만들 때(설정 없음)와 생성 중 실패를 한곳에서 같은 모양으로 바꾼다.
 @app.exception_handler(AdGenerationError)
-def _error_response(_request: Request, error: AdGenerationError) -> JSONResponse:
-    status, retryable = _ERRORS.get(error.kind, (500, False))
-    message = _CONFIG_ERROR_MESSAGE if error.kind == "config_error" else str(error)
-    body = ErrorResponse(error=ErrorDetail(kind=error.kind, message=message, retryable=retryable))
-    return JSONResponse(status_code=status, content=body.model_dump())
+def _generation_error(_request: Request, error: AdGenerationError) -> JSONResponse:
+    status, code = _ERRORS.get(error.kind, (500, "INTERNAL_ERROR"))
+    return _error(status, code)
+
+
+# 입력 형식 오류: FastAPI 기본 422 대신 400 INVALID_REQUEST. 이때 생성을 하지 않는다.
+# 문제 칸 이름만 돌려주고, 입력값·검증 메시지 원문은 넣지 않는다 (사장님 입력이 섞일 수 있음).
+@app.exception_handler(RequestValidationError)
+def _invalid_request(_request: Request, error: RequestValidationError) -> JSONResponse:
+    fields = list(dict.fromkeys(_field_path(tuple(e.get("loc", ()))) for e in error.errors()))
+    return _error(400, "INVALID_REQUEST", [f for f in fields if f])
 
 
 @app.get("/health")
@@ -66,19 +98,26 @@ def health() -> dict[str, str]:
 @app.post(
     "/generate",
     response_model=GenerateResponse,
-    responses={500: {"model": ErrorResponse}, 502: {"model": ErrorResponse}},
+    responses={
+        400: {"model": ErrorResponse},
+        # FastAPI가 422를 자동으로 명세에 넣어 지울 수 없다. 실제로는 나오지 않는다고 설명만 바꾼다.
+        422: {"description": "사용하지 않음: 입력 오류는 400 INVALID_REQUEST로 돌려준다"},
+        500: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
 )
 def generate(request: AdRequest, client: Annotated[AdClient, Depends(get_ad_client)]) -> GenerateResponse:
     """광고 콘텐츠를 생성하고 규칙 검사 결과(issues)와 함께 돌려준다.
 
-    입력 형식이 틀리면 FastAPI가 422로 돌려준다. 입력·생성 결과 내용은 로그에 남기지 않는다.
+    입력 형식이 틀리면 400 INVALID_REQUEST로 돌려준다. 입력·생성 결과 내용은 로그에 남기지 않는다.
     OpenAI 호출이 끝날 때까지 기다리는 동기 함수다 (FastAPI가 별도 스레드에서 실행).
     """
-    result = generate_ad(request, client)  # 실패하면 AdGenerationError → _error_response
+    result = generate_ad(request, client)  # 실패하면 AdGenerationError → _generation_error
     issues = check_ad(request, result.content)
     return GenerateResponse(
         content=result.content,
-        issues=[IssueItem(field=i.field, code=i.code, message=i.message) for i in issues],
+        # 검사기는 소문자 code를 쓰고, API 응답에서는 오류 code와 같은 대문자 표기로 바꾼다.
+        issues=[IssueItem(field=i.field, code=i.code.upper(), message=i.message) for i in issues],
         meta=GenerationMeta(
             model=result.model,
             elapsed_seconds=result.elapsed_seconds,
