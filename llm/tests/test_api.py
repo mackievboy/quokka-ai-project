@@ -5,13 +5,15 @@
 
 import copy
 import json
+import logging
 
 import openai
 import pytest
 from fastapi.testclient import TestClient
 
 from app.generators.ad_copy import AdGenerationError
-from app.main import app, get_ad_client
+from app import main
+from app.main import app, get_ad_client, get_ad_client_factory
 from tests.fakes import SAMPLE_AD_CONTENT, FakeAdClient
 from tests.helpers import REQUEST_DATA
 
@@ -35,7 +37,8 @@ def _isolate(monkeypatch: pytest.MonkeyPatch):
 
 
 def use(fake: FakeAdClient) -> FakeAdClient:
-    app.dependency_overrides[get_ad_client] = lambda: fake
+    # 의존성은 "클라이언트를 만드는 함수"를 넘긴다. 가짜 클라이언트를 돌려주는 함수로 바꿔 끼운다.
+    app.dependency_overrides[get_ad_client_factory] = lambda: lambda: fake
     return fake
 
 
@@ -147,6 +150,54 @@ def test_키가_없으면_500_INTERNAL_ERROR():
     assert response.json()["error"]["code"] == "INTERNAL_ERROR"
     assert "OPENAI" not in response.text  # 환경변수 이름을 보여 주지 않음
     assert client.get("/health").status_code == 200  # 키가 없어도 상태 확인은 됨
+
+
+def test_설정이_없어도_잘못된_입력은_400이고_클라이언트를_만들지_않음(monkeypatch: pytest.MonkeyPatch):
+    # 가짜 클라이언트 없이 진짜 의존성 경로. 클라이언트를 만들려고 하면 기록한다.
+    made = []
+
+    def spy():
+        made.append(1)
+        return get_ad_client()
+
+    monkeypatch.setattr(main, "get_ad_client", spy)
+    response = post({})
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "INVALID_REQUEST"
+    assert set(response.json()["error"]["fields"]) == {"store", "today"}
+    assert made == []  # 입력이 틀리면 클라이언트를 만들지 않음
+    assert post(REQUEST_DATA).status_code == 500  # 정상 입력이면 그때 만들다가 설정 없음 → 500
+    assert made == [1]
+
+
+def test_예상_밖_오류도_500_INTERNAL_ERROR_JSON(caplog: pytest.LogCaptureFixture):
+    use(FakeAdClient(error=RuntimeError("SENSITIVE_FAKE_ONLY")))
+    with caplog.at_level(logging.DEBUG):
+        response = post(REQUEST_DATA)  # 예외가 테스트 밖으로 던져지지 않아야 함
+    assert response.status_code == 500
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.json() == {
+        "error": {"code": "INTERNAL_ERROR", "message": "서버 오류로 광고를 생성할 수 없습니다", "fields": []},
+    }
+    assert "SENSITIVE" not in response.text
+    assert "꿀떡트럭" not in response.text  # 요청 본문도 넣지 않음
+    assert "SENSITIVE" not in caplog.text  # 로그에도 원문 없음
+    assert "꿀떡트럭" not in caplog.text
+    assert "RuntimeError" in caplog.text  # 종류 이름만 남김
+
+
+def test_본문을_읽지_못하면_400_INVALID_REQUEST():
+    fake = use(FakeAdClient())
+    response = client.post("/generate", content=b"\xff", headers={"content-type": "application/json"})
+    assert response.status_code == 400
+    assert response.json()["error"] == {"code": "INVALID_REQUEST", "message": "요청 내용을 확인해 주세요", "fields": []}
+    assert fake.calls == []
+
+
+def test_다른_HTTP_오류는_FastAPI_기본_모양():
+    assert client.get("/no-such-path").status_code == 404
+    assert client.get("/no-such-path").json() == {"detail": "Not Found"}
+    assert client.get("/generate").status_code == 405
 
 
 def test_어떤_응답에도_키가_새지_않음(monkeypatch: pytest.MonkeyPatch):
