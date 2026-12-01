@@ -16,6 +16,7 @@ Android 앱 → 고정 HTTPS 주소 → quokka-ngrok-dev → quokka-ngrok-health
 | 고정 주소 지정 | 배정받은 개발 주소를 `--url`에 명시해 ngrok 컨테이너를 다시 만들었다. `docker ps`에서 ngrok, `/health` 프록시, 백엔드가 실행 중이었고 백엔드는 `healthy`였다. |
 | 기존 테스트 API 종료 | 사용자가 `quokka-api-check-api-check-1`을 중지한 후 고정 ngrok 주소의 `/health`가 계속 정상 응답하는 것을 확인했다. 새 주소의 검증 경로는 기존 `127.0.0.1:8001` 테스트 API를 사용하지 않는다. |
 | Android 앱 연결 | 사용자가 고정 ngrok 주소를 설정한 실제 Android 앱에서 `GET /health` 호출에 성공했다고 보고했다. |
+| 서버 로그 대조 | NGINX와 Backend 양쪽 로그에서 15:24:34 KST의 Mac `curl` 요청과 Android 앱 요청으로 추정되는 `okhttp` 요청 3건(15:25:32, 15:26:20, 15:26:21 KST)이 모두 HTTP 200을 반환한 것을 확인했다. 15:27경 Android 앱의 성공 화면에 해당하는 요청은 미확인이다. [PR #20 서버 로그 대조](https://github.com/mackievboy/quokka-ai-project/pull/20#issuecomment-7273794552) |
 | 외부 경로 제한 | 사용자가 고정 ngrok 주소의 `/docs`가 HTTP 404를 반환하는 것을 확인했다. |
 
 고정 ngrok 주소의 검증 범위는 실제 Android 앱의 `/health` 호출과 외부 `/docs` 차단이다. VM 재부팅 후 복구는 아직 확인하지 않았다. 앞선 Android Expo Go 검증은 Cloudflare Quick Tunnel 주소로 진행했다.
