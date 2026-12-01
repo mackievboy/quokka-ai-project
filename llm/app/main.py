@@ -6,12 +6,17 @@ POST /generate: 입력 검사 → 광고 생성 → 규칙 검사 → 결과와 
 실행 (llm/에서): .venv\\Scripts\\python -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --env-file .env
 """
 
+import logging
+from collections.abc import Callable
 from functools import lru_cache
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.generators.ad_copy import AdClient, AdGenerationError, OpenAIAdClient, generate_ad
 from app.schemas import (
@@ -23,6 +28,8 @@ from app.schemas import (
     IssueItem,
 )
 from app.validators.rules import check_ad
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(title="Quokka AI LLM")
 
@@ -69,9 +76,19 @@ def get_ad_client() -> AdClient:
     """실제 OpenAI 클라이언트를 한 번만 만들어 재사용한다.
 
     환경변수가 없으면 config_error를 낸다. 실패는 캐시되지 않으므로 설정을 고치면 다음 요청부터 동작한다.
-    확인·테스트에서는 app.dependency_overrides로 가짜 클라이언트로 바꿔 끼운다.
     """
     return OpenAIAdClient()
+
+
+def get_ad_client_factory() -> Callable[[], AdClient]:
+    """클라이언트 대신 "클라이언트를 만드는 함수"를 넘긴다.
+
+    FastAPI는 요청 본문을 검사하기 전에 의존성을 먼저 실행한다. 여기서 바로 클라이언트를 만들면
+    설정이 없을 때 잘못된 요청도 400이 아니라 500(config_error)이 된다.
+    그래서 generate()가 입력 검사를 통과한 뒤에 이 함수를 불러 클라이언트를 만든다.
+    확인·테스트에서는 app.dependency_overrides로 가짜 클라이언트를 돌려주는 함수로 바꿔 끼운다.
+    """
+    return get_ad_client
 
 
 # 클라이언트를 만들 때(설정 없음)와 생성 중 실패를 한곳에서 같은 모양으로 바꾼다.
@@ -87,6 +104,51 @@ def _generation_error(_request: Request, error: AdGenerationError) -> JSONRespon
 def _invalid_request(_request: Request, error: RequestValidationError) -> JSONResponse:
     fields = list(dict.fromkeys(_field_path(tuple(e.get("loc", ()))) for e in error.errors()))
     return _error(400, "INVALID_REQUEST", [f for f in fields if f])
+
+
+# 본문 JSON을 읽지 못한 경우(예: 잘못된 UTF-8)는 FastAPI가 RequestValidationError가 아니라
+# HTTPException(400)으로 낸다. 400만 같은 INVALID_REQUEST 모양으로 바꾸고 칸은 특정하지 않는다.
+# 404(없는 주소)·405 등 다른 HTTP 오류는 FastAPI 기본 처리를 그대로 쓴다.
+@app.exception_handler(StarletteHTTPException)
+async def _http_error(request: Request, error: StarletteHTTPException) -> JSONResponse:
+    if error.status_code == 400:
+        return _error(400, "INVALID_REQUEST")
+    return await http_exception_handler(request, error)
+
+
+class _UnexpectedErrorMiddleware:
+    """처리하지 못한 예외를 500 INTERNAL_ERROR JSON으로 바꾼다.
+
+    FastAPI의 exception_handler(Exception)는 응답을 보낸 뒤 예외를 다시 던져서, 서버 로그에
+    예외 메시지 원문이 그대로 찍힌다. 원문에 사장님 입력이나 설정값이 섞일 수 있으므로
+    여기서 예외를 잡아 로그에는 예외 종류 이름만 남긴다.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def send_tracking(message: Message) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_tracking)
+        except Exception as error:  # noqa: BLE001 - 모든 예상 밖 예외를 같은 응답으로 바꾼다
+            logger.error("unexpected error: %s", type(error).__name__)
+            if started:  # 응답을 이미 보내기 시작했으면 바꿀 수 없다. 연결만 끝낸다.
+                return
+            await _error(500, "INTERNAL_ERROR")(scope, receive, send)
+
+
+app.add_middleware(_UnexpectedErrorMiddleware)
 
 
 @app.get("/health")
@@ -106,12 +168,16 @@ def health() -> dict[str, str]:
         503: {"model": ErrorResponse},
     },
 )
-def generate(request: AdRequest, client: Annotated[AdClient, Depends(get_ad_client)]) -> GenerateResponse:
+def generate(
+    request: AdRequest,
+    client_factory: Annotated[Callable[[], AdClient], Depends(get_ad_client_factory)],
+) -> GenerateResponse:
     """광고 콘텐츠를 생성하고 규칙 검사 결과(issues)와 함께 돌려준다.
 
     입력 형식이 틀리면 400 INVALID_REQUEST로 돌려준다. 입력·생성 결과 내용은 로그에 남기지 않는다.
     OpenAI 호출이 끝날 때까지 기다리는 동기 함수다 (FastAPI가 별도 스레드에서 실행).
     """
+    client = client_factory()  # 입력 검사를 통과한 뒤에 만든다. 설정이 없으면 config_error → 500
     result = generate_ad(request, client)  # 실패하면 AdGenerationError → _generation_error
     issues = check_ad(request, result.content)
     return GenerateResponse(
