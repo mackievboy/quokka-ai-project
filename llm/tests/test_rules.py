@@ -334,3 +334,43 @@ def test_프로모션_없음이면_unsupported_promotion만():
                      "landing_intro")
     assert "unsupported_promotion" in codes
     assert not set(codes) & set(TARGET_CODES)
+
+
+# PR #14 리뷰 (찬혁님 2차): 조건 묶음 안의 대상·조건과 혜택을 짝지어 검사
+@pytest.mark.parametrize(("promotion", "phrase", "expected"), [
+    # 같은 혜택에 함께 필요한 조건이 일부 빠짐
+    ("학생 현금 결제 시 10% 할인", "학생 10% 할인해요.", "missing"),
+    ("첫 방문 회원 10% 할인", "회원 10% 할인해요.", "missing"),
+    # 다른 묶음의 혜택을 섞음
+    ("학생 10% 할인, 직장인 20% 할인", "학생 20% 할인해요.", "mismatch"),
+    ("학생 10% 할인, 직장인 20% 할인", "직장인 10% 할인해요.", "mismatch"),
+    ("1+1 학생 이벤트, 2+1 직장인 이벤트", "학생 2+1 이벤트예요.", "mismatch"),
+    # 원래 조건과 혜택을 지킨 정상 사례
+    ("학생 현금 결제 시 10% 할인", "학생이 현금으로 결제하면 10% 할인해요.", "pass"),
+    ("첫 방문 회원 10% 할인", "첫 방문 회원은 10% 할인해요.", "pass"),
+    ("학생 10% 할인, 직장인 20% 할인", "학생 10% 할인해요.", "pass"),
+    ("학생 10% 할인, 직장인 20% 할인", "직장인 20% 할인해요.", "pass"),
+    ("학생 10% 할인, 직장인 20% 할인", "학생 10%, 직장인 20% 할인해요.", "pass"),
+    ("학생, 직장인 10% 할인", "학생 10% 할인해요.", "pass"),  # 앞 묶음이 뒤 묶음의 혜택을 함께 씀
+])
+def test_프로모션_대상과_혜택의_짝(promotion, phrase, expected):
+    assert target_result(promotion, phrase) == expected
+
+
+def test_프로모션에_없는_할인율은_unsupported_promotion만():
+    codes = codes_in(request_with_today(promotion="학생 10% 할인"), content(landing_intro=TARGET.format("학생 90% 할인해요.")),
+                     "landing_intro")
+    assert codes == ["unsupported_promotion"]
+
+
+# PR #14 리뷰 (찬혁님 2차): 공백뿐인 문구도 빈 칸으로 알림
+@pytest.mark.parametrize("field", ["ad_title", "promo_copy", "landing_intro", "instagram_caption"])
+@pytest.mark.parametrize("value", [
+    pytest.param("", id="빈 글"),
+    pytest.param("   ", id="공백"),
+    pytest.param("\t\n ", id="탭·줄바꿈"),
+])
+def test_공백뿐인_문구는_empty(field, value):
+    codes = codes_in(REQUEST, content(**{field: value}), field)
+    assert "empty" in codes, codes
+    assert "too_short" not in codes
