@@ -160,36 +160,61 @@ def _target_key(text: str) -> str:
     return key
 
 
-def _promotion_targets(promotion: str) -> dict[str, list[set[str]]]:
-    """프로모션 단어마다, 그 단어가 들어 있는 조건 묶음의 대상 목록을 모은다.
+@dataclass(frozen=True)
+class _PromotionClause:
+    """프로모션의 조건 묶음 하나. 대상·조건과 혜택(할인율·묶음 이벤트)을 짝지어 둔다."""
 
-    예: "학생 할인, 음료 무료" → {"할인": [{"학생"}], "무료": [set()]}
+    words: frozenset[str]  # 혜택 단어 (할인, 무료 등)
+    targets: frozenset[str]  # 대상·조건 (학생, 현금 등). 모두 있어야 이 묶음의 혜택이다
+    percents: frozenset[str]
+    bundles: frozenset[tuple[str, str]]
+
+
+def _promotion_targets(promotion: str) -> list[_PromotionClause]:
+    """프로모션을 조건 묶음으로 나누고, 묶음마다 혜택 단어·대상·할인율·묶음 이벤트를 모은다.
+
+    예: "학생 10% 할인, 직장인 20% 할인" → [할인·{학생}·{10}, 할인·{직장인}·{20}]
+    혜택 단어가 없는 묶음("학생, 직장인 10% 할인"의 "학생")은 뒤 묶음의 혜택(단어·할인율·묶음 이벤트)을 함께 쓴다.
     """
-    targets: dict[str, list[set[str]]] = {}
-    for part in _PROMO_CLAUSE_SPLIT.split(_target_key(promotion)):
-        found = {word for word in schemas.PROMOTION_TARGET_WORDS if _SPACES.sub("", word) in part}
-        for word in schemas.PROMOTION_WORDS:
-            if word in part:
-                targets.setdefault(word, []).append(found)
-    return targets
+    clauses: list[_PromotionClause] = []
+    after: _PromotionClause | None = None  # 바로 뒤에 있는, 혜택 단어가 있는 묶음
+    for part in reversed(_PROMO_CLAUSE_SPLIT.split(_target_key(promotion))):
+        words = frozenset(word for word in schemas.PROMOTION_WORDS if word in part)
+        targets = frozenset(word for word in schemas.PROMOTION_TARGET_WORDS if _SPACES.sub("", word) in part)
+        percents, bundles = frozenset(_percents(part)), frozenset(_bundles(part))
+        if not words:
+            if after is None or not (targets or percents or bundles):
+                continue
+            words, percents, bundles = after.words, percents or after.percents, bundles or after.bundles
+        clause = _PromotionClause(words, targets, percents, bundles)
+        clauses.append(clause)
+        after = clause
+    clauses.reverse()
+    return clauses
 
 
-def _promotion_target_issues(text: str, promotion: str, targets: dict[str, list[set[str]]]) -> list[tuple[str, str]]:
-    """할인·이벤트 문장이 프로모션의 대상을 지켰는지 본다 (PR #14 Frontend 리뷰).
+def _promotion_target_issues(text: str, promotion: str, clauses: list[_PromotionClause]) -> list[tuple[str, str]]:
+    """할인·이벤트 문장이 프로모션의 대상·조건과 그 혜택을 지켰는지 본다 (PR #14 Frontend·Backend 리뷰).
 
     - 프로모션 칸에 있는 할인·이벤트 단어가 들어간 문장만 본다. "학생들이 좋아하는 맛이에요"처럼 혜택과 관계없는 문장은 넘어간다.
     - mismatch: 프로모션에 없는 대상("직장인 할인")이나 넓히는 말("전 고객 할인")을 썼다.
-    - missing: 프로모션의 그 단어가 모두 대상이 있는 묶음에만 나오는데("학생 할인"), 문장에 그 대상이 없다("오늘 할인해요").
+      또는 다른 묶음의 혜택을 섞었다 ("학생 10% 할인, 직장인 20% 할인"인데 "학생 20% 할인").
+    - missing: 그 혜택이 나오는 묶음의 대상·조건이 문장에 모두 있지 않다.
+      ("학생 할인"인데 "오늘 할인해요", "학생 현금 결제 시 10% 할인"인데 "학생 10% 할인해요")
     - 한계: 목록에 없는 대상은 못 잡고, 비슷한 말("대학생"과 "학생")은 다른 대상으로 본다.
+      한 문장에 여러 묶음의 대상을 함께 쓰면 그 대상들의 혜택을 모두 허용한다.
     (code, 설명) 목록을 돌려준다.
     """
     promotion_key = _target_key(promotion)
+    all_percents = frozenset(percent for clause in clauses for percent in clause.percents)
+    all_bundles = frozenset(bundle for clause in clauses for bundle in clause.bundles)
     issues: list[tuple[str, str]] = []
     for sentence in _PROMO_SENTENCE_SPLIT.split(text):
         key = _target_key(sentence)
         # 프로모션 칸에 있는 단어만 본다. 없는 단어는 unsupported_promotion이 이미 알린다.
-        words = [word for word in schemas.PROMOTION_WORDS if word in key and word in targets]
-        if not words:
+        words = {word for word in schemas.PROMOTION_WORDS if word in key}
+        candidates = [clause for clause in clauses if clause.words & words]
+        if not candidates:
             continue
         found = {word for word in schemas.PROMOTION_TARGET_WORDS if _SPACES.sub("", word) in key}
         for word in sorted(found, key=schemas.PROMOTION_TARGET_WORDS.index):
@@ -201,15 +226,24 @@ def _promotion_target_issues(text: str, promotion: str, targets: dict[str, list[
             for word in group:
                 if _SPACES.sub("", word) in key:
                     issues.append(("promotion_target_mismatch", f"프로모션 칸보다 대상을 넓혔습니다: {word}"))
-        for word in words:
-            clauses = targets[word]
-            if not all(clauses):
-                continue  # 대상 없는 묶음에도 나오는 단어면 어느 쪽 혜택인지 알 수 없어 넘어간다
-            required = set().union(*clauses)
-            if not found & required:
-                issues.append(("promotion_target_missing",
-                               f"프로모션 대상이 빠졌습니다: {', '.join(sorted(required))} {word}"))
-                break  # 한 문장에 한 번만 알린다
+        # 대상·조건이 문장에 모두 있는 묶음만 이 문장의 혜택이 될 수 있다. 대상 없는 묶음은 늘 해당한다.
+        matched = [clause for clause in candidates if clause.targets <= found]
+        if not matched:
+            # 가장 많이 맞춘 묶음을 기준으로 빠진 대상·조건을 알린다 (한 문장에 한 번만)
+            best = max(candidates, key=lambda clause: len(clause.targets & found))
+            missing = sorted(best.targets - found, key=schemas.PROMOTION_TARGET_WORDS.index)
+            issues.append(("promotion_target_missing",
+                           f"프로모션 대상·조건이 빠졌습니다: {', '.join(missing)} ({'·'.join(sorted(best.words))})"))
+            continue
+        # 문장의 할인율·묶음 이벤트는 맞춘 묶음의 것이어야 한다. 프로모션에 아예 없는 숫자는
+        # unsupported_promotion이 이미 알리므로 여기서는 다른 묶음의 혜택을 섞은 경우만 본다.
+        offers = [f"{percent}%" for percent in sorted(_percents(key) & all_percents)
+                  if not any(percent in clause.percents for clause in matched)]
+        offers += [f"{first}+{second}" for first, second in sorted(_bundles(key) & all_bundles)
+                   if not any((first, second) in clause.bundles for clause in matched)]
+        if offers:
+            issues.append(("promotion_target_mismatch",
+                           f"프로모션에서 이 대상·조건의 혜택이 아닙니다: {', '.join(offers)}"))
     return issues
 
 
@@ -221,6 +255,10 @@ def check_ad(request: AdRequest, content: AdContent) -> list[Issue]:
         issues.append(Issue(field, code, message))
 
     def length(field: str, text: str, low: int, high: int, name: str) -> None:
+        # 공백·탭·줄바꿈만 있으면 글자 수를 세기 전에 빈 칸으로 알린다 (PR #14 Backend 리뷰)
+        if not text.strip():
+            add(field, "empty", f"{name} 칸이 비어 있습니다")
+            return
         count = char_count(text)
         if count < low:
             add(field, "too_short" if count else "empty", f"{name}: {low}자 이상이어야 합니다 (현재 {count}자)")
