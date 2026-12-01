@@ -1,0 +1,42 @@
+import type { NavigatorScreenParams } from '@react-navigation/native'
+
+export type CustomerTabParamList = {
+  CustomerHome: undefined
+  CustomerMap: undefined
+  CustomerFavorites: undefined
+  CustomerProfile: undefined
+}
+
+export type OwnerTabParamList = {
+  OwnerDashboard: undefined
+  OwnerTruck: undefined
+  OwnerMenu: undefined
+  OwnerAds: undefined
+}
+
+export type RootStackParamList = {
+  SessionBootstrap: undefined
+  Splash: undefined
+  Onboarding: undefined
+  CustomerTabs: NavigatorScreenParams<CustomerTabParamList> | undefined
+  CustomerSearch: { initialCategory?: string } | undefined
+  TruckDetail: { truckId: string }
+  CustomerInfo: { page: 'notifications' | 'notification-settings' | 'guide' | 'support' | 'app-info' | 'privacy' | 'terms' }
+  AccountSettings: undefined
+  PublicLanding: { truckId?: string; adId?: string; invalid?: boolean } | undefined
+  OwnerLogin: { intent?: 'profile' | 'owner-application' } | undefined
+  OwnerRegistration: undefined
+  OwnerApplicationStatus: undefined
+  OwnerTabs: NavigatorScreenParams<OwnerTabParamList> | undefined
+  OwnerSchedule: undefined
+  OwnerAdCreator: undefined
+  OwnerAdReview: { draft: import('../hooks/useAppState').AdvertisementDraft }
+  OwnerAdGenerating: { draft: import('../hooks/useAppState').AdvertisementDraft; attempt?: number }
+  OwnerAdResult: { draft: import('../hooks/useAppState').AdvertisementDraft; failed?: boolean }
+  OwnerAdDetail: { adId: string }
+  OwnerProfileSettings: undefined
+  UIStateGallery: undefined
+  AdminDashboard: undefined
+  AdminApplications: undefined
+  AdminApplicationDetail: { applicationId: string }
+}

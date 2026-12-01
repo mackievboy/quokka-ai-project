@@ -1,0 +1,35 @@
+{
+  "expo": {
+    "name": "Quokka Foodtruck",
+    "slug": "quokka-foodtruck",
+    "scheme": "quokkafoodtruck",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "assetBundlePatterns": [
+      "**/*"
+    ],
+    "android": {
+      "package": "com.quokka.foodtruck",
+      "adaptiveIcon": {
+        "backgroundColor": "#FFF8EF"
+      }
+    },
+    "plugins": [
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "푸드트럭과 메뉴 사진을 등록하기 위해 사진 접근 권한이 필요합니다.",
+          "microphonePermission": false
+        }
+      ],
+      "expo-font",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "주변 푸드트럭을 찾기 위해 위치 권한이 필요합니다. 거부해도 지역을 직접 검색할 수 있습니다."
+        }
+      ]
+    ]
+  }
+}
