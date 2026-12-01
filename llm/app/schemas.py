@@ -22,7 +22,7 @@ from pydantic import (
     model_validator,
 )
 
-from app.validators.text import char_count, has_emoji
+from app.validators.text import char_count, graphemes, has_emoji
 
 # ---------------------------------------------------------------------------
 # 제한값 (2026-11-27 결정, 실험하면서 바꿀 수 있음)
@@ -65,6 +65,9 @@ PLACE_MAX = 40  # 화면: 지도 핀 카드·랜딩에서 두 줄(20자×2) 안�
 BUSINESS_HOURS_MAX = timedelta(hours=24)  # 출처: 자정 넘는 영업은 허용, 날짜 잘못 고른 실수는 차단
 MOOD_MAX = 20  # LLM 안전: 프리셋 약 5자, 자유 입력도 10자 안팎. 그보다 길면 지시문일 가능성이 큼
 PROMOTION_MAX = 100  # LLM 안전: 할인·이벤트 2~3개가 들어가는 길이
+# 화면 글자 하나(grapheme)를 이루는 코드포인트 수 상한 (입력 칸 공통).
+# 가장 긴 보통 이모지도 10개 이내다 (예: 👩🏽‍❤️‍💋‍👨🏻 = 10개, 👨‍👩‍👧‍👦 = 7개).
+GRAPHEME_CODEPOINTS_MAX = 10
 
 # 출력 (프롬프트 안내·검수기 검사용. 출력 스키마에는 넣지 않는다)
 AD_TITLE_MAX = 12  # 화면: 포스터 제목 약 80px(가정) → 960÷80 = 12자 한 줄
@@ -95,6 +98,20 @@ COMPARISON_WORDS = ("제일 싼", "가장 싼")
 # "무료"는 0원 메뉴가 있을 때도 허용한다.
 # 할인율(10%)·묶음 이벤트(1+1)는 숫자까지 비교하므로 rules.py에서 따로 검사한다.
 PROMOTION_WORDS = ("할인", "이벤트", "증정", "무료", "쿠폰")
+# 프로모션 대상·조건 (PR #14 Frontend 리뷰). 할인·이벤트를 말하는 문장에서
+# 프로모션 칸과 다른 대상을 쓰거나, 프로모션의 대상을 빼면 rules.py가 알린다.
+# 띄어쓰기를 빼고 비교한다 ("첫 방문" = "첫방문"). 목록에 없는 대상은 잡지 못한다.
+PROMOTION_TARGET_WORDS = (
+    "학생", "대학생", "직장인", "어린이", "어르신", "군인", "커플", "가족", "회원", "단골",
+    "첫 방문", "선착순", "포장", "현금",
+)
+# 대상 단어를 품고 있지만 대상이 아닌 말. 찾기 전에 지운다 ("포장마차" ≠ 포장 손님).
+PROMOTION_TARGET_EXCLUDED = ("포장마차",)
+# 대상을 넓히는 말. 같은 묶음의 말이 프로모션 칸에 있을 때만 허용한다.
+PROMOTION_BROAD_WORDS = (
+    ("전 고객", "모든 고객", "모든 손님", "누구나", "전원"),  # 모든 사람
+    ("전 메뉴", "모든 메뉴"),  # 모든 메뉴
+)
 # negative 필수 단어 (빈 배경 생성용, 2026-11-27 이미지 담당 결정 PR #8)
 # - 빈 배경에 음식·그릇·사람이 생기지 않게: 음식은 원본 사진에서 오려 붙인다.
 # - 새로 생기는 광고 문구·추가 로고를 막는다 (이미지 담당 의견, PR #6).
@@ -134,6 +151,14 @@ def _chars(limit: int, *, emoji: bool = True) -> AfterValidator:
     def check(value: str | None) -> str | None:
         if value is None:
             return value
+        # 글자 하나에 붙는 결합 문자 수를 제한한다 (PR #14 백엔드 리뷰).
+        # "가" 뒤에 결합 부호를 10만 개 붙여도 화면 기준으로는 1자라 글자 수 제한을 통과하고,
+        # 그대로 프롬프트에 들어가 토큰 비용이 커진다.
+        # 먼저 원문 길이(코드포인트)를 글자 수 상한 × 글자당 상한으로 막고, 글자마다 다시 확인한다.
+        if len(value) > limit * GRAPHEME_CODEPOINTS_MAX:
+            raise ValueError(f"입력이 너무 깁니다 (원문 최대 {limit * GRAPHEME_CODEPOINTS_MAX}자)")
+        if any(len(grapheme) > GRAPHEME_CODEPOINTS_MAX for grapheme in graphemes(value)):
+            raise ValueError(f"글자 하나에 결합 문자가 너무 많습니다 (글자당 최대 {GRAPHEME_CODEPOINTS_MAX}개)")
         count = char_count(value)
         if count > limit:
             raise ValueError(f"최대 {limit}자입니다 (현재 {count}자, 화면 기준)")

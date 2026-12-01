@@ -7,6 +7,7 @@
 - 한계: "줄 서서 먹는 집"처럼 목록에 없는 과장·근거 없는 주장은 잡지 못한다.
 """
 
+import math
 from dataclasses import dataclass
 
 import regex
@@ -35,7 +36,12 @@ _TIME = regex.compile(r"\d{1,2}:\d{2}")
 _NOT_WORD = regex.compile(r"[^\p{L}\p{N}]+")
 # 문장 끝 (대략적인 문장 세기)
 _SENTENCE_END = regex.compile(r"[.!?。…]+")
-_HANGUL = regex.compile(r"\p{Hangul}")
+# 이미지 프롬프트는 영어로 쓴다. 라틴 문자가 아닌 글자(한글·한자·가나·키릴 등)가 하나라도 있으면 알린다.
+# 숫자·기호는 글자(\p{L})가 아니라 해당하지 않는다. "café"처럼 악센트가 붙은 라틴 문자는 허용한다.
+_NON_LATIN_LETTER = regex.compile(r"(?!\p{Latin})\p{L}")
+# 할인·이벤트 문장을 나누는 기준: 문장 끝 기호와 줄바꿈. "1.5만"의 소수점에서는 나누지 않는다.
+_PROMO_SENTENCE_SPLIT = regex.compile(r"[!?。…\n]+|\.(?!\d)")
+_SPACES = regex.compile(r"\s+")
 # 프로모션 글을 조건 묶음으로 나누는 기준: 쉼표(숫자 사이 쉼표 "2,000" 제외)·슬래시·가운뎃점·줄바꿈
 _PROMO_CLAUSE_SPLIT = regex.compile(r"(?<!\d),|,(?!\d{3})|[/·\n]")
 # 조건 묶음 비교용: 띄어쓰기와 쉼표 차이는 봐준다 ("3개 2000원" = "3개 2,000원")
@@ -62,7 +68,7 @@ def _number(text: str | None) -> float:
     return float(text.replace(",", "")) if text else 0.0
 
 
-def _price_value(match: regex.Match) -> int:
+def _price_value(match: regex.Match) -> int | None:
     # "1만5천" → 10000 + 5000, "1.5만" → 15000, "5천" → 5000
     if match["man"] is not None:
         value = _number(match["man"]) * 10_000 + _number(match["man_cheon"]) * 1_000 + _number(match["man_rest"])
@@ -70,11 +76,25 @@ def _price_value(match: regex.Match) -> int:
         value = _number(match["cheon"]) * 1_000 + _number(match["cheon_rest"])
     else:
         value = _number(match["plain"])
+    # 숫자가 너무 길면 float이 무한대(inf)가 되어 round()가 OverflowError를 낸다 (PR #14 백엔드 리뷰).
+    # 검사가 멈추지 않도록 None(읽을 수 없는 금액)으로 돌려주고, check_ad()가 price_unparsable로 알린다.
+    if not math.isfinite(value):
+        return None
     return round(value)
 
 
+def _price_text(match: regex.Match) -> str:
+    # 금액을 같은 모양("15000원")으로 바꾼다. 읽을 수 없는 금액은 원래 글 그대로 둔다.
+    value = _price_value(match)
+    return match.group(0) if value is None else f"{value}원"
+
+
 def _prices(text: str) -> set[int]:
-    return {_price_value(match) for match in _PRICE.finditer(text)}
+    return {value for match in _PRICE.finditer(text) if (value := _price_value(match)) is not None}
+
+
+def _has_unparsable_price(text: str) -> bool:
+    return any(_price_value(match) is None for match in _PRICE.finditer(text))
 
 
 def _percents(text: str) -> set[str]:
@@ -87,7 +107,7 @@ def _bundles(text: str) -> set[tuple[str, str]]:
 
 def _compact(text: str) -> str:
     # 가격은 같은 모양("15000원")으로 바꾼 뒤 띄어쓰기·쉼표를 뺀다. "1만 5천 원" = "15,000원"
-    text = _PRICE.sub(lambda match: f"{_price_value(match)}원", text)
+    text = _PRICE.sub(_price_text, text)
     return _SPACE_OR_COMMA.sub("", text)
 
 
@@ -98,7 +118,7 @@ def _promotion_clauses(promotion: str) -> dict[int, set[str]]:
     """
     clauses: dict[int, set[str]] = {}
     # 금액 안의 쉼표("2,000")에서 나누지 않도록, 나누기 전에 금액을 쉼표 없는 모양으로 바꾼다.
-    promotion = _PRICE.sub(lambda match: f"{_price_value(match)}원", promotion)
+    promotion = _PRICE.sub(_price_text, promotion)
     for part in _PROMO_CLAUSE_SPLIT.split(promotion):
         for price in _prices(part):
             clauses.setdefault(price, set()).add(_compact(part.strip()))
@@ -121,13 +141,76 @@ def _unconditioned_prices(text: str, clauses: dict[int, set[str]], prices: set[i
                     continue
                 covered.append((price, match.start(), match.end()))
     missing: list[int] = []
+    # 글자 그대로 비교한 뒤에만 int로 바꾼다. 숫자가 아주 길면 int()도 ValueError를 낸다 (4,300자리 초과).
+    price_texts = {str(price) for price in prices}
     for match in _COMPACT_PRICE.finditer(key):
-        price = int(match.group(1))
-        if price not in prices:
+        if match.group(1) not in price_texts:
             continue
+        price = int(match.group(1))
         if not any(p == price and start <= match.start() and match.end() <= end for p, start, end in covered):
             missing.append(price)
     return missing
+
+
+def _target_key(text: str) -> str:
+    # 대상 비교용: 띄어쓰기를 빼고, 대상이 아닌 말("포장마차")을 지운다.
+    key = _SPACES.sub("", text)
+    for word in schemas.PROMOTION_TARGET_EXCLUDED:
+        key = key.replace(word, "")
+    return key
+
+
+def _promotion_targets(promotion: str) -> dict[str, list[set[str]]]:
+    """프로모션 단어마다, 그 단어가 들어 있는 조건 묶음의 대상 목록을 모은다.
+
+    예: "학생 할인, 음료 무료" → {"할인": [{"학생"}], "무료": [set()]}
+    """
+    targets: dict[str, list[set[str]]] = {}
+    for part in _PROMO_CLAUSE_SPLIT.split(_target_key(promotion)):
+        found = {word for word in schemas.PROMOTION_TARGET_WORDS if _SPACES.sub("", word) in part}
+        for word in schemas.PROMOTION_WORDS:
+            if word in part:
+                targets.setdefault(word, []).append(found)
+    return targets
+
+
+def _promotion_target_issues(text: str, promotion: str, targets: dict[str, list[set[str]]]) -> list[tuple[str, str]]:
+    """할인·이벤트 문장이 프로모션의 대상을 지켰는지 본다 (PR #14 Frontend 리뷰).
+
+    - 프로모션 칸에 있는 할인·이벤트 단어가 들어간 문장만 본다. "학생들이 좋아하는 맛이에요"처럼 혜택과 관계없는 문장은 넘어간다.
+    - mismatch: 프로모션에 없는 대상("직장인 할인")이나 넓히는 말("전 고객 할인")을 썼다.
+    - missing: 프로모션의 그 단어가 모두 대상이 있는 묶음에만 나오는데("학생 할인"), 문장에 그 대상이 없다("오늘 할인해요").
+    - 한계: 목록에 없는 대상은 못 잡고, 비슷한 말("대학생"과 "학생")은 다른 대상으로 본다.
+    (code, 설명) 목록을 돌려준다.
+    """
+    promotion_key = _target_key(promotion)
+    issues: list[tuple[str, str]] = []
+    for sentence in _PROMO_SENTENCE_SPLIT.split(text):
+        key = _target_key(sentence)
+        # 프로모션 칸에 있는 단어만 본다. 없는 단어는 unsupported_promotion이 이미 알린다.
+        words = [word for word in schemas.PROMOTION_WORDS if word in key and word in targets]
+        if not words:
+            continue
+        found = {word for word in schemas.PROMOTION_TARGET_WORDS if _SPACES.sub("", word) in key}
+        for word in sorted(found, key=schemas.PROMOTION_TARGET_WORDS.index):
+            if _SPACES.sub("", word) not in promotion_key:
+                issues.append(("promotion_target_mismatch", f"프로모션 칸에 없는 대상입니다: {word}"))
+        for group in schemas.PROMOTION_BROAD_WORDS:
+            if any(_SPACES.sub("", word) in promotion_key for word in group):
+                continue
+            for word in group:
+                if _SPACES.sub("", word) in key:
+                    issues.append(("promotion_target_mismatch", f"프로모션 칸보다 대상을 넓혔습니다: {word}"))
+        for word in words:
+            clauses = targets[word]
+            if not all(clauses):
+                continue  # 대상 없는 묶음에도 나오는 단어면 어느 쪽 혜택인지 알 수 없어 넘어간다
+            required = set().union(*clauses)
+            if not found & required:
+                issues.append(("promotion_target_missing",
+                               f"프로모션 대상이 빠졌습니다: {', '.join(sorted(required))} {word}"))
+                break  # 한 문장에 한 번만 알린다
+    return issues
 
 
 def check_ad(request: AdRequest, content: AdContent) -> list[Issue]:
@@ -167,6 +250,7 @@ def check_ad(request: AdRequest, content: AdContent) -> list[Issue]:
     promotion_clauses = _promotion_clauses(promotion)
     promotion_percents = _percents(promotion)
     promotion_bundles = _bundles(promotion)
+    promotion_targets = _promotion_targets(promotion)
 
     # 내부용 칸: 비어 있지만 않으면 된다
     for field in ("analysis", "concept"):
@@ -258,7 +342,7 @@ def check_ad(request: AdRequest, content: AdContent) -> list[Issue]:
             add(field, "empty", "이미지 프롬프트가 비어 있습니다")
         elif words > word_max:
             add(field, "too_many_words", f"{word_max}단어 이내 (현재 {words}단어)")
-        if _HANGUL.search(text):
+        if _NON_LATIN_LETTER.search(text):
             add(field, "not_english", "이미지 프롬프트는 영어로 씁니다")
     positive = prompt.positive.lower()
     angles = [word for word in schemas.ANGLE_WORDS if word in positive]
@@ -282,6 +366,8 @@ def check_ad(request: AdRequest, content: AdContent) -> list[Issue]:
         for word in schemas.BANNED_WORDS + schemas.COMPARISON_WORDS:
             if word in text:
                 add(field, "exaggeration", f"과장·비교 표현을 쓸 수 없습니다: {word}")
+        if _has_unparsable_price(text):
+            add(field, "price_unparsable", "숫자가 너무 길어 읽을 수 없는 금액이 있습니다")
         for price in sorted(_prices(text) - allowed_prices):
             add(field, "price_mismatch", f"입력에 없는 가격입니다: {price:,}원")
         # 프로모션 금액은 조건과 함께 적힌 그대로 쓴다. "2,000원"만 쓰면 1개 가격으로 읽힌다 (PR #14 이미지 담당 의견).
@@ -302,5 +388,9 @@ def check_ad(request: AdRequest, content: AdContent) -> list[Issue]:
             add(field, "unsupported_promotion", f"프로모션 칸에 없는 할인율입니다: {percent}%")
         for first, second in sorted(_bundles(text) - promotion_bundles):
             add(field, "unsupported_promotion", f"프로모션 칸에 없는 묶음 이벤트입니다: {first}+{second}")
+        # 누구에게 주는 혜택인지도 프로모션과 같아야 한다. 해시태그는 문장이 아니라서 보지 않는다.
+        if field != "hashtags":
+            for code, message in _promotion_target_issues(text, promotion, promotion_targets):
+                add(field, code, message)
 
     return issues
