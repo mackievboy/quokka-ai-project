@@ -1,0 +1,4 @@
+# -*- coding: utf-8 -*-
+# 개발·테스트용. 서비스 실행(Docker 이미지)에는 requirements.txt만 쓴다.
+-r requirements.txt
+pytest>=9.2,<10

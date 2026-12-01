@@ -17,7 +17,7 @@ import os
 import re
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 from string import Template
 from typing import NamedTuple, Protocol
@@ -30,16 +30,14 @@ from openai.lib._parsing._responses import type_to_text_format_param
 from pydantic import ValidationError
 
 from app import schemas
-from app.schemas import AdContent, AdRequest, ImagePrompt, MenuItem, TodayBusiness
+from app.schemas import KST, AdContent, AdRequest, ImagePrompt, MenuItem, TodayBusiness
 
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 
-# 한국 시간. 한국은 서머타임이 없어 +09:00 고정값으로 충분하다.
-# (zoneinfo("Asia/Seoul")은 Windows에서 tzdata 패키지가 추가로 필요하다)
-KST = timezone(timedelta(hours=9), "KST")
 WEEKDAYS = "월화수목금토일"
 
 # system.txt의 $빈칸에 채울 값. 숫자와 규칙 단어는 schemas.py 상수 한곳에서만 정한다.
+# 검수기(app/validators/rules.py)도 같은 상수를 쓰므로 프롬프트와 검사가 어긋나지 않는다.
 LIMITS = {
     "banned_words": ", ".join(schemas.BANNED_WORDS),
     "negative_required": ", ".join(schemas.NEGATIVE_REQUIRED),
