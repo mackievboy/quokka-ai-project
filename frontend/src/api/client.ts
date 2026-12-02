@@ -45,6 +45,14 @@ interface ApiRequestOptions extends RequestInit {
   timeoutMs?: number
 }
 
+function isTimedOut(error: unknown, signal: AbortSignal) {
+  return signal.aborted || (error instanceof Error && error.name === 'AbortError')
+}
+
+function timeoutError() {
+  return new ApiClientError('Backend 연결 시간이 초과되었습니다.', 'timeout')
+}
+
 export async function requestJson<T>(path: `/${string}`, options: ApiRequestOptions = {}): Promise<T> {
   const configuration = readApiConfiguration()
   if (configuration.state !== 'configured') {
@@ -69,7 +77,8 @@ export async function requestJson<T>(path: `/${string}`, options: ApiRequestOpti
       let parsedError: ReturnType<typeof parseBackendError> = null
       try {
         parsedError = parseBackendError(await response.json())
-      } catch {
+      } catch (error) {
+        if (isTimedOut(error, controller.signal)) throw timeoutError()
         // 오류 본문이 JSON이 아니어도 상태 코드 기반 화면 처리는 유지합니다.
       }
       throw new ApiClientError('Backend가 정상 응답을 반환하지 않았습니다.', 'http', response.status, parsedError?.code ?? undefined, parsedError?.fields ?? [])
@@ -77,14 +86,13 @@ export async function requestJson<T>(path: `/${string}`, options: ApiRequestOpti
 
     try {
       return (await response.json()) as T
-    } catch {
+    } catch (error) {
+      if (isTimedOut(error, controller.signal)) throw timeoutError()
       throw new ApiClientError('Backend 응답 형식을 확인할 수 없습니다.', 'invalid-response')
     }
   } catch (error) {
     if (error instanceof ApiClientError) throw error
-    if (error instanceof Error && error.name === 'AbortError') {
-      throw new ApiClientError('Backend 연결 시간이 초과되었습니다.', 'timeout')
-    }
+    if (isTimedOut(error, controller.signal)) throw timeoutError()
     throw new ApiClientError('Backend에 연결할 수 없습니다.', 'network')
   } finally {
     clearTimeout(timeout)
