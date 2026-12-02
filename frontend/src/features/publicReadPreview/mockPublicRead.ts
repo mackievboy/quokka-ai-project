@@ -54,8 +54,20 @@ const menus = {
   [STORE_IDS[2]]: [],
 } as const
 
-function wait(milliseconds: number) {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds))
+function wait(milliseconds: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    const cancel = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', cancel)
+      reject(new ApiClientError('가상 요청이 취소되었습니다.', 'cancelled'))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', cancel)
+      resolve()
+    }, milliseconds)
+    signal?.addEventListener('abort', cancel, { once: true })
+    if (signal?.aborted) cancel()
+  })
 }
 
 function previewError(scenario: PublicReadPreviewScenario): ApiClientError | null {
@@ -88,13 +100,14 @@ function detailFor(storeId: string) {
   }
 }
 
-export function createPublicReadPreviewRequester(scenario: PublicReadPreviewScenario): PublicReadRequester {
-  let rejectedCursor = false
+export function createPublicReadPreviewRequester(scenario: PublicReadPreviewScenario, signal?: AbortSignal): PublicReadRequester {
+  let rejectedStoreCursor = false
+  let rejectedMenuCursor = false
 
   return async (path) => {
     const url = new URL(`https://preview.invalid${path}`)
     const q = url.searchParams.get('q') ?? ''
-    await wait(q === '느린 검색' ? 180 : q === '최신 검색' ? 10 : 35)
+    await wait(q === '느린 검색' ? 180 : q === '최신 검색' ? 10 : 35, signal)
 
     const error = previewError(scenario)
     if (error) throw error
@@ -104,7 +117,15 @@ export function createPublicReadPreviewRequester(scenario: PublicReadPreviewScen
     if (menuMatch) {
       const storeId = menuMatch[1]
       if (!STORE_IDS.includes(storeId as typeof STORE_IDS[number])) throw new ApiClientError('가상 404입니다.', 'http', 404, 'STORE_NOT_FOUND')
-      return { items: menus[storeId as keyof typeof menus], next_cursor: null }
+      const cursor = url.searchParams.get('cursor')
+      if (scenario === 'cursor-expired' && cursor && !rejectedMenuCursor) {
+        rejectedMenuCursor = true
+        throw new ApiClientError('가상 만료 cursor입니다.', 'http', 400, 'INVALID_CURSOR', ['cursor'])
+      }
+      const allMenus = menus[storeId as keyof typeof menus]
+      const start = cursor === 'preview-menu-page-2' ? 2 : 0
+      const items = allMenus.slice(start, start + 2)
+      return { items, next_cursor: start === 0 && allMenus.length > 2 ? 'preview-menu-page-2' : null }
     }
 
     const detailMatch = url.pathname.match(/^\/stores\/([^/]+)$/)
@@ -115,8 +136,8 @@ export function createPublicReadPreviewRequester(scenario: PublicReadPreviewScen
     if (scenario === 'empty') return { items: [], next_cursor: null }
 
     const cursor = url.searchParams.get('cursor')
-    if (scenario === 'cursor-expired' && cursor && !rejectedCursor) {
-      rejectedCursor = true
+    if (scenario === 'cursor-expired' && cursor && !rejectedStoreCursor) {
+      rejectedStoreCursor = true
       throw new ApiClientError('가상 만료 cursor입니다.', 'http', 400, 'INVALID_CURSOR', ['cursor'])
     }
 

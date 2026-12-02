@@ -85,6 +85,23 @@ export interface PublicReadDetailRequestCoordinator {
   isCurrent(token: number): boolean
 }
 
+export interface PublicReadMenuPageRequest {
+  token: number
+  storeId: string
+  cursor?: string
+}
+
+export interface PublicReadMenuRequestCoordinator {
+  beginStore(storeId: string): PublicReadMenuPageRequest
+  beginNextPage(): PublicReadMenuPageRequest | null
+  acceptPage(token: number, storeId: string, nextCursor: string | null): boolean
+  finishNextPage(token: number): void
+  invalidate(): void
+  isCurrent(token: number, storeId: string): boolean
+  currentStoreId(): string | null
+  currentCursor(): string | null
+}
+
 export function createPublicReadDetailRequestCoordinator(): PublicReadDetailRequestCoordinator {
   let generation = 0
 
@@ -102,6 +119,51 @@ export function createPublicReadDetailRequestCoordinator(): PublicReadDetailRequ
   }
 }
 
+export function createPublicReadMenuRequestCoordinator(): PublicReadMenuRequestCoordinator {
+  let generation = 0
+  let storeId: string | null = null
+  let nextCursor: string | null = null
+  let nextPagePending = false
+
+  return {
+    beginStore(nextStoreId) {
+      generation += 1
+      storeId = nextStoreId
+      nextCursor = null
+      nextPagePending = false
+      return { token: generation, storeId: nextStoreId }
+    },
+    beginNextPage() {
+      if (storeId === null || nextCursor === null || nextPagePending) return null
+      nextPagePending = true
+      return { token: generation, storeId, cursor: nextCursor }
+    },
+    acceptPage(token, requestStoreId, cursor) {
+      if (token !== generation || requestStoreId !== storeId) return false
+      nextCursor = cursor
+      return true
+    },
+    finishNextPage(token) {
+      if (token === generation) nextPagePending = false
+    },
+    invalidate() {
+      generation += 1
+      storeId = null
+      nextCursor = null
+      nextPagePending = false
+    },
+    isCurrent(token, requestStoreId) {
+      return token === generation && requestStoreId === storeId
+    },
+    currentStoreId() {
+      return storeId
+    },
+    currentCursor() {
+      return nextCursor
+    },
+  }
+}
+
 export function reconcileRecoveredSelection(
   selectedId: string | null,
   items: readonly PublicStoreListItem[],
@@ -113,9 +175,9 @@ export function reconcileRecoveredSelection(
   return { selectedId: firstId, shouldClearDetail: true, shouldReloadDetail: firstId !== null }
 }
 
-export function appendUniquePublicStores(
-  current: readonly PublicStoreListItem[],
-  incoming: readonly PublicStoreListItem[],
+export function appendUniquePublicStores<T extends Pick<PublicStoreListItem, 'id'>>(
+  current: readonly T[],
+  incoming: readonly T[],
 ) {
   const seen = new Set(current.map((item) => item.id))
   return [...current, ...incoming.filter((item) => !seen.has(item.id))]

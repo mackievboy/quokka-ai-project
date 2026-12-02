@@ -26,6 +26,7 @@ export type PublicReadErrorKind =
   | 'unavailable'
   | 'internal'
   | 'timeout'
+  | 'cancelled'
   | 'network'
   | 'invalid-response'
   | 'configuration'
@@ -188,6 +189,7 @@ export function classifyPublicReadError(error: unknown): ClassifiedPublicReadErr
     return { kind: 'unknown', fields: [], canRetry: false, canRestartFromFirstPage: false }
   }
   if (error.kind === 'timeout') return { kind: 'timeout', fields: [], canRetry: true, canRestartFromFirstPage: false }
+  if (error.kind === 'cancelled') return { kind: 'cancelled', fields: [], canRetry: false, canRestartFromFirstPage: false }
   if (error.kind === 'network') return { kind: 'network', fields: [], canRetry: true, canRestartFromFirstPage: false }
   if (error.kind === 'invalid-response') return { kind: 'invalid-response', fields: [], canRetry: true, canRestartFromFirstPage: false }
   if (error.kind === 'configuration') return { kind: 'configuration', fields: [], canRetry: false, canRestartFromFirstPage: false }
@@ -205,23 +207,33 @@ export interface CursorRecoveryResult<T> {
   restartedFromFirstPage: boolean
 }
 
-export async function fetchPublicStorePageWithCursorRecovery(query: PublicStoreSearchQuery, requester: PublicReadRequester = defaultRequester): Promise<CursorRecoveryResult<PublicStoreListItem>> {
+export interface CursorRecoveryCallbacks {
+  onRecoveryStart?(): void
+}
+
+export function createPublicReadHttpRequester(signal?: AbortSignal): PublicReadRequester {
+  return (path) => requestJson<unknown>(path, { signal })
+}
+
+export async function fetchPublicStorePageWithCursorRecovery(query: PublicStoreSearchQuery, requester: PublicReadRequester = defaultRequester, callbacks: CursorRecoveryCallbacks = {}): Promise<CursorRecoveryResult<PublicStoreListItem>> {
   try {
     return { page: await fetchPublicStorePage(query, requester), restartedFromFirstPage: false }
   } catch (error) {
     const classification = classifyPublicReadError(error)
     if (!query.cursor || !classification.canRestartFromFirstPage) throw error
+    callbacks.onRecoveryStart?.()
     const firstPage = restartPublicStoreSearch(query)
     return { page: await fetchPublicStorePage(firstPage, requester), restartedFromFirstPage: true }
   }
 }
 
-export async function fetchPublicMenuPageWithCursorRecovery(storeId: string, query: PublicMenuQuery, requester: PublicReadRequester = defaultRequester): Promise<CursorRecoveryResult<PublicMenuItem>> {
+export async function fetchPublicMenuPageWithCursorRecovery(storeId: string, query: PublicMenuQuery, requester: PublicReadRequester = defaultRequester, callbacks: CursorRecoveryCallbacks = {}): Promise<CursorRecoveryResult<PublicMenuItem>> {
   try {
     return { page: await fetchPublicMenuPage(storeId, query, requester), restartedFromFirstPage: false }
   } catch (error) {
     const classification = classifyPublicReadError(error)
     if (!query.cursor || !classification.canRestartFromFirstPage) throw error
+    callbacks.onRecoveryStart?.()
     const firstPage = restartPublicMenuList(query)
     return { page: await fetchPublicMenuPage(storeId, firstPage, requester), restartedFromFirstPage: true }
   }
