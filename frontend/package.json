@@ -8,6 +8,8 @@
     "android": "expo start --android",
     "typecheck": "tsc --noEmit",
     "test:ad-validation": "node scripts/validate-ad-inputs.cjs",
+    "test:http-client": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/validate-http-client.cjs",
+    "test:public-read-adapter": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/validate-public-read-adapter.cjs",
     "test:owner-state": "node scripts/validate-owner-workflows.cjs && node scripts/validate-pr19-regressions.cjs",
     "test:pr19-regressions": "node scripts/validate-pr19-regressions.cjs",
     "doctor": "npx expo-doctor",

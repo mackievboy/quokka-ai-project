@@ -8,6 +8,7 @@
 """
 
 import math
+import unicodedata
 from dataclasses import dataclass
 
 import regex
@@ -32,6 +33,9 @@ _PERCENT = regex.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:%|퍼센트)")
 _BUNDLE = regex.compile(r"(?<!\d)(\d+)\s*\+\s*(\d+)(?!\d)")
 # 17:00
 _TIME = regex.compile(r"\d{1,2}:\d{2}")
+# 한 줄 검사에서 잡는 줄바꿈 네 종류: \n, \r(윈도우 \r\n 포함), U+2028(줄 구분), U+2029(문단 구분).
+# 복사·붙여넣기로 들어온 줄바꿈도 포스터에서는 줄을 바꾸므로 모두 잡는다. 앱(PR #27)과 같은 기준.
+_LINE_BREAK = regex.compile("[\r\n\u2028\u2029]")
 # 글자·숫자만 남기기 (띄어쓰기·기호 제거). 해시태그와 가게 이름·장소 비교에 쓴다.
 _NOT_WORD = regex.compile(r"[^\p{L}\p{N}]+")
 # 문장 끝 (대략적인 문장 세기)
@@ -61,7 +65,9 @@ class Issue:
 
 
 def _normalize(text: str) -> str:
-    return _NOT_WORD.sub("", text).lower()
+    # 먼저 NFC로 맞춘다. 한글은 "가" 한 글자로도, "ㄱ"+"ㅏ"로 나눠서도(NFD) 저장될 수 있는데
+    # 눈에는 같아도 비교하면 다르게 나온다. 해시태그 중복, 가게 이름·장소 비교가 모두 이 함수를 쓴다 (앱 PR #27과 같은 기준).
+    return _NOT_WORD.sub("", unicodedata.normalize("NFC", text)).lower()
 
 
 def _number(text: str | None) -> float:
@@ -269,6 +275,11 @@ def check_ad(request: AdRequest, content: AdContent) -> list[Issue]:
         if has_emoji(text):
             add(field, "emoji_not_allowed", f"{name}에는 이모지를 쓸 수 없습니다")
 
+    def one_line(field: str, text: str, message: str) -> None:
+        # 포스터에 한 줄로 들어가는 칸. 줄바꿈 네 종류를 모두 잡는다.
+        if _LINE_BREAK.search(text):
+            add(field, "not_one_line", message)
+
     store = request.store
     today = request.today
     featured = today.featured
@@ -299,6 +310,8 @@ def check_ad(request: AdRequest, content: AdContent) -> list[Issue]:
     title = content.ad_title
     length("ad_title", title, 1, schemas.AD_TITLE_MAX, "광고 제목")
     no_emoji("ad_title", title, "광고 제목")
+    # 제목 줄바꿈 검사가 없었다 (PR #25 리뷰, 찬혁님)
+    one_line("ad_title", title, "광고 제목은 한 줄이어야 합니다")
     if _PRICE.search(title) or _TIME.search(title):
         add("ad_title", "price_or_time_in_title", "광고 제목에는 가격·시간을 넣지 않습니다 (포스터에 따로 들어감)")
 
@@ -306,8 +319,7 @@ def check_ad(request: AdRequest, content: AdContent) -> list[Issue]:
     promo = content.promo_copy
     length("promo_copy", promo, 1, schemas.PROMO_COPY_MAX, "홍보 문구")
     no_emoji("promo_copy", promo, "홍보 문구")
-    if "\n" in promo:
-        add("promo_copy", "not_one_line", "홍보 문구는 한 줄이어야 합니다")
+    one_line("promo_copy", promo, "홍보 문구는 한 줄이어야 합니다")
     for price in sorted(_prices(promo) & promotion_only_prices):
         add("promo_copy", "promotion_amount_in_promo",
             f"홍보 문구에는 프로모션 금액을 넣지 않습니다 (포스터에 따로 들어감): {price:,}원")
@@ -343,7 +355,8 @@ def check_ad(request: AdRequest, content: AdContent) -> list[Issue]:
     bodies: list[str] = []
     for index, tag in enumerate(tags):
         field = f"hashtags[{index}]"
-        if not tag.startswith("#") or tag.count("#") != 1 or len(tag) < 2:
+        # 길이는 화면 글자로 센다. "#" + 결합 문자는 코드포인트 2개지만 화면에는 "#" 하나만 보인다.
+        if not tag.startswith("#") or tag.count("#") != 1 or char_count(tag) < 2:
             add(field, "bad_tag_format", f"해시태그는 #으로 시작하는 태그 하나여야 합니다 ({tag!r})")
         if regex.search(r"\s", tag):
             add(field, "space_in_tag", f"해시태그에 띄어쓰기가 있습니다 ({tag!r})")

@@ -1,5 +1,7 @@
 """4단계 점검: 규칙 검사기(check_ad). 생성 결과가 규칙·입력 사실을 지키는지. AI 호출 없음."""
 
+import unicodedata
+
 import pytest
 
 from app.schemas import AdContent, AdRequest
@@ -374,3 +376,48 @@ def test_공백뿐인_문구는_empty(field, value):
     codes = codes_in(REQUEST, content(**{field: value}), field)
     assert "empty" in codes, codes
     assert "too_short" not in codes
+
+
+# PR #27(앱 결과 편집 검사)과 기준 맞추기: 앱이 잡는데 LLM이 놓치던 경우
+
+def nfd(text: str) -> str:
+    """눈에는 같지만 자음·모음을 나눠 저장한 글 (예: "가" → "ㄱ"+"ㅏ")."""
+    return unicodedata.normalize("NFD", text)
+
+
+# 줄바꿈 네 종류(\n, \r, U+2028, U+2029)를 제목·홍보 문구 모두에서 잡는다.
+# 제목 줄바꿈은 PR #25 리뷰(찬혁님)에서 검사가 없다고 확인된 경우다.
+@pytest.mark.parametrize("field", ["ad_title", "promo_copy"])
+@pytest.mark.parametrize("line_break", [
+    pytest.param("\n", id="LF"),
+    pytest.param("\r", id="CR"),
+    pytest.param("\r\n", id="CRLF"),
+    pytest.param("\u2028", id="U+2028"),
+    pytest.param("\u2029", id="U+2029"),
+])
+def test_줄바꿈은_종류와_관계없이_not_one_line(field, line_break):
+    codes = codes_in(REQUEST, content(**{field: f"치즈{line_break}불닭"}), field)
+    assert "not_one_line" in codes, codes
+
+
+def test_저장_방식만_다른_같은_태그는_중복():
+    item = content(hashtags=tags(t4=nfd("#떡볶이")))
+    assert "duplicate_tag" in codes_in(REQUEST, item, "hashtags")
+
+
+def test_저장_방식만_다른_가게_이름_장소_태그도_인정():
+    item = content(hashtags=tags(t0=nfd("#꿀떡트럭"), t1=nfd("#망원한강공원")))
+    codes = codes_in(REQUEST, item, "hashtags")
+    assert "missing_store_tag" not in codes, codes
+    assert "missing_place_tag" not in codes, codes
+
+
+def test_저장_방식만_다른_게시글_앞부분도_가게_이름_장소_인정():
+    codes = codes_in(REQUEST, content(instagram_caption=nfd(CAPTION)), "instagram_caption")
+    assert "missing_in_head" not in codes, codes
+
+
+def test_샵_뒤에_보이는_글자가_없으면_bad_tag_format():
+    # "#" + 결합 문자: 코드포인트는 2개지만 화면에는 "#" 한 글자로 보인다.
+    item = content(hashtags=tags(t4="#\u0301"))
+    assert "bad_tag_format" in codes_in(REQUEST, item, "hashtags[4]")
