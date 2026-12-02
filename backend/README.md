@@ -1,5 +1,70 @@
 # Backend baseline
 
+## 공개 DB 준비 후보 (2026-12-02)
+
+사용자가 `truck-sekwon` (`dqigijwlalqspzffvrfh`)을 개발 전용으로 확정했다.
+공개 Schema·RLS·컬럼 GRANT·제한 역할·가상 Seed SQL과 SQL 공급자를 구현하고 임시 로컬 PostgreSQL에서 검증했다.
+2026-12-02 사용자 승인 후 지정 Supabase 개발 DB에도 적용하고 실제 제한 로그인과 API를 검증했다.
+PR #35 `4bb232e`의 문서 수정본을 공동 계약 초안 기준으로 통합했다. 이 작업이 팀의 계약 최종 합의를 대체하지 않는다.
+적용 조건·역할별 범위·순서·복구는 [Supabase 검토 기준](../supabase/policies/public-read.md)에 기록한다.
+
+`scripts/check_public_read_db.py`는 명시적으로 실행할 때만 기존 설정으로 읽기 전용 검사를 수행한다.
+`quokka_public_reader` 실제 로그인과 제한 그룹, 상속·우회·소유권, Schema CREATE,
+전체 사용자 테이블의 유효 컬럼 권한과 후보 테이블 RLS/FORCE를 검사한다.
+`--verify-fixtures`는 Seed 행의 접근 범위·0/null·품절·비공개 컬럼 거부를 추가 확인한다.
+프로젝트 지정, 실제 host/user의 프로젝트 일치, TLS, read-only transaction을 요구한다.
+관리 계정은 거부하며 Migration·Seed·비밀번호 변경·SET ROLE을 실행하지 않는다.
+
+```powershell
+backend/.venv/python312-env/Scripts/python.exe backend/scripts/check_public_read_db.py --project-ref dqigijwlalqspzffvrfh
+```
+
+기존 `.env`가 `postgres` 접속이면 `RESTRICTED_LOGIN_REQUIRED`로 실패하는 것이 정상이다.
+이번 개발 DB의 제한 로그인 설정은 Git에서 제외된 `backend/.env.public-read`에만 별도로 저장했다.
+기존 `.env`·`.env.example`·관리 계정은 보존했다. 새 설정 파일은 현재 로컬 사용자만 접근하도록 ACL을 제한했다.
+제한 설정으로 검사하려면 다음을 사용한다. 프로세스 환경변수에 다른 DATABASE_URL이 있으면 기존 로더의 우선순위를 확인한다.
+
+```powershell
+backend/.venv/python312-env/Scripts/python.exe backend/scripts/check_public_read_db.py --project-ref dqigijwlalqspzffvrfh --env-file backend/.env.public-read --verify-fixtures
+```
+
+실제 비밀번호·연결 URL을 채팅이나 Git에 넣지 않는다.
+metadata 점검과 Seed 표본은 완전한 RLS·함수 권한·동시성 검증을 의미하지 않는다.
+`app/services/public_read_sql.py`에 명시적 주입 방식의 SQL 공급자가 있다. 기본 공개 Router는 계속 비활성이다.
+
+### SQL 공급자와 독립 DB 검증
+
+`SQLPublicReadSource(restricted_pool)`을 `PublicReadRuntime`의 source에 명시적으로 주입한다.
+공급자는 요청마다 역할 사전 점검과 카탈로그·부모·page 조회를 하나의 repeatable-read/read-only transaction에서 수행한다.
+HTTP 계층이 서명·scope·정렬 위치를 검증한 후 **위치 tuple만** 공급자에 전달한다. raw cursor·키는 전달하지 않는다.
+목록은 모든 필터·상태·거리·정렬·keyset 조건을 SQL에서 적용한 뒤 limit+1을 선택하고,
+그 매장의 완전한 상태 회차를 읽어 기존 Python 계산과 대조한다. 메뉴 검색에는 일치하는 공개 메뉴 이름만 읽는다.
+상세는 대상 매장과 회차만, 메뉴는 공개 부모 EXISTS와 대상 메뉴 page만 읽는다.
+카탈로그는 각각 최대 5,000행, 선택 매장의 상태 회차는 총 10,000행이다. 초과는 503이며 부분 데이터로 상태를 추론하지 않는다.
+metadata 감사의 상한은 별도로 10,000행이다. SQL이 DB 내부에서 검사하는 전체 행 수를 LIMIT으로 제한한다는 의미는 아니다.
+목록 전역 정렬의 실행 계획·부하, 실제 지역 원천·좌표 공개 정책, 환경별 timeout budget은 배포 전 검토한다.
+
+공식 PostgreSQL Windows 다운로드가 안내하는 EDB portable ZIP 17.12를 ignored `backend/.venv/`에만 풀어 검증했다.
+설치·시스템 PATH·서비스 등록 없이 localhost 임시 클러스터를 만들고 종료한다. 신규 Python 패키지는 없다.
+실행 명령은 다음과 같으며 `.env`·Supabase에 연결하지 않는다. 바이너리 준비는 별도이며 검사기가 다운로드하지 않는다.
+
+```powershell
+backend/.venv/python312-env/Scripts/python.exe backend/scripts/test_public_read_postgres.py --bin-dir backend/.venv/public-read-postgres/pgsql/bin
+```
+
+실제 제한 SCRAM 로그인으로 RLS·비공개 컬럼·쓰기·DDL·TRUNCATE·역할 상승 거부,
+Migration rollback·재적용 충돌·Seed guard·제약·카탈로그 변경·부모 공개 철회를 검증했다.
+가상 매장 40개 등을 추가한 목록 73페이지를 기존 전체 snapshot 계산과 비교하고 상세·메뉴·0/null·400/404,
+SQL 취소·pool 재사용·상한 초과503·RLS 해제 시 차단도 검사한다. 운영 데이터·대규모 부하/Supabase 환경 검증은 별도다.
+일반 회귀 명령은 `backend/scripts/check.py`이며 실제 PostgreSQL 검사는 자동 실행하지 않는다.
+최종 일반 회귀는 Python 3.12.10에서 Backend 183개, ComfyUI Mock 7개 및 `pip check`가 통과했다.
+실제 Supabase에서도 제한 계정의 권한·Seed 검증과 쓰기/DDL/역할 상승 7종 거부, SQL HTTP 검사 23개가 통과했다.
+`anon`·`authenticated`·`service_role`의 새 업무 테이블 접근은 모두 차단되고 6개 테이블에 RLS/FORCE를 확인했다.
+점검기는 객체 ACL과 Schema USAGE를 함께 계산한다. Schema 접근이 없는 기본 통계뷰의 SELECT 표기를 실제 읽기 권한으로 오인하지 않는다.
+외부 Uvicorn/ngrok/NGINX API와 기본 공개 Router는 활성화하지 않았다. 환경별 cursor secret·timeout·로그/프록시 검증은 공개 전 조건이다.
+아래 기존 baseline/PR 기록에서 SQL 미구현·DB 검증 미실행으로 표현한 부분은 해당 단계의 기록이며 현행 상태는 이 절을 기준으로 한다.
+기존 TestClient deprecation 경고는 남아 있다.
+
 Python 3.12·FastAPI 앱 생성·환경 설정·로그·DB 자원 관리·검증 실행의 기초 baseline이다.
 `create_app()`은 설정 읽기나 외부 연결 없이 독립된 앱을 만들고, 기존 `app.main:app`
 실행 경로를 유지한다. 설정 검증과 DB 연결은 lifespan 진입 시 수행한다.
@@ -397,15 +462,15 @@ SQL 연결 전에는 카탈로그·부모 확인·검증된 keyset 위치·필�
 
 ### 사용자가 준비할 사항과 중단 경계
 
-1. Infra와 개발 전용 Supabase 대상 및 실제 공개 조회용 제한 DB 역할의 준비 여부를 확인한다.
+1. Backend·Supabase 담당자인 사용자와 개발 DB 및 제한 역할 적용을 진행한다. 별도 DB 담당자를 기다리지 않는다.
    프로젝트/환경 식별 정보와 준비 상태만 공유하고 자격증명은 안전한 서버 설정으로 공급한다.
 2. 실제 개발 API를 열기 전에 Infra가 JWT와 별도로 생성한 cursor 키·환경·버전을 같은 환경의
    모든 Backend 인스턴스에 일치시켜 공급할 방법을 정한다. 비밀값을 채팅/PR에 첨부하지 않는다.
 3. 공유 환경 적용 시점에 Backend·ngrok·NGINX 접근/오류 로그를 가상 검색어·좌표·cursor·Referer로
    대조한다. 정상뿐 아니라 400/404/405/500/503·upstream 연결 실패도 확인한다.
-4. DB 연결 다음 작업은 `supabase/migrations/`, `supabase/policies/`, 공용 API/ERD/보안 문서와
-   필요한 shared 계약의 변경 범위 및 Infra/Frontend 검토를 확정해야 한다. 이번에는 이 경계를
-   넘지 않았으며 실제 DB 접속·SQL·역할·정책 생성/적용을 하지 않았다.
+4. 사용자가 승인한 Backend·Supabase·지정 공통 문서 범위에서 SQL 공급자와 격리 DB 검증을 진행했다.
+   사용자의 추가 승인으로 실제 개발 Supabase 적용·제한 계정 검증도 완료했다. Infra와는 비밀값 공급·gateway·로그·배포 영향을,
+   Frontend와는 외부 계약·화면 전환 영향을 협의한다.
 
 검증은 Python 3.12.10의 공식 `backend/scripts/check.py`로 Backend 153개(기존 135 + 신규 18),
 ComfyUI Mock 7개와 `pip check`가 통과했다. 가짜 키의 길이/인코딩/누락/비노출·인스턴스 간

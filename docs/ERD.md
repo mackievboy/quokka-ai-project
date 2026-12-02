@@ -1,3 +1,217 @@
 # ERD
 
-데이터 모델과 관계는 Supabase 스키마 확정 후 기록합니다.
+## 공개 매장 조회 DB 계약 초안
+
+> 상태: **팀 검토용 제안**. 이 문서는 Migration, RLS 또는 운영 API 계약을 확정하지 않는다.
+> 표의 `제안` 항목은 Backend·Frontend·Infra·DB 담당자 합의 전까지 구현 근거로 사용할 수 없다.
+
+### 변경 목적과 영향
+
+- 목적: `GET /stores`, `GET /stores/{store_id}`, `GET /stores/{store_id}/menus` 후보 구현을 실제 PostgreSQL에 연결하기 전에 필요한 최소 논리 모델과 보안 경계를 함께 검토한다.
+- 생산자: 향후 PostgreSQL 공개 조회 source 및 Backend 공개 조회 API.
+- 소비자: Backend 공개 DTO, Frontend 공개 조회 Adapter·화면, 운영 모니터링과 보안 테스트.
+- 변경의 영향: PR #35의 문서 초안을 기반으로, 승인된 범위에 적용 전 Migration·RLS·Seed 후보와 Backend 점검기를 추가한다. 실제 DB와 런타임 Router는 변경하지 않는다.
+- 주 검토자: Backend·DB 담당자 유찬혁, Frontend 담당자 채윤휘빈센트, Infra 담당자 김민협. 공동 최종 승인 정책은 아직 정해지지 않았다.
+
+## 1. 현재 코드에서 확인되는 데이터 요구사항
+
+아래 항목은 현재 Backend 후보 구현에서 확인된다. 실제 물리 Schema는 아직 없다.
+
+- 매장은 UUID, 이름, 카테고리 코드, 생성 시각, 설명, 기본 지역, 공개 여부, 공개 자격, 삭제 상태를 가진다.
+- 메뉴는 UUID, 소속 매장, 이름, `price: null | 0 이상 정수`, 공개·판매·삭제·품절 상태, 표시 순서를 가진다.
+- 영업 회차는 UUID, 소속 매장, 시작·종료 시각, 선택적 조기 종료 시각, 상태(`draft | confirmed | cancelled` 후보), 공개·삭제·전체 휴무 상태와 선택적 위치를 가진다.
+- 지역은 `sido | sigungu` 2단계 후보이며 활성 상태와 상위 지역 관계를 가진다.
+- 공개 DTO의 카테고리와 지역에는 코드뿐 아니라 표시 이름이 필요하다.
+- 영업 상태 계산은 기간 일부가 아닌 **해당 매장의 완전한 관련 회차 집합**을 전제로 한다. 겹치는 확정 회차는 `is_open=null`로 귀결될 수 있다.
+- 공개 매장은 `public=true`, `public_eligible=true`, 삭제되지 않음의 세 조건을 모두 충족해야 한다. 하위 메뉴·회차도 각 공개 조건과 공개 부모 조건을 모두 충족해야 한다.
+- 사용자 승인으로 지정 개발 Supabase의 6개 테이블·RLS·제한 역할 2개와 가상 Seed를 적용했다. 임시 로컬 DB와 실제 제한 로그인에서 검증했으며 외부 API는 미활성이다.
+
+## 2. 물리 테이블 초안
+
+아래 테이블명은 모두 **제안**이다. 기존 저장소에 합의된 물리 이름이 없으므로 Migration PR에서 이름을 재확인해야 한다.
+
+### 2.1 `store_categories` 제안
+
+| 컬럼 | 타입 제안 | Null | 제약·의미 | 공개 여부 |
+|---|---|---:|---|---|
+| `code` | `varchar(64)` | 불가 | PK, `^[a-z0-9][a-z0-9_-]*$` | 공개 |
+| `name` | `varchar(100)` | 불가 | 공백 제거 후 비어 있지 않음 | 공개 |
+| `is_active` | `boolean` | 불가 | 기본값 제안 `true` | 내부 판정용 |
+| `created_at` | `timestamptz` | 불가 | 생성 시각 | 내부 |
+| `updated_at` | `timestamptz` | 불가 | 변경 시각 | 내부 |
+
+인덱스 후보:
+
+- PK(`code`).
+- 활성 카탈로그 조회가 잦다면 `WHERE is_active` partial index는 실제 행 수와 실행 계획을 확인한 뒤 결정한다.
+
+### 2.2 `regions` 제안
+
+| 컬럼 | 타입 제안 | Null | 제약·의미 | 공개 여부 |
+|---|---|---:|---|---|
+| `code` | `varchar(64)` | 불가 | PK, 공개 지역 코드 | 공개 |
+| `name` | `varchar(100)` | 불가 | 공개 표시 이름 | 공개 |
+| `level` | `text` | 불가 | 후보 값 `sido`, `sigungu` | 공개 간접 사용 |
+| `parent_code` | `varchar(64)` | 가능 | `regions(code)` self FK. `sido`는 null, `sigungu`는 활성 `sido` 필요 | 공개 간접 사용 |
+| `is_active` | `boolean` | 불가 | 자신과 상위 지역 모두 활성일 때 필터에 사용 가능 | 내부 판정용 |
+| `created_at` | `timestamptz` | 불가 | 생성 시각 | 내부 |
+| `updated_at` | `timestamptz` | 불가 | 변경 시각 | 내부 |
+
+인덱스 후보:
+
+- PK(`code`).
+- `regions(parent_code, code)`.
+- `level`의 DB enum 사용 여부는 **협의 필요**다. 초기 변경 유연성을 위해 `CHECK` 제약이 더 적합한지 검토한다.
+
+### 2.3 `stores` 제안
+
+| 컬럼 | 타입 제안 | Null | 제약·의미 | 공개 여부 |
+|---|---|---:|---|---|
+| `id` | `uuid` | 불가 | PK. UUID 생성 주체는 협의 필요 | 공개 |
+| `name` | `varchar(100)` | 불가 | NFC·공백 정규화 후 1~100자 후보 | 공개 |
+| `description` | `varchar(2000)` 또는 `text` | 가능 | null은 설명 없음. 빈 문자열 저장 금지 제안 | 공개 |
+| `category_code` | `varchar(64)` | 불가 | FK → `store_categories(code)` | 공개 |
+| `base_region_code` | `varchar(64)` | 가능 | FK → `regions(code)`. 정확한 위치가 아닌 기본 지역 | 공개 간접 사용 |
+| `is_public` | `boolean` | 불가 | 점주 공개 설정 후보 | 내부 판정용 |
+| `is_public_eligible` | `boolean` | 불가 | 승인·정책상 공개 자격 후보 | 내부 판정용 |
+| `deleted_at` | `timestamptz` | 가능 | null이면 미삭제. 현재 코드의 `deleted: bool` 매핑 방식은 협의 필요 | 내부 |
+| `created_at` | `timestamptz` | 불가 | `newest` 정렬 키 | 내부 정렬용 |
+| `updated_at` | `timestamptz` | 불가 | 변경 시각 | 내부 |
+
+인덱스 후보:
+
+- PK(`id`).
+- `(created_at DESC, id DESC) WHERE is_public AND is_public_eligible AND deleted_at IS NULL`.
+- `(category_code, created_at DESC, id DESC)` 및 `(base_region_code, created_at DESC, id DESC)`는 실제 필터 선택도와 실행 계획을 근거로 결정한다.
+- 이름·메뉴 이름의 literal substring 검색은 일반 B-tree로 해결되지 않는다. `pg_trgm`, 검색 전용 정규화 컬럼 또는 별도 검색 기능 중 무엇을 사용할지 **협의 필요**다.
+
+사업자번호, 대표자명, 점주 사용자 ID, 관리자 메모 등은 공개 DTO가 아니며 이 표의 공개 projection에 포함하지 않는다. 실제 소유·관리 관계 테이블은 인증·인가 ERD에서 별도로 합의한다.
+
+### 2.4 `menus` 제안
+
+| 컬럼 | 타입 제안 | Null | 제약·의미 | 공개 여부 |
+|---|---|---:|---|---|
+| `id` | `uuid` | 불가 | PK | 공개 |
+| `store_id` | `uuid` | 불가 | FK → `stores(id)` | 공개 |
+| `name` | `varchar(100)` | 불가 | 1~100자 후보 | 공개 |
+| `price` | `bigint` | 가능 | `0 <= price <= 100000000`; null은 가격 정보 없음, 0은 0원 | 공개 |
+| `currency` | `char(3)` | 불가 | 현재 공개 DTO는 `KRW`만 허용 | 공개 |
+| `is_sold_out` | `boolean` | 불가 | 품절 여부 | 공개 |
+| `is_public` | `boolean` | 불가 | 메뉴 공개 상태 | 내부 판정용 |
+| `is_selling` | `boolean` | 불가 | 판매 상태 | 내부 판정용 |
+| `display_order` | `bigint` | 불가 | 0 이상, 현재 후보 구현 상한 `10^16` | 내부 정렬용 |
+| `deleted_at` | `timestamptz` | 가능 | 현재 코드의 `deleted: bool` 매핑 방식 협의 필요 | 내부 |
+| `created_at` | `timestamptz` | 불가 | 생성 시각 | 내부 |
+| `updated_at` | `timestamptz` | 불가 | 변경 시각 | 내부 |
+
+인덱스 후보:
+
+- PK(`id`).
+- `(store_id, display_order, id) WHERE is_public AND is_selling AND deleted_at IS NULL`.
+- FK 삭제 동작은 **협의 필요**다. 운영 이력 보존이 필요하므로 즉시 cascade 삭제를 기본값으로 확정하지 않는다.
+
+### 2.5 `business_sessions` 제안
+
+| 컬럼 | 타입 제안 | Null | 제약·의미 | 공개 여부 |
+|---|---|---:|---|---|
+| `id` | `uuid` | 불가 | PK | 공개 |
+| `store_id` | `uuid` | 불가 | FK → `stores(id)` | 공개 |
+| `start_at` | `timestamptz` | 불가 | `end_at > start_at` | 공개 |
+| `end_at` | `timestamptz` | 불가 | 예정 종료 | 공개 |
+| `early_end_at` | `timestamptz` | 가능 | `start_at < early_end_at <= end_at` | 공개 시 유효 종료로 투영 |
+| `status` | `text` | 불가 | 후보 값 `draft`, `confirmed`, `cancelled` | 내부 판정용 |
+| `is_public` | `boolean` | 불가 | 회차 공개 상태 | 내부 판정용 |
+| `is_closed_all` | `boolean` | 불가 | 전체 휴무 처리 후보 | 내부 판정용 |
+| `region_code` | `varchar(64)` | 가능 | FK → `regions(code)` | 공개 가능 |
+| `place_name` | `varchar(200)` | 가능 | 공개 장소명 | 공개 가능 |
+| `latitude` | `double precision` 또는 `numeric` | 가능 | -90..90 | 공개 여부 협의 필요 |
+| `longitude` | `double precision` 또는 `numeric` | 가능 | -180..180, 위도와 함께 null 또는 함께 값 | 공개 여부 협의 필요 |
+| `deleted_at` | `timestamptz` | 가능 | 삭제 상태 | 내부 |
+| `created_at` | `timestamptz` | 불가 | 생성 시각 | 내부 |
+| `updated_at` | `timestamptz` | 불가 | 변경 시각 | 내부 |
+
+인덱스 후보:
+
+- PK(`id`).
+- `(store_id, start_at, id) WHERE is_public AND deleted_at IS NULL`.
+- 현재 영업 회차 탐색을 위한 `(store_id, start_at, end_at)` 또는 range/GiST 인덱스는 데이터량과 쿼리 계획을 확인한 뒤 선택한다.
+- 지역 필터가 회차 위치를 사용한다면 `(region_code, start_at)` 후보를 검토한다.
+
+## 3. 관계와 공개 불변식 제안
+
+```text
+store_categories 1 ─── N stores
+regions          1 ─── N regions (parent_code)
+regions          1 ─── N stores (base_region_code, nullable)
+stores           1 ─── N menus
+stores           1 ─── N business_sessions
+regions          1 ─── N business_sessions (region_code, nullable)
+```
+
+- **현재 코드:** 공개 매장 조건은 `is_public=true AND is_public_eligible=true AND not deleted`에 해당한다.
+- **제안:** 메뉴 공개 조건은 메뉴 자체의 공개·판매·미삭제와 공개 가능한 부모 매장을 모두 만족해야 한다.
+- **제안:** 회차의 API 투영 조건은 확정·공개·미삭제·전체 휴무 아님과 공개 가능한 부모 매장을 모두 만족해야 한다. 단, 영업 상태 계산에는 취소·조기 종료 등의 상태 정보가 필요하므로 SQL source가 계산용 행을 어느 범위까지 읽을지 별도 합의한다.
+- **제안:** 비공개 또는 삭제된 매장의 상세 조회는 존재 여부를 구분하지 않고 404로 처리한다.
+- **현재 코드:** `price=null`과 `price=0`, `is_open=null`과 `false`, `distance_m=null`과 `0`은 서로 다른 의미다.
+- **협의 필요:** 위도·경도의 공개 정밀도, 점주 동의, 영업 종료 후 좌표 노출 기간.
+
+## 4. 카탈로그 버전과 cursor
+
+- **현재 코드:** 서명 cursor scope에는 endpoint, 검색 조건 digest, 환경, key version, 카탈로그 버전, 메뉴의 경우 store ID가 포함된다. 수명은 현재 600초다.
+- **제안:** 지역·카테고리 변경을 대표하는 안정적인 `catalog_version`을 한 요청의 모든 페이지에서 동일하게 제공해야 한다.
+- **협의 필요:** 버전을 별도 메타데이터 테이블, 배포 버전, 또는 결정적 digest 중 어느 방식으로 생성할지 정한다. 행별 `updated_at`의 최댓값만으로는 동일 시각 변경이나 롤백을 안전하게 표현하지 못할 수 있다.
+- **제안:** cursor에는 DB 자격증명, 원문 검색어, 개인정보를 넣지 않는다. 위치와 검색 조건은 현재처럼 digest scope에만 반영한다.
+
+## 5. snapshot 계산과 SQL pagination의 충돌
+
+현재 `PublicReadSource.snapshot()`은 영업 상태 계산에 필요한 완전한 회차 집합을 공급하고, Backend Python 코드가 필터·정렬·keyset pagination을 수행한다. 이 인터페이스는 운영 DB 전체를 메모리에 적재하는 권한을 의미하지 않는다.
+
+실제 SQL source 전에 아래 중 하나를 합의해야 한다.
+
+1. **제안 A — SQL page source:** SQL이 공개 조건, 현재·다음 회차 계산, 검색, 정렬, keyset pagination까지 수행하고 Backend가 결과 DTO를 검증·투영한다. 현재 source Protocol과 서비스 경계 변경이 필요하다.
+2. **제안 B — 공개 read model:** DB view/materialized read model이 현재 상태와 공개 projection을 미리 제공하고, Backend가 bounded keyset 조회한다. 갱신 지연·권한·정합성 정책이 추가로 필요하다.
+3. **검토용 대안 — 제한된 snapshot:** 먼저 제한된 후보 ID를 SQL로 고른 뒤 필요한 완전 회차를 한 트랜잭션에서 불러온다. 검색·거리 정렬·`open_now` 필터에서 페이지 누락이나 잘못된 cursor가 생기지 않는다는 증명이 필요하다.
+
+운영 전체 snapshot 적재는 제안하지 않는다. 선택한 방식은 `PublicReadSource`, cursor position, 인덱스와 timeout budget을 함께 변경·검증해야 한다.
+
+## 6. 데이터 수명주기와 동시성 제안
+
+- 공개 조회는 한 요청 안에서 일관된 snapshot을 사용해야 한다. 격리 수준과 SQL 문 수는 source 설계에서 확정한다.
+- 공개 자격이 조회 중 철회되면 새 요청에서는 즉시 제외되어야 한다. 요청 간 positive permission cache는 두지 않는다.
+- soft delete 보관 기간과 hard delete 절차는 감사·복구 정책과 함께 협의한다.
+- 카탈로그 비활성화가 기존 매장·회차에 미치는 영향과 정정 절차를 정한다.
+- overlap 회차를 DB 제약으로 금지할지, 저장은 허용하되 공개 상태를 미정으로 표시할지 결정한다.
+
+## 7. Migration 전 필수 합의
+
+1. 물리 테이블명과 기존/예정 점주 관리 Schema와의 통합 방식.
+2. `deleted boolean`과 `deleted_at` 중 canonical 저장 표현 및 Backend 매핑.
+3. 소유·관리 권한 관계와 공개 자격(`is_public_eligible`)을 갱신하는 권한 주체.
+4. 공개 SQL projection 방식(view, function, 직접 query)과 source pagination 경계.
+5. 검색 방식, 지역 계층 버전, 카테고리 catalog 제공 방식.
+6. 좌표의 공개 정밀도와 개인정보·영업 위치 정책.
+7. RLS, column GRANT, Backend DB role, 테스트 역할의 조합.
+8. 인덱스와 timeout 목표를 실제 데이터 규모로 검증하는 계획.
+9. soft delete·이력·FK 삭제 동작·보관 기간.
+10. Migration 적용·rollback·seed fixture·보안 테스트 절차.
+
+후보 DDL은 검토를 위해 작성할 수 있으나, 담당자 합의와 별도 적용 승인 전에는 실제 DB에 적용하지 않는다.
+
+## 8. 개발 DB 준비 후보 (2026-12-02)
+
+- 사용자 지정 개발 프로젝트: `truck-sekwon`, ref `dqigijwlalqspzffvrfh`.
+- 문서 기준: PR #35 `4bb232e`. 두 리뷰 지적을 반영한 초안을 통합하며 공동 계약 최종 승인을 주장하지 않는다.
+- 후보 원본: [`202612020001_public_read_candidate.sql`](../supabase/migrations/202612020001_public_read_candidate.sql).
+- 적용·복구·검증 경계: [`public-read.md`](../supabase/policies/public-read.md).
+- 물리 후보는 위 5개 테이블을 `public`에 두고, 단일 version을 위한 `public.public_read_catalog(singleton boolean PK, version uuid NOT NULL)`를 추가한다.
+- `singleton=true` CHECK는 행을 최대 하나로 제한한다. source는 정확히 한 행을 요구해야 하며, 누락 상태에서 catalog 변경 trigger도 실패한다.
+- catalog 변경 trigger는 같은 transaction에서 UUID version을 바꾼다. source는 그 version과 catalog를 한 snapshot에서 읽어 cursor scope에 사용해야 한다.
+- 매장·메뉴·회차 공개 플래그는 기본 false다. 행·부모 공개 조건은 RLS, 열은 column GRANT로 제한한다.
+- 카탈로그 공급자는 비활성 항목의 metadata도 읽어 계층을 검사한다. HTTP에는 활성 항목만 사용한다는 기존 의미를 유지한다.
+- 지역 self FK/CHECK는 부모의 level·활성까지 보장하지 않는다. 실제 source의 전체 계층 검증과 향후 쓰기 경로의 교차 행·동시성 검토가 남아 있다.
+- 이름·설명·장소의 NFC·trim은 API DTO에서 검증한다. DB의 길이·공백 CHECK가 Unicode 정규화까지 보장하는 것은 아니다.
+- SQL page source 후보는 전역 필터·영업 상태·거리·정렬·keyset 후 limit+1을 선택하고 해당 매장의 완전 회차를 기존 Python 계산과 대조한다. 이 Backend/DB 내부 제안은 HTTP 계약을 바꾸지 않는다.
+- 실제 카탈로그 원천과 좌표 공개 정책, 전역 쿼리 실행 계획·대규모 부하는 활성화 전 검토 대상이다.
+- Seed는 순수 가상 데이터의 일회 INSERT다. 운영 데이터, Auth 사용자 생성, 사업자번호 컬럼은 포함하지 않는다.
+- 임시 localhost PostgreSQL 17.12에서 DDL rollback·충돌·제약·RLS·열 권한·실제 제한 로그인과 목록 73페이지의 기존 계산 정합성을 검증했다.
+- 지정 Supabase 적용 결과는 [적용 이력](../supabase/policies/public-read.md)에 기록했다. 가상 행은 category 1, region 2, catalog version 1, store 4, menu 6, session 6개다.
