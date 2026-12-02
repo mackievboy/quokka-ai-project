@@ -1,0 +1,106 @@
+{
+  "emptyStores": {
+    "items": [],
+    "next_cursor": null
+  },
+  "stores": {
+    "items": [
+      {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "name": "상태 미확인 트럭",
+        "category": { "code": "dessert", "name": "디저트" },
+        "thumbnail_url": null,
+        "is_open": null,
+        "display_location": null,
+        "distance_m": null
+      },
+      {
+        "id": "10000000-0000-4000-8000-000000000002",
+        "name": "영업 종료 트럭",
+        "category": { "code": "meal", "name": "식사" },
+        "thumbnail_url": null,
+        "is_open": false,
+        "display_location": {
+          "source": "base_region",
+          "region": { "code": "seoul-seongdong", "name": "서울 성동구" },
+          "place_name": null,
+          "latitude": null,
+          "longitude": null
+        },
+        "distance_m": 0
+      },
+      {
+        "id": "10000000-0000-4000-8000-000000000003",
+        "name": "영업 중 트럭",
+        "category": { "code": "drink", "name": "음료" },
+        "thumbnail_url": null,
+        "is_open": true,
+        "display_location": {
+          "source": "current_session",
+          "region": { "code": "seoul-seongdong", "name": "서울 성동구" },
+          "place_name": "테스트 광장",
+          "latitude": 0,
+          "longitude": 0
+        },
+        "distance_m": 125
+      }
+    ],
+    "next_cursor": "stores-cursor+/="
+  },
+  "detail": {
+    "item": {
+      "id": "10000000-0000-4000-8000-000000000003",
+      "name": "영업 중 트럭",
+      "category": { "code": "drink", "name": "음료" },
+      "thumbnail_url": null,
+      "is_open": true,
+      "display_location": {
+        "source": "current_session",
+        "region": { "code": "seoul-seongdong", "name": "서울 성동구" },
+        "place_name": "테스트 광장",
+        "latitude": 37.5,
+        "longitude": 127.0
+      },
+      "distance_m": 0,
+      "description": null,
+      "current_session": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "store_id": "10000000-0000-4000-8000-000000000003",
+        "start_at": "2026-12-02T03:00:00Z",
+        "end_at": "2026-12-02T09:00:00Z",
+        "region": { "code": "seoul-seongdong", "name": "서울 성동구" },
+        "place_name": "테스트 광장",
+        "latitude": 37.5,
+        "longitude": 127.0
+      },
+      "next_session": null
+    }
+  },
+  "menus": {
+    "items": [
+      {
+        "id": "30000000-0000-4000-8000-000000000001",
+        "store_id": "10000000-0000-4000-8000-000000000003",
+        "name": "가격 미정 메뉴",
+        "price": null,
+        "currency": "KRW",
+        "is_sold_out": false
+      },
+      {
+        "id": "30000000-0000-4000-8000-000000000002",
+        "store_id": "10000000-0000-4000-8000-000000000003",
+        "name": "무료 시식",
+        "price": 0,
+        "currency": "KRW",
+        "is_sold_out": true
+      }
+    ],
+    "next_cursor": "menus-cursor+/="
+  },
+  "errors": {
+    "invalidQuery": { "error": { "code": "INVALID_QUERY", "message": "Invalid query parameters.", "fields": ["limit"] } },
+    "invalidCursor": { "error": { "code": "INVALID_CURSOR", "message": "Invalid or expired cursor. Restart from the first page.", "fields": ["cursor"] } },
+    "notFound": { "error": { "code": "STORE_NOT_FOUND", "message": "Store not found.", "fields": [] } },
+    "unavailable": { "error": { "code": "SERVICE_UNAVAILABLE", "message": "Public information is temporarily unavailable.", "fields": [] } }
+  }
+}
