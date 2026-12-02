@@ -16,8 +16,8 @@ from app import main
 from app.api.public_read import create_public_read_router, snapshot_at_request
 from app.core.cursor import CursorCodec, CursorScope, conditions_digest
 from app.schemas.public_read import PublicMenu, StoreSummary
-from app.services.public_read import Location, Menu, Region, RegionCatalog, Session, Store
-from app.services.public_read_source import PublicReadRuntime, PublicReadSnapshot, ReadSourceUnavailable
+from app.services.public_read import Location, Menu, ReadQuery, Region, RegionCatalog, Session, Store
+from app.services.public_read_source import PublicReadRequest, PublicReadRuntime, PublicReadSnapshot, ReadSourceUnavailable
 
 NOW = datetime(2026, 12, 2, 12, tzinfo=timezone(timedelta(hours=9)))
 CATALOG = RegionCatalog("synthetic-v1", (
@@ -52,9 +52,14 @@ class SyntheticSource:
     def __init__(self, data):
         self.data = data
         self.calls = 0
+        self.requests = []
 
-    async def snapshot(self):
+    async def snapshot(self, request):
         self.calls += 1
+        self.requests.append(request)
+        if isinstance(self.data, PublicReadSnapshot) and request.store_id is not None:
+            return dataclasses.replace(self.data, stores=tuple(
+                store for store in self.data.stores if store.id == request.store_id))
         return self.data
 
 
@@ -423,7 +428,7 @@ class PublicReadAPITests(unittest.TestCase):
     def test_timeout_maps_to_safe_503_and_cancels_source(self):
         closed = []
 
-        async def slow_snapshot():
+        async def slow_snapshot(request):
             try:
                 await asyncio.Event().wait()
             finally:
@@ -435,13 +440,46 @@ class PublicReadAPITests(unittest.TestCase):
             self.assert_error(client.get("/stores"), 503, "SERVICE_UNAVAILABLE")
         self.assertEqual(closed, [True])
 
+    def test_source_receives_operation_normalized_filters_and_target_store(self):
+        self.client.get("/stores", params={"q": "  가상  ", "region": "sido-a", "limit": "2"})
+        intent = self.source.requests[-1]
+        self.assertEqual(intent.operation, "list")
+        self.assertIsNone(intent.store_id)
+        self.assertEqual(intent.query.q, "가상")
+        self.assertEqual(intent.query.region, "sido-a")
+        self.assertEqual(intent.query.limit, 2)
+        self.assertEqual(intent.now, NOW)
+        self.assertNotIn("가상", repr(intent))
+        self.client.get(self.path)
+        intent = self.source.requests[-1]
+        self.assertEqual(intent.operation, "detail")
+        self.assertEqual(intent.store_id, UUID(int=1))
+        self.assertIsNone(intent.query)
+        self.client.get(self.path + "/menus?limit=3")
+        intent = self.source.requests[-1]
+        self.assertEqual(intent.operation, "menus")
+        self.assertEqual(intent.store_id, UUID(int=1))
+        self.assertEqual(intent.limit, 3)
+        self.assertFalse(hasattr(intent, "cursor"))
+
+    def test_detail_and_menu_reject_source_returning_other_stores(self):
+        with patch.object(self.source, "snapshot", AsyncMock(return_value=snapshot([store(1), store(2)]))):
+            self.assert_error(self.client.get(self.path), 503, "SERVICE_UNAVAILABLE")
+            self.assert_error(self.client.get(self.path + "/menus"), 503, "SERVICE_UNAVAILABLE")
+
+    def test_invalid_source_intents_do_not_silently_broaden_fetch(self):
+        for operation, changes in (("list", {}), ("list", {"query": ReadQuery(), "store_id": UUID(int=1)}),
+            ("detail", {}), ("menus", {"store_id": UUID(int=1), "limit": 101}), ("unknown", {})):
+            with self.subTest(operation=operation), self.assertRaises(ValueError):
+                PublicReadRequest(operation, NOW, **changes)
+
 
 class PublicReadSourceAsyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_timeout_cancels_source_and_does_not_return_empty_success(self):
         cancelled = asyncio.Event()
 
         class SlowSource:
-            async def snapshot(self):
+            async def snapshot(self, request):
                 try:
                     await asyncio.Event().wait()
                 finally:
@@ -450,14 +488,14 @@ class PublicReadSourceAsyncTests(unittest.IsolatedAsyncioTestCase):
         runtime = PublicReadRuntime(SlowSource(),
             CursorCodec(b"synthetic-source-key" * 2, "test", "key-1", lambda: NOW), source_timeout=0.01)
         with self.assertRaises(ReadSourceUnavailable):
-            await snapshot_at_request(runtime)
+            await snapshot_at_request(runtime, "list", query=ReadQuery())
         self.assertTrue(cancelled.is_set())
 
     async def test_request_cancellation_propagates_and_releases_source(self):
         started, released = asyncio.Event(), asyncio.Event()
 
         class WaitingSource:
-            async def snapshot(self):
+            async def snapshot(self, request):
                 started.set()
                 try:
                     await asyncio.Event().wait()
@@ -466,7 +504,7 @@ class PublicReadSourceAsyncTests(unittest.IsolatedAsyncioTestCase):
 
         runtime = PublicReadRuntime(WaitingSource(),
             CursorCodec(b"synthetic-source-key" * 2, "test", "key-1", lambda: NOW))
-        task = asyncio.create_task(snapshot_at_request(runtime))
+        task = asyncio.create_task(snapshot_at_request(runtime, "list", query=ReadQuery()))
         await started.wait()
         task.cancel()
         with self.assertRaises(asyncio.CancelledError):
@@ -482,7 +520,7 @@ class PublicReadSourceAsyncTests(unittest.IsolatedAsyncioTestCase):
             return NOW
 
         runtime = PublicReadRuntime(source, CursorCodec(b"synthetic-source-key" * 2, "test", "key-1", clock))
-        data, now = await snapshot_at_request(runtime)
+        data, now = await snapshot_at_request(runtime, "list", query=ReadQuery())
         self.assertIs(data, source.data)
         self.assertEqual(now, NOW)
         self.assertEqual(len(calls), 1)
