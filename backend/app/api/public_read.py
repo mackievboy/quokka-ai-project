@@ -18,7 +18,7 @@ from app.schemas.public_read import (Category, DetailResponse, ErrorResponse, Pa
     StoreSummary, detail_dto, menu_dto, region_ref, summary_dto)
 from app.services.public_read import (InvalidQuery, InvalidReadData, ReadItem, ReadQuery,
     distance_m, list_stores, read_state)
-from app.services.public_read_source import (PublicReadRuntime, PublicReadSnapshot,
+from app.services.public_read_source import (PublicReadRequest, PublicReadRuntime, PublicReadSnapshot,
     ReadSourceUnavailable, StoreNotFound, menu_page, public_store)
 
 logger = logging.getLogger(__name__)
@@ -175,17 +175,22 @@ def store_uuid(value: str) -> UUID:
         raise QueryError("store_id") from None
 
 
-async def snapshot_at_request(runtime: PublicReadRuntime) -> tuple[PublicReadSnapshot, datetime]:
+async def snapshot_at_request(runtime: PublicReadRuntime, operation: str, *,
+                              query: ReadQuery | None = None, store_id: UUID | None = None,
+                              limit: int | None = None) -> tuple[PublicReadSnapshot, datetime]:
     now = runtime.cursor_codec.clock()
     if not isinstance(now, datetime) or now.utcoffset() is None:
         raise InvalidReadData("Invalid request clock.")
+    intent = PublicReadRequest(operation, now, store_id, query, limit)
     try:
-        snapshot = await asyncio.wait_for(runtime.source.snapshot(), timeout=runtime.source_timeout)
+        snapshot = await asyncio.wait_for(runtime.source.snapshot(intent), timeout=runtime.source_timeout)
     except TimeoutError:
         raise ReadSourceUnavailable() from None
     if not isinstance(snapshot, PublicReadSnapshot):
         raise InvalidReadData("Invalid source response.")
     snapshot.validate()
+    if store_id is not None and any(store.id != store_id for store in snapshot.stores):
+        raise InvalidReadData("Source returned stores outside the requested scope.")
     if not isinstance(snapshot.catalog.version, str) or not 1 <= len(snapshot.catalog.version) <= 64:
         raise InvalidReadData("Invalid catalog version.")
     for code, name in snapshot.category_names.items():
@@ -208,7 +213,7 @@ def create_public_read_router(runtime: PublicReadRuntime) -> APIRouter:
                                       "latitude", "longitude", "limit", "cursor"})
         query = list_query(values)
         cursor = cursor_value(values)
-        snapshot, now = await snapshot_at_request(runtime)
+        snapshot, now = await snapshot_at_request(runtime, "list", query=query)
         if query.category is not None and query.category not in snapshot.category_names:
             raise QueryError("category")
         try:
@@ -227,7 +232,7 @@ def create_public_read_router(runtime: PublicReadRuntime) -> APIRouter:
         values = parameters(request, {"latitude", "longitude"})
         origin = coordinates(values)
         identity = store_uuid(request.path_params["store_id"])
-        snapshot, now = await snapshot_at_request(runtime)
+        snapshot, now = await snapshot_at_request(runtime, "detail", store_id=identity)
         store = public_store(snapshot, identity)
         state = read_state(store, now)
         item = ReadItem(store, state, distance_m(origin if origin[0] is not None else None, state.location))
@@ -239,7 +244,7 @@ def create_public_read_router(runtime: PublicReadRuntime) -> APIRouter:
         values = parameters(request, {"limit", "cursor"})
         limit = page_limit(values)
         identity = store_uuid(request.path_params["store_id"])
-        snapshot, now = await snapshot_at_request(runtime)
+        snapshot, now = await snapshot_at_request(runtime, "menus", store_id=identity, limit=limit)
         store = public_store(snapshot, identity)  # Before even validating a malformed cursor.
         selected, next_cursor = menu_page(store, snapshot.catalog.version, limit,
             replace(runtime.cursor_codec, clock=lambda: now), cursor_value(values))

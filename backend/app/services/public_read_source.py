@@ -7,13 +7,14 @@ this interface is not permission to load an entire production database.
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
 from types import MappingProxyType
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import UUID
 
 from app.core.cursor import CursorCodec, CursorScope, InvalidCursor, conditions_digest
-from app.services.public_read import InvalidReadData, Location, Menu, RegionCatalog, Session, Store
+from app.services.public_read import InvalidReadData, Location, Menu, ReadQuery, RegionCatalog, Session, Store
 
 
 class ReadSourceUnavailable(RuntimeError):
@@ -22,6 +23,35 @@ class ReadSourceUnavailable(RuntimeError):
 
 class StoreNotFound(LookupError):
     pass
+
+
+@dataclass(frozen=True)
+class PublicReadRequest:
+    """Backend-internal fetch intent, not a completed SQL/keyset query plan.
+
+    No raw cursor or key is sent to the source. Detail/menu fetches must be
+    scoped to store_id. The source still must supply full state schedules when
+    needed for list/detail. Physical SQL pagination is a separate review gate.
+    """
+    operation: Literal["list", "detail", "menus"]
+    now: datetime
+    store_id: UUID | None = None
+    query: ReadQuery | None = field(default=None, repr=False)
+    limit: int | None = None
+
+    def __post_init__(self):
+        if not isinstance(self.now, datetime) or self.now.utcoffset() is None:
+            raise InvalidReadData("An aware source request time is required.")
+        if self.operation == "list":
+            valid = self.store_id is None and isinstance(self.query, ReadQuery) and self.limit is None
+        elif self.operation in {"detail", "menus"}:
+            valid = isinstance(self.store_id, UUID) and self.query is None
+            valid = valid and (self.limit is None if self.operation == "detail" else
+                              type(self.limit) is int and 1 <= self.limit <= 100)
+        else:
+            valid = False
+        if not valid:
+            raise InvalidReadData("Invalid public-read source scope.")
 
 
 @dataclass(frozen=True)
@@ -63,7 +93,7 @@ class PublicReadSnapshot:
 
 
 class PublicReadSource(Protocol):
-    async def snapshot(self) -> PublicReadSnapshot:
+    async def snapshot(self, request: PublicReadRequest) -> PublicReadSnapshot:
         """Read one consistent snapshot; no cross-request positive permission cache."""
         ...
 
