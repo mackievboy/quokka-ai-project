@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict')
+const fs = require('node:fs')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 
@@ -8,10 +9,14 @@ const {
   countGraphemes,
   countGraphemesWithFallback,
   countInputGraphemesWithinRawLimit,
+  countDisplayEmojis,
   hasDisplayEmoji,
+  parseHashtagInput,
   validateAdGenerationInput,
   validateEditableAdOutput,
+  validateHashtagList,
 } = require('../src/features/advertising/validation.ts')
+const { createMockEditableAdOutput } = require('../src/features/advertising/mockOutput.ts')
 
 const combiningGrapheme = (codepoints) => `가${'\u0301'.repeat(codepoints - 1)}`
 const rawBoundaryValue = (visibleLimit, finalGraphemeCodepoints = 10) =>
@@ -117,15 +122,19 @@ for (const value of ['👨‍👩‍👧‍👦', '👩🏽‍❤️‍💋‍�
 const fallbackProbe = spawnSync(process.execPath, ['-e', `
   Object.defineProperty(globalThis.Intl, 'Segmenter', { value: undefined, configurable: true })
   const assert = require('node:assert/strict')
-  const { graphemeCounterSource, validateAdGenerationInput } = require('./src/features/advertising/validation.ts')
+  const { countDisplayEmojis, graphemeCounterSource, validateAdGenerationInput, validateEditableAdOutput } = require('./src/features/advertising/validation.ts')
   const combining = (count) => '가' + '\\u0301'.repeat(count - 1)
   const valid = { featuredName: '붕어빵', description: '', tone: '따뜻하게', promotion: '' }
+  const validOutput = { title: '정상 제목', promoCopy: '정상 문구', instagramCaption: '가'.repeat(150), hashtags: ['#하나', '#둘', '#셋', '#넷', '#다섯'] }
   assert.equal(graphemeCounterSource(), 'graphemer')
   assert.deepEqual(validateAdGenerationInput({ ...valid, description: combining(10) }), [])
   assert.equal(validateAdGenerationInput({ ...valid, description: combining(11) })[0]?.code, 'frontend_grapheme_too_complex')
   for (const value of ['👨‍👩‍👧‍👦', '👩🏽‍❤️‍💋‍👨🏻', '🇰🇷']) {
     assert.deepEqual(validateAdGenerationInput({ ...valid, description: value, tone: value, promotion: value }), [])
   }
+  const complexEmojiCaption = '가'.repeat(147) + '👨‍👩‍👧‍👦👩🏽‍❤️‍💋‍👨🏻🇰🇷'
+  assert.equal(countDisplayEmojis(complexEmojiCaption), 3)
+  assert.deepEqual(validateEditableAdOutput({ ...validOutput, instagramCaption: complexEmojiCaption }), [])
   console.log('fallback validation: passed')
 `], {
   cwd: path.resolve(__dirname, '..'),
@@ -134,11 +143,104 @@ const fallbackProbe = spawnSync(process.execPath, ['-e', `
 assert.equal(fallbackProbe.status, 0, fallbackProbe.stderr)
 assert.match(fallbackProbe.stdout, /fallback validation: passed/)
 
-assert.deepEqual(validateEditableAdOutput({ title: '가'.repeat(12), promoCopy: '나'.repeat(20) }), [])
-assert.equal(validateEditableAdOutput({ title: '가'.repeat(13), promoCopy: '정상 문구' }).some((issue) => issue.field === 'ad_title' && issue.code === 'too_long'), true)
-assert.equal(validateEditableAdOutput({ title: '광고\n제목', promoCopy: '정상 문구' }).some((issue) => issue.field === 'ad_title' && issue.code === 'not_one_line'), true)
-assert.equal(validateEditableAdOutput({ title: '오늘의 메뉴 🐟', promoCopy: '정상 문구' }).some((issue) => issue.field === 'ad_title' && issue.code === 'emoji_not_allowed'), true)
-assert.equal(validateEditableAdOutput({ title: '정상 제목', promoCopy: '가'.repeat(21) }).some((issue) => issue.field === 'promo_copy' && issue.code === 'too_long'), true)
-assert.equal(validateEditableAdOutput({ title: '정상 제목', promoCopy: '한 줄\n두 줄' }).some((issue) => issue.field === 'promo_copy' && issue.code === 'not_one_line'), true)
+// Unicode property escape가 없는 Hermes에서도 모듈이 로드되고 비라틴 태그를 오판하지 않습니다.
+const regexFallbackProbe = spawnSync(process.execPath, ['-e', `
+  const NativeRegExp = globalThis.RegExp
+  function SafeRegExp(pattern, flags) {
+    if (String(pattern).includes('\\\\p{')) throw new SyntaxError('Unicode property escapes disabled for test')
+    return new NativeRegExp(pattern, flags)
+  }
+  SafeRegExp.prototype = NativeRegExp.prototype
+  globalThis.RegExp = SafeRegExp
+  const assert = require('node:assert/strict')
+  const { validateHashtagList } = require('./src/features/advertising/validation.ts')
+  const uniqueTags = ['#東京', '#大阪', '#하나', '#둘', '#셋']
+  assert.equal(validateHashtagList(uniqueTags).some((issue) => issue.code === 'duplicate_tag'), false)
+  const duplicates = ['#오늘메뉴', '#오늘-메뉴', '#하나', '#둘', '#셋']
+  assert.equal(validateHashtagList(duplicates).some((issue) => issue.code === 'duplicate_tag'), true)
+  console.log('regex fallback validation: passed')
+`], {
+  cwd: path.resolve(__dirname, '..'),
+  encoding: 'utf8',
+})
+assert.equal(regexFallbackProbe.status, 0, regexFallbackProbe.stderr)
+assert.match(regexFallbackProbe.stdout, /regex fallback validation: passed/)
+
+const validHashtags = ['#쿼카푸드트럭', '#오늘의메뉴', '#광고시안', '#메뉴소개', '#푸드트럭광고']
+const validOutput = {
+  title: '가'.repeat(12),
+  promoCopy: '나'.repeat(20),
+  instagramCaption: '다'.repeat(LLM_AD_LIMITS.instagramCaptionMin),
+  hashtags: validHashtags,
+}
+
+assert.deepEqual(validateEditableAdOutput(validOutput), [])
+assert.equal(validateEditableAdOutput({ ...validOutput, title: '가'.repeat(13) }).some((issue) => issue.field === 'ad_title' && issue.code === 'too_long'), true)
+assert.equal(validateEditableAdOutput({ ...validOutput, title: '광고\n제목' }).some((issue) => issue.field === 'ad_title' && issue.code === 'not_one_line'), true)
+assert.equal(validateEditableAdOutput({ ...validOutput, title: '오늘의 메뉴 🐟' }).some((issue) => issue.field === 'ad_title' && issue.code === 'emoji_not_allowed'), true)
+assert.equal(validateEditableAdOutput({ ...validOutput, promoCopy: '가'.repeat(21) }).some((issue) => issue.field === 'promo_copy' && issue.code === 'too_long'), true)
+assert.equal(validateEditableAdOutput({ ...validOutput, promoCopy: '한 줄\n두 줄' }).some((issue) => issue.field === 'promo_copy' && issue.code === 'not_one_line'), true)
+
+// 인스타그램 게시글: 150~500 grapheme, 이모지 최대 3개, 본문 해시태그 금지.
+for (const [length, expectedCode] of [[149, 'too_short'], [150, null], [500, null], [501, 'too_long']]) {
+  const issues = validateEditableAdOutput({ ...validOutput, instagramCaption: '가'.repeat(length) })
+  assert.equal(issues.some((issue) => issue.field === 'instagram_caption' && issue.code === expectedCode), expectedCode !== null, `caption ${length}`)
+}
+assert.equal(hasIssue(validateEditableAdOutput({ ...validOutput, instagramCaption: ' \n\t ' }), 'instagram_caption', 'required'), true)
+
+const captionWithThreeEmoji = `${'가'.repeat(147)}👨‍👩‍👧‍👦👩🏽‍❤️‍💋‍👨🏻🇰🇷`
+const captionWithFourEmoji = `${captionWithThreeEmoji}👍🏽`
+assert.equal(countGraphemes(captionWithThreeEmoji), 150)
+assert.equal(countDisplayEmojis(captionWithThreeEmoji), 3)
+assert.equal(countDisplayEmojis(captionWithFourEmoji), 4)
+assert.equal(hasIssue(validateEditableAdOutput({ ...validOutput, instagramCaption: captionWithThreeEmoji }), 'instagram_caption', 'too_many_emoji'), false)
+assert.equal(hasIssue(validateEditableAdOutput({ ...validOutput, instagramCaption: captionWithFourEmoji }), 'instagram_caption', 'too_many_emoji'), true)
+assert.equal(hasIssue(validateEditableAdOutput({ ...validOutput, instagramCaption: `${'가'.repeat(150)} #오늘메뉴` }), 'instagram_caption', 'hashtag_in_caption'), true)
+
+const veryLongCaptionIssues = validateEditableAdOutput({ ...validOutput, instagramCaption: '가'.repeat(100_000) })
+assert.equal(hasIssue(veryLongCaptionIssues, 'instagram_caption', 'frontend_raw_input_too_long'), true)
+const excessiveCombiningCaption = `${combiningGrapheme(10_001)}${'가'.repeat(149)}`
+assert.equal(countGraphemes(excessiveCombiningCaption), 150)
+assert.equal(hasIssue(validateEditableAdOutput({ ...validOutput, instagramCaption: excessiveCombiningCaption }), 'instagram_caption', 'frontend_raw_input_too_long'), true)
+
+// 공백 구분 UI는 모든 비어 있지 않은 토큰을 보존하고, 같은 배열을 검증·저장에 사용합니다.
+assert.deepEqual(parseHashtagInput('#하나  잘못된태그\n#둘'), ['#하나', '잘못된태그', '#둘'])
+assert.equal(hasIssue(validateHashtagList(parseHashtagInput('#하나 잘못된태그 #둘 #셋 #넷')), 'hashtags[1]', 'bad_tag_format'), true)
+
+for (const [count, valid] of [[4, false], [5, true], [10, true], [11, false]]) {
+  const tags = Array.from({ length: count }, (_, index) => `#태그${index}`)
+  assert.equal(hasIssue(validateHashtagList(tags), 'hashtags', 'tag_count'), !valid, `hashtag count ${count}`)
+}
+
+const twentyCharacterTag = `#${'가'.repeat(19)}`
+const twentyOneCharacterTag = `#${'가'.repeat(20)}`
+assert.equal(countGraphemes(twentyCharacterTag), 20)
+assert.equal(countGraphemes(twentyOneCharacterTag), 21)
+assert.equal(validateHashtagList([twentyCharacterTag, '#둘', '#셋', '#넷', '#다섯']).some((issue) => issue.field === 'hashtags[0]' && issue.code === 'too_long'), false)
+assert.equal(validateHashtagList([twentyOneCharacterTag, '#둘', '#셋', '#넷', '#다섯']).some((issue) => issue.field === 'hashtags[0]' && issue.code === 'too_long'), true)
+
+assert.equal(hasIssue(validateHashtagList(['#오늘메뉴', '#오늘-메뉴', '#셋', '#넷', '#다섯']), 'hashtags', 'duplicate_tag'), true)
+assert.equal(hasIssue(validateHashtagList(['오늘메뉴', '#둘', '#셋', '#넷', '#다섯']), 'hashtags[0]', 'bad_tag_format'), true)
+assert.equal(hasIssue(validateHashtagList(['##오늘메뉴', '#둘', '#셋', '#넷', '#다섯']), 'hashtags[0]', 'bad_tag_format'), true)
+assert.equal(hasIssue(validateHashtagList(['#', '#둘', '#셋', '#넷', '#다섯']), 'hashtags[0]', 'bad_tag_format'), true)
+assert.equal(hasIssue(validateHashtagList(['#오늘 메뉴', '#둘', '#셋', '#넷', '#다섯']), 'hashtags[0]', 'space_in_tag'), true)
+assert.equal(hasIssue(validateHashtagList(['#오늘🐟', '#둘', '#셋', '#넷', '#다섯']), 'hashtags[0]', 'emoji_not_allowed'), true)
+assert.equal(hasIssue(validateHashtagList([`#${combiningGrapheme(11)}`, '#둘', '#셋', '#넷', '#다섯']), 'hashtags[0]', 'frontend_grapheme_too_complex'), true)
+assert.equal(hasIssue(validateHashtagList([`#${'가'.repeat(201)}`, '#둘', '#셋', '#넷', '#다섯']), 'hashtags[0]', 'frontend_raw_input_too_long'), true)
+
+// 화면의 Mock 기본값은 새 출력 검증을 모두 통과해야 합니다.
+const mockOutput = createMockEditableAdOutput('팥 붕어빵')
+assert.deepEqual(validateEditableAdOutput(mockOutput), [])
+assert.equal(countGraphemes(mockOutput.instagramCaption) >= LLM_AD_LIMITS.instagramCaptionMin, true)
+assert.equal(countGraphemes(mockOutput.instagramCaption) <= LLM_AD_LIMITS.instagramCaptionMax, true)
+const hashMenuMockOutput = createMockEditableAdOutput('#팥#붕어빵')
+assert.equal(hashMenuMockOutput.instagramCaption.includes('#'), false)
+assert.deepEqual(validateEditableAdOutput(hashMenuMockOutput), [])
+
+// 결과 화면은 검증 실패 시 저장을 즉시 중단하고, 검증한 배열을 그대로 저장합니다.
+const resultScreenSource = fs.readFileSync(path.resolve(__dirname, '../src/pages/owner/AdResultScreen.tsx'), 'utf8')
+assert.match(resultScreenSource, /if \(outputIssues\.length\) return/)
+assert.match(resultScreenSource, /hashtags: parsedHashtags/)
+assert.match(resultScreenSource, /disabled=\{saveState === 'saving' \|\| outputIssues\.length > 0\}/)
 
 console.log('ad input validation: passed')
