@@ -1,0 +1,246 @@
+# 공개 매장 조회 공통 계약 초안
+
+> 상태: **Backend·Frontend·Infra·DB 공동 검토용 제안**
+>
+> 이 문서는 현재 코드의 후보 경계를 한곳에 연결하기 위한 초안이다. 승인된 공식 공통 계약, 운영 API 활성화, Migration 또는 RLS 구현을 의미하지 않는다.
+
+## 1. 문서 목적과 소유 경계
+
+- 생산자 후보: PostgreSQL 공개 조회 source, Backend HTTP API.
+- 소비자 후보: Frontend 공개 조회 Adapter와 소비자용 목록·상세·메뉴 UI.
+- 운영 참여자: DB/RLS 담당, Infra의 secret·gateway·배포·monitoring 담당.
+- 목적: 서로 다른 구현이 `null`, 공개 자격, pagination, 오류와 timeout을 다르게 해석하지 않도록 검토 기준을 제공한다.
+- 변경 영향: 이 문서와 `docs/ERD.md`, `docs/API_SPEC.md`, `docs/SECURITY.md`만 해당한다. 실행 코드와 SQL은 바꾸지 않는다.
+- 최종 승인·필수 reviewer·버전 배포 절차는 아직 합의되지 않았다.
+
+세부 정의:
+
+- DB 논리·물리 초안: [`docs/ERD.md`](../../docs/ERD.md)
+- HTTP endpoint·DTO·오류: [`docs/API_SPEC.md`](../../docs/API_SPEC.md)
+- 공개 권한·RLS·GRANT·보안 검증: [`docs/SECURITY.md`](../../docs/SECURITY.md)
+
+## 2. 상태 구분
+
+### 2.1 현재 코드에서 확정적으로 확인되는 후보
+
+다음은 `origin/main`의 구현 사실이다. 운영 계약 확정과는 구분한다.
+
+- Backend에는 공개 DTO, 입력 검증, 영업 상태 계산, signed cursor, `PublicReadSource` Protocol과 주입형 Router factory가 있다.
+- 기본 `app.main:app`은 `PublicReadRuntime`을 주입하지 않으므로 공개 Router를 등록하지 않는다.
+- SQL source는 없고 Protocol은 credential이나 SQL 구현을 포함하지 않는다.
+- Backend DTO는 내부 snapshot을 자동 직렬화하지 않고 공개 필드를 명시적으로 투영한다.
+- Frontend에는 DTO runtime parser, Adapter, query builder, 오류 분류, cursor 첫-page 1회 복구 helper가 있다.
+- Frontend의 기존 사용자 화면은 실제 공개 API data source로 전환되지 않았다.
+- PR #34의 공개 조회 UI는 검토 대기 중인 개발 전용 fixture 미리보기이며 실제 network를 사용하지 않는다.
+- PostgreSQL pool은 TLS 검증·read-only transaction·제한 timeout을 제공하지만 업무 SQL이나 공개 권한을 제공하지 않는다.
+- Migration, RLS, 공개 DB role, category/region catalog source는 없다.
+
+### 2.2 이번 문서가 새로 제안하는 계약
+
+- 매장·메뉴·영업 회차·카테고리·지역의 최소 물리 컬럼과 관계 후보.
+- 공개 부모와 하위 행을 함께 제한하는 RLS/GRANT 원칙.
+- Backend 전용 최소 권한 공개-read role과 명시적 column projection.
+- SQL keyset pagination과 완전 회차 기반 영업 상태 계산을 함께 검토하는 source 경계.
+- 계층별 timeout budget, cursor secret 수명주기, 로그 비노출과 보안 테스트 gate.
+
+제안은 담당자 합의와 후속 PR 전까지 구현 요구사항으로 확정하지 않는다.
+
+## 3. 공개 HTTP 후보 요약
+
+| Method·path | 성공 envelope | 인증 | 현재 runtime |
+|---|---|---|---|
+| `GET /stores` | `{items: StoreSummary[], next_cursor}` | 없음 | 기본 앱에서 비활성 |
+| `GET /stores/{store_id}` | `{item: StoreDetail}` | 없음 | 기본 앱에서 비활성 |
+| `GET /stores/{store_id}/menus` | `{items: PublicMenu[], next_cursor}` | 없음 | 기본 앱에서 비활성 |
+
+오류 후보는 `{error:{code,message,fields}}`이며 400, 404, 500, 503을 사용한다. Client network, timeout, invalid JSON/DTO는 별도 Frontend 오류 상태다.
+
+## 4. DTO 의미 불변식
+
+### 4.1 공통
+
+- UUID는 canonical hyphenated 문자열이다.
+- 날짜·시각은 timezone-aware이고 HTTP에서는 UTC `Z`로 직렬화한다.
+- code는 1~64자이며 현재 Backend 후보 pattern은 `^[a-z0-9][a-z0-9_-]*$`다.
+- 입력과 저장 문자열의 Unicode 정규화·검색 collation은 별도 합의가 필요하다. Backend DTO는 공개 이름·설명·장소명에 NFC·trim을 적용한다.
+- `null`, `false`, `0`을 truthiness로 합치지 않는다.
+
+### 4.2 매장 목록
+
+```text
+StoreSummary
+  id: UUID
+  name: string(1..100)
+  category: { code, name }
+  thumbnail_url: null
+  is_open: boolean | null
+  display_location: DisplayLocation | null
+  distance_m: integer >= 0 | null
+```
+
+- `is_open=true`: 현재 공개 확정 회차의 유효 구간 안에 있음.
+- `is_open=false`: 공개 영업 정보가 있지만 현재 영업 중은 아님.
+- `is_open=null`: 공개 정보로 상태를 판단할 수 없음 또는 회차 충돌 등 invalid state.
+- `distance_m=0`은 유효한 값이고 `null`은 계산 안 됨이다.
+- `thumbnail_url`은 이미지 publication 계약 전까지 null 외의 값을 허용하지 않는다.
+
+### 4.3 위치와 회차
+
+```text
+DisplayLocation
+  source: current_session | next_session | base_region
+  region: { code, name } | null
+  place_name: string(1..200) | null
+  latitude: number | null
+  longitude: number | null
+```
+
+- 위도와 경도는 함께 값이거나 함께 null이다.
+- `base_region`은 좌표를 추론하지 않는다.
+- 위치 선택 후보 우선순위는 현재 회차, 다음 회차, 기본 지역이다.
+- 상세의 `current_session`, `next_session`은 공개 projection이며 내부 취소·삭제·판정 필드를 포함하지 않는다.
+
+### 4.4 메뉴
+
+```text
+PublicMenu
+  id: UUID
+  store_id: UUID
+  name: string(1..100)
+  price: integer(0..100000000) | null
+  currency: KRW
+  is_sold_out: boolean
+```
+
+- `price=null`은 가격 정보 없음, `price=0`은 0원이다.
+- `is_sold_out=false`를 누락하거나 null로 바꾸지 않는다.
+- 응답의 모든 `store_id`는 path의 공개 매장 ID와 일치해야 한다.
+
+## 5. 공개 권한 불변식 제안
+
+- 매장: 공개 설정, 공개 자격, 미삭제를 모두 만족해야 한다.
+- 메뉴: 메뉴 공개·판매·미삭제와 공개 부모 조건을 모두 만족해야 한다.
+- 회차: 공개 상태 계산에 필요한 제한된 행과 공개 부모 조건을 모두 만족해야 한다. 외부 DTO에는 확정·공개·미삭제·전체 휴무 아님인 회차만 투영한다.
+- category/region: 활성 catalog만 공개 필터와 표시 이름으로 사용한다.
+- 비공개·자격 없음·삭제 매장 상세는 존재하지 않는 매장과 같은 404다.
+- cursor는 권한 증표가 아니며 매 page마다 현재 공개 자격을 확인한다.
+- RLS만으로 column protection이 완성되지 않는다. column GRANT 또는 승인된 공개 projection을 함께 사용한다.
+
+## 6. Query와 cursor 후보
+
+### 6.1 목록 query
+
+```text
+q: trim 후 Unicode code point 0..100
+category: code 1..64 (optional)
+region: code 1..64 (optional)
+open_now: true | false (default false)
+sort: newest | distance (default newest)
+latitude/longitude: paired finite coordinates
+limit: integer 1..100 (default 20)
+cursor: opaque string 1..2048 (optional)
+```
+
+- `sort=distance`에는 좌표가 필수다.
+- 현재 후보 검색은 매장명·공개 판매 메뉴명의 case-sensitive literal substring이다. 운영 검색 정책으로 확정되지 않았다.
+- 지역 `sido`는 활성 `sigungu` 자식을 포함하고, `sigungu`는 정확히 일치한다는 후보 semantics가 있다.
+
+### 6.2 Cursor 불변식
+
+- environment, key version, endpoint, catalog version, query-condition digest와 position에 HMAC 서명한다.
+- 메뉴 cursor는 store ID도 scope에 포함한다.
+- 현재 후보 TTL은 최초 발급 기준 600초이고 다음 page에서 연장하지 않는다.
+- 만료·변조·scope 변경은 `INVALID_CURSOR`다.
+- Frontend는 cursor가 있었던 요청에서만 cursor를 제거하고 첫 page를 최대 1회 재조회한다. 두 번째 실패를 반복 복구하지 않는다.
+- 검색 조건을 바꾸면 기존 cursor를 폐기한다.
+
+## 7. Runtime 후보와 활성화 gate
+
+```text
+Frontend public-read data source
+  -> HTTPS gateway
+  -> FastAPI public Router
+  -> PublicReadSource (SQL 구현 미정)
+  -> 최소 권한 PostgreSQL role + RLS/GRANT
+  -> 명시적 Backend DTO projection
+```
+
+기본 런타임에 Router를 등록하기 전에 아래가 모두 필요하다.
+
+1. 승인된 Migration과 rollback 계획.
+2. 공개 read role, RLS, column GRANT 및 우회 차단 테스트.
+3. bounded SQL query와 실제 실행 계획·부하 검증.
+4. 완전 회차 영업 상태 계산과 SQL pagination 경계 결정.
+5. 환경별 cursor secret·key version 공급 및 회전 절차.
+6. Frontend·gateway·Backend·DB timeout budget과 rate limit.
+7. category/region catalog와 공개 좌표 정책.
+8. Backend/Frontend fixture 및 보안 통합 테스트 통과.
+9. feature flag 또는 명시적 data source 전환·rollback 방법.
+
+## 8. Snapshot과 SQL page 결정 gate
+
+현재 Backend는 완전한 `PublicReadSnapshot`을 받아 Python에서 검색·영업 상태·거리·정렬·pagination을 계산한다. 운영 DB 전체를 snapshot으로 로드하면 안 된다.
+
+Migration/source PR 전 다음 선택을 공동 결정한다.
+
+- SQL에서 공개 조건·현재/다음 회차·검색·정렬·keyset page를 계산하고 source interface를 page 중심으로 변경한다.
+- 또는 권한이 적용된 공개 read model을 만들고 bounded keyset query를 수행한다.
+- 제한 후보를 먼저 고르는 2단계 방식은 `open_now`, 거리 정렬, 메뉴명 검색에서 page 누락이 없음을 증명해야 한다.
+
+선택에 따라 cursor position, index, transaction isolation, source DTO와 Backend 테스트가 함께 변경된다.
+
+## 9. Timeout·오류·로그 경계
+
+- 현재 Frontend HTTP, Backend source, DB command 기본값은 각각 5초다. 같은 값은 최종 budget 합의가 아니다.
+- timeout 순서에는 안전한 오류 envelope를 반환하고 취소된 SQL·connection을 정리할 여유가 있어야 한다.
+- Backend는 source timeout을 503 `SERVICE_UNAVAILABLE`로, 예상 밖 오류를 500 `INTERNAL_ERROR`로 변환한다.
+- log와 error에는 query 원문, 좌표, cursor, SQL, DB 주소·자격증명, 내부 column, raw exception을 포함하지 않는다.
+- access log는 canonical route label과 안전한 상태·latency만 사용한다.
+- network/timeout/503 재시도 횟수와 backoff는 rate limit·UX 합의 전 자동화하지 않는다.
+
+## 10. 담당자별 확인 목록
+
+### Backend 담당자
+
+- [ ] SQL source와 Python 계산의 책임 경계
+- [ ] `is_open`에 필요한 회차 범위와 overlap 처리
+- [ ] 404 은닉, 오류 code 안정성, API version
+- [ ] cursor position·catalog version·rotation
+- [ ] source timeout·DB 취소·pool 반환
+
+### Frontend 담당자
+
+- [ ] null/false/0 및 이미지 없음 표시
+- [ ] cursor 1회 복구, 검색 조건 변경·오래된 응답 처리
+- [ ] category/region catalog 미제공 상태의 필터 UX
+- [ ] 실제 data source 전환과 Mock fallback 정책
+- [ ] Backend보다 먼저 끊지 않도록 timeout 조정
+
+### Infra·DB 담당자
+
+- [ ] 물리 table/column 이름, FK·soft delete·index
+- [ ] 공개 role, RLS, GRANT, view/function security mode
+- [ ] cursor secret 공급·rotation·rollback
+- [ ] gateway TLS·CORS·timeout·rate limit·origin 보호
+- [ ] 민감 query/좌표/cursor 없는 log·metric
+
+## 11. 실제 Migration 전 반드시 합의할 사항
+
+1. 물리 Schema와 기존 점주 관리 Schema의 canonical 이름.
+2. 공개 자격의 정의와 이를 변경할 권한 주체.
+3. SQL projection/pagination 방식과 transaction isolation.
+4. 공개 위치 좌표의 동의·정밀도·노출 시간.
+5. 검색 semantics와 필요한 extension/index.
+6. category/region catalog의 원본·version 제공 방식.
+7. role/RLS/GRANT 조합과 보안 테스트 환경.
+8. timeout·rate limit·관측·장애 복구 budget.
+9. Migration 적용·rollback·seed fixture·승인 절차.
+10. 계약 version과 Backend/Frontend 배포 순서.
+
+## 12. 검증과 변경 관리
+
+- 정상, empty, null/0/false, 400/404/500/503, timeout, invalid response, 변조·만료 cursor fixture를 생산자와 소비자가 공유한다.
+- SQL source PR은 실제 DB integration test와 권한 음성 테스트를 포함해야 한다.
+- 필드 삭제, required/null 변경, enum 축소, 공개 조건 완화, cursor scope 변경은 breaking change로 검토한다.
+- 계약 변경은 생산자·소비자·이유·영향·전환·검증·reviewer를 PR에 기록한다.
+- 이 초안 승인 전에는 `official`, `production-ready`, `RLS complete`, `API connected`로 표시하지 않는다.

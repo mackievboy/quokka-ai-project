@@ -28,3 +28,124 @@
 - 관련 보안 검토자: 유찬혁(jins091125), 김민협(seolwoom). 미확정 권한 정책을 확정하지 않는다.
 
 근거: [Supabase SSL 연결 안내](https://supabase.com/docs/guides/database/psql).
+
+## 공개 매장 조회 보안 계약 초안 (2026-12-02)
+
+> 상태: **검토용 제안**. 이 절은 실제 RLS, GRANT, DB role, API Router를 만들거나 활성화하지 않는다.
+> 읽기 전용 transaction은 데이터 공개 권한의 대체 수단이 아니다.
+
+### 1. 목적·영향·검토자
+
+- 목적: 비로그인 공개 조회가 필요한 최소 데이터만 반환하도록 API projection, DB 권한, RLS를 겹겹이 제한한다.
+- 생산자: 향후 PostgreSQL 공개 조회 source와 Backend 공개 조회 API.
+- 소비자: 비로그인 Frontend, 운영 보안·감사·모니터링.
+- 영향 경로: 향후 `supabase/migrations/`, `supabase/policies/`, Backend DB source, 배포 secret·role. 이번 PR은 문서만 변경한다.
+- 관련 검토자: Backend·보안·DB 담당 유찬혁, Frontend 담당 채윤휘빈센트, Infra 담당 김민협. 최종 승인권자와 필수 리뷰 규칙은 협의 필요다.
+
+### 2. 비로그인 공개 조회 원칙
+
+- `GET /stores`, `GET /stores/{store_id}`, `GET /stores/{store_id}/menus`는 인증 토큰 없이 사용할 공개 API 후보다.
+- 공개 API는 “모든 행을 익명 사용자에게 직접 공개”한다는 뜻이 아니다. Client는 PostgreSQL이나 Supabase Data API를 직접 호출하지 않고 Backend의 제한된 projection만 사용한다.
+- 비공개·공개 자격 없음·삭제 매장은 목록에서 제외하고 상세·메뉴에서 404로 통일한다. 존재 여부, 비공개 사유, 점주 정보는 노출하지 않는다.
+- 하위 메뉴·회차는 부모 매장이 공개 자격을 잃으면 함께 차단한다. 자식 행 자체가 공개 상태여도 부모 조건을 우회할 수 없다.
+- 사업자번호, 대표자명, 사용자 ID, 연락처, 관리자 메모, 검증 상태, 내부 공개 판정 플래그, 삭제 시각, 감사 정보는 공개 projection에 포함하지 않는다.
+- 현재 코드처럼 DTO를 명시적으로 구성하고 내부 snapshot을 `asdict`, ORM 자동 직렬화 또는 `SELECT *` 결과로 직접 응답하지 않는다.
+
+### 3. 최소 권한 DB role 제안
+
+운영 명칭은 협의가 필요하지만, 설명을 위해 `quokka_public_read`를 **role 이름 후보**로 사용한다.
+
+- role은 `SUPERUSER`, `BYPASSRLS`, 테이블 owner, Migration owner, `service_role`과 분리한다.
+- 쓰기 권한, DDL 권한, Schema 생성 권한, 내부 인증·사업자 테이블 접근 권한을 부여하지 않는다.
+- 허용 대상은 승인된 공개 view/function 또는 필요한 테이블의 최소 column `SELECT`로 제한한다.
+- Backend 접속 계정이 `SET ROLE quokka_public_read`를 사용할지, 별도 login role로 접속할지는 connection pool·감사·회전 방식과 함께 합의한다.
+- Supabase 사용자 JWT를 PostgreSQL 연결이 자동 반영한다고 가정하지 않는다. 이 공개 경로는 비로그인 role이고, 인증된 점주·관리자 경로와 pool/transaction context를 명확히 분리한다.
+- 풀 반환 전 role과 session setting이 초기화되는지 검증한다. 공개 요청이 이전 인증 요청의 context를 이어받거나 반대 상황이 발생해서는 안 된다.
+
+### 4. RLS와 GRANT의 결합 제안
+
+RLS는 행 접근을 제한하지만 column 공개를 자동 제한하지 않는다. 다음 두 층을 모두 적용한다.
+
+1. **행 경계:** RLS 또는 `security_invoker` 공개 view/function에서 부모·자식 공개 조건을 강제한다.
+2. **열 경계:** 공개 view의 명시적 column 또는 column-level GRANT로 공개 필드만 허용한다.
+
+정책 의사 코드는 검토용이며 실제 SQL이 아니다.
+
+| 대상 | 공개 행 조건 제안 | 열 경계 |
+|---|---|---|
+| 매장 | `is_public AND is_public_eligible AND deleted_at IS NULL` | ID·이름·설명·카테고리·공개 위치 계산에 필요한 최소 열 |
+| 메뉴 | 자체 공개·판매·미삭제 **AND EXISTS(공개 가능한 부모 매장)** | ID·매장 ID·이름·가격·통화·품절·정렬에 필요한 열 |
+| 영업 회차 | 공개 상태 계산에 필요한 행 **AND EXISTS(공개 가능한 부모 매장)** | 시간·상태·공개 위치 계산에 필요한 최소 열 |
+| 카테고리 | 활성 공개 catalog | code·name |
+| 지역 | 자신과 상위 지역이 활성 | code·name·level·parent 관계 |
+
+영업 상태 계산에는 취소, 조기 종료, 전체 휴무, 겹침 판정 정보가 필요할 수 있다. 이 내부 계산 열을 HTTP에 공개하지 않으면서 source role이 읽을 범위를 정확히 정해야 한다. 단순히 “확정된 공개 회차만 SELECT”하면 `is_open` 계산이 현재 코드와 달라질 수 있다.
+
+공개 view/function을 사용할 경우 다음을 추가 검토한다.
+
+- `security_invoker` 우선 여부와 `search_path` 고정.
+- `SECURITY DEFINER`가 필요한 경우 owner·실행 권한·SQL injection·RLS bypass를 별도 보안 리뷰.
+- 함수가 임의 query, raw cursor 또는 사용자 제공 identifier를 동적 SQL에 연결하지 않는지.
+- Data API의 `anon` role에 직접 GRANT하지 않고 Backend 전용 공개-read role만 사용할지.
+
+### 5. 공개 위치와 개인정보
+
+- `display_location`은 현재 또는 다음 공개 영업 회차 위치, 없으면 기본 지역을 사용한다는 후보 semantics가 있다.
+- 정확한 위도·경도는 영업 위치 공개 동의, 공개 시작·종료 시점, 종료 후 숨김, 정밀도 축소 여부를 합의하기 전 운영 공개하지 않는다.
+- Client가 전달한 현재 위치 좌표와 검색어는 접근 로그, 오류 메시지, metric label에 기록하지 않는다.
+- 거리 계산은 원점 좌표를 저장할 이유가 없으며 요청 처리 후 폐기한다. 분석 목적 수집이 필요하면 별도 개인정보 검토와 동의가 필요하다.
+
+### 6. 공개 자격 변경과 일관성
+
+- 한 요청은 일관된 DB snapshot에서 부모 자격, 하위 데이터, 영업 상태를 계산해야 한다.
+- 공개 자격 철회 후 시작되는 새 요청은 즉시 차단해야 한다. 요청 간 positive permission cache는 두지 않는다.
+- 조회 도중 철회가 발생했을 때 현재 transaction 결과를 끝까지 반환할지 취소할지는 isolation·SLO와 함께 합의한다. 어느 경우에도 이후 요청에 오래된 공개 판단을 재사용하지 않는다.
+- cursor는 권한 증표가 아니다. cursor가 유효해도 매 page에서 현재 공개 자격을 다시 확인한다.
+- 비공개 전환과 동시에 이미지 object가 있었다면 CDN/Object Storage 공개 URL을 어떻게 철회할지도 이미지 publication 계약에서 별도로 정한다. 현재 `thumbnail_url`은 null이다.
+
+### 7. Cursor secret과 버전 관리
+
+- 현재 후보 cursor는 별도 32바이트 이상 secret, environment, key version, HMAC signature와 600초 수명을 요구한다.
+- secret은 앱 설정 저장소에서 환경별로 공급하고 Git, Client, log, 예시, error에 넣지 않는다.
+- 개발·테스트·운영 secret을 재사용하지 않는다. 환경이 다른 cursor는 수용하지 않는다.
+- key rotation 중 이전 key 수용 기간과 rollback 절차를 정한다. 현재 codec은 한 key만 받으므로 dual-read가 필요하면 별도 Backend 변경과 테스트가 필요하다.
+- cursor 원문은 접근 로그에 남기지 않는다. 요청 path를 canonical route label로 기록하고 query string을 제외한다.
+
+### 8. Timeout·남용 방지·오류 비노출
+
+- Backend source, DB command, Frontend, gateway timeout의 취소 순서와 여유 시간을 합의한다. 동일한 5초 기본값을 계약 완료로 보지 않는다.
+- DB timeout이나 Client disconnect 후 SQL과 connection이 계속 점유되지 않도록 취소 전파·transaction rollback·pool 반환을 검증한다.
+- `q`, category, region, limit, cursor, 좌표의 길이·범위·중복 key 검증을 SQL 실행 전에 수행한다.
+- endpoint별 rate limit, 최대 동시 조회, 최대 result size는 Infra·Backend가 데이터 규모 측정 후 합의한다. Cloudflare만으로 origin 보호를 대체하지 않는다.
+- 오류 응답과 log에는 SQL, table/column 이름, DB host, 자격증명, raw exception, 입력값, cursor, 좌표를 넣지 않는다.
+- 400/404/500/503의 현재 안전한 envelope를 유지하며 공개/비공개 차이를 오류 문구로 구분하지 않는다.
+
+### 9. 보안 검증 기준
+
+실제 Migration과 runtime 활성화 전에 최소한 다음 자동 테스트와 검토 증거가 필요하다. 운영 개인정보는 사용하지 않는다.
+
+1. 공개 매장만 목록·상세에 나타나며 비공개, 자격 없음, soft-deleted 매장은 모두 차단된다.
+2. 공개 메뉴/회차라도 부모가 비공개로 바뀌면 즉시 차단된다.
+3. 비공개 매장 ID의 상세·메뉴 응답이 존재하지 않는 ID와 동일한 404인지 확인한다.
+4. 공개 role이 사업자·사용자·관리자·감사 column/table을 직접 SELECT할 수 없는지 확인한다.
+5. RLS on/off, owner, `BYPASSRLS`, service role을 구분하고 운영 Backend가 우회 role을 사용하지 않는지 확인한다.
+6. connection pool 재사용·오류·timeout 이후 role/session/JWT context가 다음 요청에 남지 않는지 확인한다.
+7. catalog 비활성화·매장 공개 철회·메뉴 삭제가 같은 transaction과 다음 요청에서 어떻게 보이는지 검증한다.
+8. 변조·만료·다른 환경·다른 검색 조건·다른 매장 cursor를 거부하고 원문을 log에 남기지 않는지 확인한다.
+9. SQL injection, 매우 긴 검색·cursor, 중복 query, page 크기 초과가 DB 부하 전에 차단되는지 확인한다.
+10. 정확한 좌표가 합의된 정책보다 넓게 노출되지 않고 접근 로그·metric에 저장되지 않는지 확인한다.
+11. source timeout·DB 오류가 안전한 503/500으로 변환되고 connection·transaction이 정리되는지 확인한다.
+12. 직접 DB/Data API 접근으로 Backend projection을 우회할 수 없는지 확인한다.
+
+### 10. 구현 전 미결정 사항
+
+- 공개 read role의 실제 이름, login/NOLOGIN 구조, pool 분리·`SET ROLE` 방식.
+- 직접 테이블 RLS, `security_invoker` view, 제한 함수 중 projection 방식.
+- 영업 상태 계산용 내부 회차 범위와 외부 공개 회차 범위의 분리.
+- 위도·경도 공개 동의·정밀도·시간 범위.
+- gateway rate limit, timeout, CORS, origin 접근 제한.
+- cursor key rotation·rollback·관측 지표.
+- 이미지 URL 발급·철회·보관 정책.
+- 보안 테스트 실행 환경, 적용·rollback 승인자, 감사 증거 보관 방식.
+
+이 항목을 합의하기 전에는 공개 RLS를 “완료”로 표시하거나 기본 Backend runtime에 Router를 활성화하지 않는다.
