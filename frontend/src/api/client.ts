@@ -1,4 +1,4 @@
-import { parseBackendError } from './errors'
+import { parseBackendError } from './errors.ts'
 
 export type ApiConfiguration =
   | { state: 'configured'; baseUrl: string }
@@ -8,15 +8,24 @@ export type ApiConfiguration =
 const DEFAULT_TIMEOUT_MS = 5_000
 
 export class ApiClientError extends Error {
+  readonly kind: 'configuration' | 'timeout' | 'network' | 'http' | 'invalid-response'
+  readonly status?: number
+  readonly backendCode?: string
+  readonly fields: readonly string[]
+
   constructor(
     message: string,
-    readonly kind: 'configuration' | 'timeout' | 'network' | 'http' | 'invalid-response',
-    readonly status?: number,
-    readonly backendCode?: string,
-    readonly fields: readonly string[] = [],
+    kind: 'configuration' | 'timeout' | 'network' | 'http' | 'invalid-response',
+    status?: number,
+    backendCode?: string,
+    fields: readonly string[] = [],
   ) {
     super(message)
     this.name = 'ApiClientError'
+    this.kind = kind
+    this.status = status
+    this.backendCode = backendCode
+    this.fields = fields
   }
 }
 export function readApiConfiguration(): ApiConfiguration {
