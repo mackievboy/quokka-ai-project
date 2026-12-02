@@ -2,20 +2,20 @@
 
 ## 공개 매장 조회 DB 계약 초안
 
-> 상태: **팀 검토용 제안**. 이 문서는 Migration, RLS 또는 운영 API 계약을 확정하지 않는다.
-> 표의 `제안` 항목은 Backend·Frontend·Infra·DB 담당자 합의 전까지 구현 근거로 사용할 수 없다.
+> 상태: **지정 개발 DB 적용·검증 완료, 공통 계약 검토 중**. 사용자 승인으로 적용한 물리 Schema와 최종 운영 API 계약을 구분한다.
+> 아래 표는 PR #35의 설계 제안을 검토하기 위한 기록이다. 개발 DB에 실제 적용된 정의는 8절의 Migration과 적용 이력을 기준으로 하며, 추가 제안은 관련 담당자와 협의한다.
 
 ### 변경 목적과 영향
 
-- 목적: `GET /stores`, `GET /stores/{store_id}`, `GET /stores/{store_id}/menus` 후보 구현을 실제 PostgreSQL에 연결하기 전에 필요한 최소 논리 모델과 보안 경계를 함께 검토한다.
-- 생산자: 향후 PostgreSQL 공개 조회 source 및 Backend 공개 조회 API.
+- 목적: 공개 조회의 논리 모델·보안 경계와 사용자 승인으로 적용한 개발 DB의 물리 Schema·검증 상태를 함께 기록한다.
+- 생산자: PostgreSQL 공개 조회 source 및 Backend의 명시적 주입형 공개 조회 API.
 - 소비자: Backend 공개 DTO, Frontend 공개 조회 Adapter·화면, 운영 모니터링과 보안 테스트.
-- 변경의 영향: PR #35의 문서 초안을 기반으로, 승인된 범위에 적용 전 Migration·RLS·Seed 후보와 Backend 점검기를 추가한다. 실제 DB와 런타임 Router는 변경하지 않는다.
+- 변경의 영향: PR #35의 문서 초안을 기반으로 SQL source·Migration·RLS·Seed·점검기를 추가하고, 별도 사용자 승인 후 지정 개발 Supabase에 적용했다. 기본 공개 Router와 외부 서버는 미활성이다.
 - 주 검토자: Backend·DB 담당자 유찬혁, Frontend 담당자 채윤휘빈센트, Infra 담당자 김민협. 공동 최종 승인 정책은 아직 정해지지 않았다.
 
 ## 1. 현재 코드에서 확인되는 데이터 요구사항
 
-아래 항목은 현재 Backend 후보 구현에서 확인된다. 실제 물리 Schema는 아직 없다.
+아래 항목은 현재 Backend 구현에서 확인된다. 지정 개발 Supabase에 물리 Schema가 있으며, 실제 적용 SQL·가상 데이터·검증 결과는 8절과 연결된 적용 이력에서 확인한다.
 
 - 매장은 UUID, 이름, 카테고리 코드, 생성 시각, 설명, 기본 지역, 공개 여부, 공개 자격, 삭제 상태를 가진다.
 - 메뉴는 UUID, 소속 매장, 이름, `price: null | 0 이상 정수`, 공개·판매·삭제·품절 상태, 표시 순서를 가진다.
@@ -28,7 +28,7 @@
 
 ## 2. 물리 테이블 초안
 
-아래 테이블명은 모두 **제안**이다. 기존 저장소에 합의된 물리 이름이 없으므로 Migration PR에서 이름을 재확인해야 한다.
+아래 표는 원래 제안의 검토 기록이다. 지정 개발 DB에는 8절에 연결된 Migration의 테이블명과 정의를 적용했다. 표에 남은 타입 대안·인덱스 후보·협의 사항은 실제 적용 SQL과 구분한다.
 
 ### 2.1 `store_categories` 제안
 
@@ -166,7 +166,7 @@ regions          1 ─── N business_sessions (region_code, nullable)
 
 현재 `PublicReadSource.snapshot()`은 영업 상태 계산에 필요한 완전한 회차 집합을 공급하고, Backend Python 코드가 필터·정렬·keyset pagination을 수행한다. 이 인터페이스는 운영 DB 전체를 메모리에 적재하는 권한을 의미하지 않는다.
 
-실제 SQL source 전에 아래 중 하나를 합의해야 한다.
+아래는 source 설계 때 검토한 선택지다. 현재 개발 구현은 SQL에서 전역 page를 선택하고 해당 매장의 완전 회차를 기존 Python 계산과 대조하는 방식이며, 8절과 `public_read_sql.py`에서 확인한다. 다른 방식으로 전환하려면 관련 담당자와 협의한다.
 
 1. **제안 A — SQL page source:** SQL이 공개 조건, 현재·다음 회차 계산, 검색, 정렬, keyset pagination까지 수행하고 Backend가 결과 DTO를 검증·투영한다. 현재 source Protocol과 서비스 경계 변경이 필요하다.
 2. **제안 B — 공개 read model:** DB view/materialized read model이 현재 상태와 공개 projection을 미리 제공하고, Backend가 bounded keyset 조회한다. 갱신 지연·권한·정합성 정책이 추가로 필요하다.
@@ -195,9 +195,9 @@ regions          1 ─── N business_sessions (region_code, nullable)
 9. soft delete·이력·FK 삭제 동작·보관 기간.
 10. Migration 적용·rollback·seed fixture·보안 테스트 절차.
 
-후보 DDL은 검토를 위해 작성할 수 있으나, 담당자 합의와 별도 적용 승인 전에는 실제 DB에 적용하지 않는다.
+지정 개발 DB는 사용자 승인으로 적용했으며 해당 내역은 8절에 기록한다. 이후 Schema 변경·다른 환경 적용은 새 Migration과 별도 검토·승인으로 진행한다.
 
-## 8. 개발 DB 준비 후보 (2026-12-02)
+## 8. 지정 개발 DB 적용·검증 상태 (2026-12-02)
 
 - 사용자 지정 개발 프로젝트: `truck-sekwon`, ref `dqigijwlalqspzffvrfh`.
 - 문서 기준: PR #35 `4bb232e`. 두 리뷰 지적을 반영한 초안을 통합하며 공동 계약 최종 승인을 주장하지 않는다.
