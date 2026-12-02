@@ -239,3 +239,89 @@ Supabase API 키는 SQL 연결에 사용하지 않는다. 사용자 JWT는 Postg
 승인·추가 확인과 남은 항목은 [합의 기록](docs/auth-decisions.md)을 따른다.
 브라우저 토큰 저장·갱신·로그아웃·CORS·공통 응답 형식과 실제 업무 API 연결은 후속 협의 대상이다.
 CI·공용 `.env.example`·루트 README·AGENTS의 현황 갱신은 공용 파일이므로 이번 변경에서 제외한다.
+
+## 공개 조회 HTTP 어댑터 후보 (2026-12-02)
+
+PR #24의 순수 조회·HMAC cursor 계산 위에 PR #20(`30bdeb2`)의 Backend DTO/입력/오류
+검토안을 구현했다. 이는 공식 공통 API 계약 확정이나 실제 DB/RLS 연결 완료가 아니다.
+Frontend의 조건부 DTO 수용 범위를 따르며 선택지 상한·이미지 규격·배포 설정은 확정하지 않는다.
+
+| Backend 파일 | 목적 |
+|---|---|
+| `app/schemas/public_read.py` | 공개 매장 목록·상세·메뉴·현재/다음 회차 DTO와 명시적 허용 필드 투영 |
+| `app/api/public_read.py` | 입력 검증·로컬 오류 처리·HTTP 라우터와 OpenAPI 입력 표기 |
+| `app/services/public_read_source.py` | 비동기 snapshot 공급 경계·제한 시간·메뉴 페이지 계산 |
+| `app/services/public_read.py` | 기존 조회 계산 재사용. 메뉴 ID/가격/정렬 순서와 매장 소개를 내부 자료형에 추가 |
+| `tests/test_public_read_api.py` | 가상 데이터 HTTP·DTO·자원 해제 검증 |
+
+라우터 후보는 `GET /stores`, `GET /stores/{store_id}`, `GET /stores/{store_id}/menus`다.
+목록은 q/category/region/open_now/sort/latitude/longitude/limit/cursor,
+상세는 latitude/longitude, 메뉴는 limit/cursor를 받는다.
+시·도/시·군·구 필터만 지원하며 읍·면·동·반경·선택지/기간별 일정 API를 추가하지 않았다.
+일정은 상세의 current_session/next_session에 공개 허용 필드만 투영한다.
+
+`create_app(public_read_runtime=runtime)`에 `PublicReadRuntime`을 명시적으로 전달할 때만
+라우터가 등록된다. runtime은 `async snapshot()` 공급자, 별도 키/환경/키 버전/시계가 주입된
+`CursorCodec`, 공급자 제한 시간(내부 기본 5초)을 받는다. 상태 계산과 cursor는 요청마다
+한 번 읽은 같은 시각을 사용한다. 기본 `app.main:app`은 계속 `/health`만 등록하며
+업무 데이터·가상 카탈로그·개발 키를 기본 제공하지 않는다. 앱 lifespan의 기존 DB 연결
+검사는 유지하므로 runtime 주입 자체가 실제 DB 시작 검사를 생략하지 않는다.
+독립 API 테스트는 DB lifespan이 없는 테스트 앱에 이 라우터를 등록한다.
+
+snapshot은 해당 계산에 필요한 전체 회차(취소/휴무 포함), 매장·메뉴, 활성 카테고리 이름과
+지역 이름·계층·버전을 일관되게 제공해야 한다. 기간별 일정 페이지로 현재/다음 상태를
+계산하지 않는다. 공급자는 매 요청 새로 호출하며 공개 자격의 긍정 결과를 캐시하지 않는다.
+비정상 boolean flag·카탈로그 누락·DTO 제약 위반은 정상 빈 결과로 바꾸지 않는다.
+기존 내부 `Menu(name)`만으로 검색 계산은 가능하지만 HTTP 메뉴 응답에는 실제 UUID가
+필요하다. ID가 없으면 임의 ID를 만들지 않고 503으로 처리한다.
+
+공개 응답은 nullable 키를 생략하지 않고 is_open의 null/false/true, distance_m의 null/0,
+price의 null/0을 구분한다. 사업자번호·점주 ID·권한·객체 키·내부 진단은 투영하지 않는다.
+이미지 공개 자격과 중계가 준비되지 않았으므로 thumbnail_url은 항상 null이다.
+가격은 KRW 정수 0~100000000 또는 null이며 bool/실수/문자열은 거부한다.
+일반 이름은 최대 100자, 소개는 최대 2000자이고 NFC/앞뒤 공백 정규화 후 검증한다.
+이 제약을 LLM 광고 입력 제약으로 적용하거나 값을 임의로 절단하지 않는다.
+
+중복/미지원 query·잘못된 UUID/필터/좌표는 INVALID_QUERY 400,
+cursor 변조·만료·조건/키/카탈로그 불일치는 INVALID_CURSOR 400이다.
+메뉴는 부모 공개 여부를 cursor 검사 전에 확인하며 없는/비공개/삭제 부모는 같은
+STORE_NOT_FOUND 404다. 공급자 장애·데이터 검증 실패는 SERVICE_UNAVAILABLE 503,
+예상 밖 오류는 INTERNAL_ERROR 500으로 구분한다. 알려진 공급자 장애는 공급자가
+`ReadSourceUnavailable`로 변환해야 하며, 취소는 호출자에 전달하고 공급 자원을 정리한다.
+오류 body는 `{error:{code,message,fields}}`이며 원문 값·예외·SQL·검증 input/context를 넣지 않는다.
+이 로컬 오류 정책은 해당 라우트 처리에 한정된다. 미등록 경로 404와 지원하지 않는 메서드
+405는 기존 FastAPI detail 형식을 유지한다. 처리된 성공/오류에는 no-store를 설정한다.
+원문 query/cursor/좌표를 애플리케이션 로그에 기록하지 않으며 정제된 실패 분류만 기록한다.
+Uvicorn/ngrok/프록시의 전체 접근·오류 로그 비노출은 환경별 후속 검증 대상이다.
+
+검증 명령은 기존 `backend/scripts/check.py`다. 새 묶음만 실행하려면 `backend/`에서:
+
+```powershell
+.venv/python312-env/Scripts/python.exe -m unittest discover -s tests -p test_public_read_api.py -v
+```
+
+위 실행기는 해당 PC의 기존 Python 3.12 환경이다. 다른 개발자는 본인의 가상환경 경로를 사용한다.
+Pydantic v2는 기존 FastAPI 설치 환경의 의존성을 사용하며 새 패키지 설치·의존성 파일 변경은 없다.
+
+2026-12-02 Python 3.12.10에서 공식 검사로 Backend 135개(기존 100 + 신규 35),
+ComfyUI Mock 7개와 `pip check`가 통과했다. 신규 검사는 필드 비노출·null/false·가격0/null,
+검색/지역/좌표/중복 query·live page·cursor 만료/변조/조건/키/카탈로그 변경·부모404 우선,
+정제된 503/500·제한 시간/취소 해제·OpenAPI를 포함한다. 기존 TestClient deprecation 경고는 남아 있다.
+실제 DB/RLS·Supabase·OpenAI·R2·GPU·Docker·Android·배포 검증은 실행하지 않았다.
+
+### 실제 DB 연결 전 중단 경계
+
+다음 단계는 공통 ERD·API·보안 계약과 `supabase/`의 SQL 변경이 필요하다.
+이번 소유 범위인 `backend/`를 넘어가므로 SQL·역할·정책을 생성/적용하거나 기존 풀에
+이 라우터를 연결하지 않았다. 운영용으로 snapshot 전체를 적재하는 DB 어댑터도 만들지 않았다.
+
+| 선행 작업 | 준비/검증 범위와 관련 리뷰 |
+|---|---|
+| 테이블·공개 컬럼 | 카테고리/지역 버전, 매장, 메뉴, 영업 회차/override의 PK/FK·상태·정렬·null·인덱스를 ERD와 Migration으로 일치. Backend·Frontend·Infra 리뷰 |
+| 공개 DB 역할 | 공개 JSON 역할은 허용 컬럼만 읽고 사업자·membership·object_key·DML 접근 차단. 실제 접속 역할의 소유자/BYPASSRLS/상속/SET ROLE·함수/View 경유를 Infra와 검증 |
+| RLS·공개 철회 | 부모·자식 행의 공개 조건, 취소/휴무의 내부 계산용 최소 컬럼, 공개 철회 후 새 요청 차단. JWT 연결 기반을 RLS 적용 증거로 사용하지 않음 |
+| SQL 공급 어댑터 | 짧은 읽기 전용 요청 snapshot·취소/반납·유한 대기, 파라미터 바인딩·리터럴 검색, DB에서 조회 범위/페이지를 제한하는 계획. 전체 운영 데이터 메모리 적재 금지 |
+| 실제 검증 | 합의한 개발 전용 DB에서 공개/비공개 A/B·컬럼 차단·역할 우회·동시성·회차 제약 검증. 필요 확장과 Migration/rollback 절차 검토 후 적용 |
+| 공통 파일 | `docs/API_SPEC.md`, `docs/ERD.md`, `docs/SECURITY.md`, 필요한 `shared/` 계약·`supabase/` Migration/RLS 반영 범위를 별도 보고·협의 |
+
+이 문서와 테스트는 실제 DB/RLS·R2·클라우드·기기·배포 검증을 대신하지 않는다.
