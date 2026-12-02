@@ -20,6 +20,7 @@ export type RootStackParamList = {
   Onboarding: undefined
   CustomerTabs: NavigatorScreenParams<CustomerTabParamList> | undefined
   CustomerSearch: { initialCategory?: string } | undefined
+  PublicReadPreview: undefined
   TruckDetail: { truckId: string }
   CustomerInfo: { page: 'notifications' | 'notification-settings' | 'guide' | 'support' | 'app-info' | 'privacy' | 'terms' }
   AccountSettings: undefined

@@ -24,6 +24,7 @@ import { CustomerMapScreen } from './src/pages/customer/CustomerMapScreen'
 import { CustomerProfileScreen } from './src/pages/customer/CustomerProfileScreen'
 import { CustomerSearchScreen } from './src/pages/customer/CustomerSearchScreen'
 import { OnboardingScreen } from './src/pages/customer/OnboardingScreen'
+import { PublicReadPreviewScreen } from './src/pages/customer/PublicReadPreviewScreen'
 import { SplashScreen } from './src/pages/customer/SplashScreen'
 import { TruckDetailScreen } from './src/pages/customer/TruckDetailScreen'
 import { AdCreatorScreen } from './src/pages/owner/AdCreatorScreen'
@@ -110,6 +111,7 @@ export default function App() {
             <RootStack.Screen name="Onboarding" component={OnboardingScreen} options={{ headerShown: false }} />
             <RootStack.Screen name="CustomerTabs" component={CustomerTabNavigator} options={{ headerShown: false }} />
             <RootStack.Screen name="CustomerSearch" component={CustomerSearchScreen} options={{ title: '' }} />
+            {__DEV__ ? <RootStack.Screen name="PublicReadPreview" component={PublicReadPreviewScreen} options={{ title: '' }} /> : null}
             <RootStack.Screen name="TruckDetail" component={TruckDetailScreen} options={{ title: '' }} />
             <RootStack.Screen name="CustomerInfo" component={CustomerInfoScreen} options={{ title: '' }} />
             <RootStack.Screen name="AccountSettings" component={AccountSettingsScreen} options={{ title: '' }} />
