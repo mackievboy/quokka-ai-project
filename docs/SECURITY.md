@@ -115,10 +115,16 @@ RLS는 행 접근을 제한하지만 column 공개를 자동 제한하지 않는
 
 - Backend source, DB command, Frontend, gateway timeout의 취소 순서와 여유 시간을 합의한다. 동일한 5초 기본값을 계약 완료로 보지 않는다.
 - DB timeout이나 Client disconnect 후 SQL과 connection이 계속 점유되지 않도록 취소 전파·transaction rollback·pool 반환을 검증한다.
-- `q`, category, region, limit, cursor, 좌표의 길이·범위·중복 key 검증을 SQL 실행 전에 수행한다.
+- 일반 HTTP 요청의 method·등록 route, 허용·중복 query key, `limit`, `store_id`, 좌표 쌍 등 기본 구조는 업무 조회 전에 검증한다. 단, 메뉴 cursor는 부모 매장 존재·공개 여부를 감추기 위해 아래 순서를 지킨다.
+  1. 일반 HTTP 요청의 기본 구조를 검증한다. 이 단계에서는 메뉴 cursor의 길이·형식·서명·만료·scope를 판정하지 않는다.
+  2. 제한된 SQL로 부모 매장의 공개 자격만 확인한다.
+  3. 부모가 없거나 비공개·공개 자격 없음·삭제 상태면 cursor와 관계없이 404를 반환한다.
+  4. 공개 부모에 대해서만 메뉴 cursor의 길이·형식·서명·만료·scope를 검증한다.
+  5. cursor가 유효한 요청만 공개 메뉴 page를 조회한다.
+- 목록 cursor 등 부모 404 은닉 예외가 없는 입력은 가능한 한 비용이 큰 SQL 전에 검증한다. 전체 URI 크기 상한은 애플리케이션 cursor 검증과 구분하여 Gateway·Ingress 정책으로 합의한다.
 - endpoint별 rate limit, 최대 동시 조회, 최대 result size는 Infra·Backend가 데이터 규모 측정 후 합의한다. Cloudflare만으로 origin 보호를 대체하지 않는다.
 - 오류 응답과 log에는 SQL, table/column 이름, DB host, 자격증명, raw exception, 입력값, cursor, 좌표를 넣지 않는다.
-- 400/404/500/503의 현재 안전한 envelope를 유지하며 공개/비공개 차이를 오류 문구로 구분하지 않는다.
+- 등록된 공개 GET 라우트 내부에서 생성하는 400/404/500/503은 현재 안전한 envelope를 유지하며 공개/비공개 차이를 오류 문구로 구분하지 않는다. 미등록 경로 404와 허용되지 않은 method 405는 FastAPI 기본 정책의 범위다.
 
 ### 9. 보안 검증 기준
 

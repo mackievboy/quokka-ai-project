@@ -32,7 +32,9 @@ Base URL, API version prefix, 운영 hostname은 **협의 필요**다. 아래 pa
 ### 2.1 인증과 캐시
 
 - **현재 후보:** 로그인 없이 호출하는 공개 조회다. Authorization header를 요구하지 않는다.
-- **현재 후보:** 성공·실패 응답에 `Cache-Control: no-store`를 설정한다.
+- **현재 후보:** 등록된 세 공개 GET 라우트의 로컬 처리 안에서 생성한 성공 응답과 400/404/500/503 오류 응답에 `Cache-Control: no-store`를 설정한다.
+- **현재 후보:** 공개 Router에 등록되지 않은 경로의 404와 허용되지 않은 HTTP method의 405는 기존 FastAPI `{ "detail": ... }` 응답과 cache header 정책을 유지한다. 이 응답에는 공개 조회 오류 envelope와 `Cache-Control: no-store`를 적용하지 않는다.
+- 이 후보 계약을 위해 전역 예외 처리기를 추가하거나 다른 Router의 오류 형식을 변경하지 않는다.
 - **제안:** 운영 CDN·프록시에서도 공개 자격 변경이 지연되지 않도록 positive permission cache를 두지 않는다. 캐시 정책을 변경하려면 철회 지연 상한과 purge 절차를 먼저 합의한다.
 
 ### 2.2 표현 규칙
@@ -55,6 +57,8 @@ Base URL, API version prefix, 운영 hostname은 **협의 필요**다. 아래 pa
 Backend에 없는 평점, 리뷰 수, 영업 시간, 이미지 URL은 Frontend가 기본값으로 만들어 넣지 않는다.
 
 ### 2.3 오류 envelope
+
+아래 envelope는 등록된 `GET /stores`, `GET /stores/{store_id}`, `GET /stores/{store_id}/menus`의 로컬 처리에서 생성하는 오류에만 적용한다. Router가 일치하지 않아 FastAPI가 직접 만드는 미등록 경로 404와 method 405는 이 절의 대상이 아니다.
 
 ```json
 {
