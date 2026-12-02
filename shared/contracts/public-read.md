@@ -154,40 +154,47 @@ cursor: opaque string 1..2048 (optional)
 - Frontend는 cursor가 있었던 요청에서만 cursor를 제거하고 첫 page를 최대 1회 재조회한다. 두 번째 실패를 반복 복구하지 않는다.
 - 검색 조건을 바꾸면 기존 cursor를 폐기한다.
 
-## 7. Runtime 후보와 활성화 gate
+## 7. 구현·검증 상태와 외부 API 활성화 조건
+
+지정 개발 DB 적용·실제 제한 계정 검증을 완료했다. 기본 공개 Router와 외부 API는 미활성이며, 아래 경로는 외부 공개 시의 목표 연결이다.
 
 ```text
 Frontend public-read data source
   -> HTTPS gateway
   -> FastAPI public Router
-  -> PublicReadSource (SQL 구현 미정)
+  -> SQLPublicReadSource (명시적 주입형 구현)
   -> 최소 권한 PostgreSQL role + RLS/GRANT
   -> 명시적 Backend DTO projection
 ```
 
-기본 런타임에 Router를 등록하기 전에 아래가 모두 필요하다.
+### 7.1 완료한 개발 범위
 
-1. 승인된 Migration과 rollback 계획.
-2. 공개 read role, RLS, column GRANT 및 우회 차단 테스트.
-3. bounded SQL query와 실제 실행 계획·부하 검증.
-4. 완전 회차 영업 상태 계산과 SQL pagination 경계 결정.
-5. 환경별 cursor secret·key version 공급 및 회전 절차.
-6. Frontend·gateway·Backend·DB timeout budget과 rate limit.
-7. category/region catalog와 공개 좌표 정책.
-8. Backend/Frontend fixture 및 보안 통합 테스트 통과.
-9. feature flag 또는 명시적 data source 전환·rollback 방법.
+- 사용자 승인으로 개발 전용 Supabase `truck-sekwon`에 Migration·가상 Seed·제한 그룹/로그인 역할·RLS·column GRANT를 적용했다. SQL 해시·적용 내역은 [적용 이력](../../supabase/policies/public-read.md)에 기록했다.
+- `quokka_public_reader` 실제 제한 로그인으로 TLS 재접속 후 행/컬럼 차단·역할 상속·우회 권한·쓰기/DDL/역할 상승 거부를 검증했다. 관리자 접속 후 SET ROLE한 결과로 대체하지 않았다.
+- SQL page source와 기존 snapshot source를 함께 지원한다. 목록의 전역 조건·정렬·keyset 후 limit+1 선택과 선택 매장의 완전 회차 대조 방식이 구현되어 있다.
+- Backend 183개·Mock 7개, 임시 로컬 PostgreSQL의 목록 73페이지 정합성과 취소/pool 재사용, 개발 Supabase의 프로세스 내부 HTTP 23개 검사 결과를 기록했다.
+- 이 결과는 지정 개발 DB와 검증 환경의 증거다. 기본 Router 등록·Frontend 실제 연결·GCP 배포/외부 HTTPS 검증은 완료로 표시하지 않는다.
 
-## 8. Snapshot과 SQL page 결정 gate
+### 7.2 외부 API 공개 전에 남은 조건
 
-현재 Backend는 완전한 `PublicReadSnapshot`을 받아 Python에서 검색·영업 상태·거리·정렬·pagination을 계산한다. 운영 DB 전체를 snapshot으로 로드하면 안 된다.
+1. GCP 배포 환경에 관리 계정과 분리한 제한 자격증명을 공급하고, 해당 환경에서 실제 제한 로그인·TLS를 검증한다.
+2. 환경별 JWT와 분리된 cursor secret·환경·key version을 공급하고 같은 환경의 Backend 인스턴스 간 일치·회전·rollback 절차를 확인한다.
+3. 기본 공개 Router 등록과 Frontend data source 전환·복구 방법을 검토한다. 현재 두 경로는 미활성이다.
+4. 외부 HTTPS 경로·origin 보호·CORS·rate limit과 Uvicorn/NGINX/ngrok 접근·오류 로그의 원문 query·좌표·cursor 비노출을 검증한다.
+5. Frontend·gateway·Backend·DB timeout budget을 맞추고, Backend의 안전한 503 응답 전에 상위 계층이 연결을 끊지 않는지 확인한다.
+6. 실제 데이터 규모의 SQL 실행 계획·부하, catalog/회차 상한과 pool/동시성 예산을 검증·조정한다.
+7. 실제 category/region 원천·version 운영과 공개 좌표 동의·정밀도·노출 시간을 합의한다.
+8. 위 배포 환경과 실제 연결 경로의 Frontend·Backend·Infra 통합 회귀 및 적용/복구 절차를 확인한다.
 
-Migration/source PR 전 다음 선택을 공동 결정한다.
+## 8. 구현된 SQL page와 기존 snapshot 공급 경계
 
-- SQL에서 공개 조건·현재/다음 회차·검색·정렬·keyset page를 계산하고 source interface를 page 중심으로 변경한다.
-- 또는 권한이 적용된 공개 read model을 만들고 bounded keyset query를 수행한다.
-- 제한 후보를 먼저 고르는 2단계 방식은 `open_now`, 거리 정렬, 메뉴명 검색에서 page 누락이 없음을 증명해야 한다.
+- 기존 `PublicReadSource.snapshot()`과 Python의 검색·상태·거리·정렬·pagination 계산은 유지한다. 별도로 transaction/page source를 명시적으로 주입할 수 있다.
+- SQL source는 한 요청의 repeatable-read/read-only transaction에서 제한 역할과 catalog를 확인하고, HTTP가 서명·scope·정렬 형식을 검증한 위치 tuple만 받아 page를 조회한다. raw cursor·key는 받지 않는다.
+- 목록은 SQL에서 전역 공개 조건·검색·카테고리·지역·영업·거리·정렬·keyset을 적용한 뒤 limit+1을 선택한다. 그 매장의 전체 관련 공개 회차(취소/휴무 포함)를 읽어 기존 Python 상태·거리 계산과 대조하고 DTO로 투영한다.
+- 상세는 대상 매장·완전 회차를 조회한다. 메뉴는 공개 부모 EXISTS → 부모404 우선 → cursor 검증 → 대상 메뉴 page 순서로 조회한다.
+- catalog 각각 5,000행, 선택 매장의 상태 회차 총 10,000행 초과는 503이다. 임의 후보 ID 선절단이나 부분 회차로 상태를 계산하지 않고 운영 DB 전체를 Python snapshot으로 로드하지 않는다.
 
-선택에 따라 cursor position, index, transaction isolation, source DTO와 Backend 테스트가 함께 변경된다.
+현재 방식의 구현·지정 개발 환경 정합성 검증은 완료했다. 실제 데이터 규모의 실행 계획·부하·상한 조정은 남아 있다. 반환 행 수 제한은 DB 내부의 전역 필터/정렬 연산량 제한을 의미하지 않는다. 다른 read model이나 pagination 방식으로 전환할 때는 cursor·정렬·인덱스·일관성·DTO 호환성을 함께 검토한다.
 
 ## 9. Timeout·오류·로그 경계
 

@@ -2,7 +2,11 @@
 
 인증, 권한, RLS, 비밀정보 관리와 보안 검증 절차를 기록합니다.
 
+현행 상태(2026-12-02): SQL 공급자·제한 역할·RLS·column GRANT를 구현하고 지정 개발 Supabase에 적용해 실제 제한 로그인으로 검증했다. 기본 공개 Router와 외부 API는 미활성이며, GCP 자격증명·cursor 키 공급 및 외부 HTTPS·로그·timeout 검증은 후속이다.
+
 ## Backend 직접 DB 연결의 보안 기준 (2026-11-27)
+
+이 절은 기초 연결 모듈의 baseline 기록이다. 현재 공개 조회의 역할·업무 SQL·개발 DB 적용 상태는 아래 2026-12-02 절을 기준으로 한다. 사용자 JWT·점주별 인가는 공개 조회 검증과 별도다.
 
 - 목적·이유: PostgreSQL 직접 연결에서 자격증명·전송·권한 경계를 유지한다.
   이전에는 연결 구현이 없었으며, 이번에는 읽기 전용 연결 기반을 추가한다.
@@ -31,15 +35,15 @@
 
 ## 공개 매장 조회 보안 계약 초안 (2026-12-02)
 
-> 상태: **검토용 제안**. 이 절은 실제 RLS, GRANT, DB role, API Router를 만들거나 활성화하지 않는다.
+> 상태: **지정 개발 DB 적용·제한 계정 검증 완료, 운영 전환 검토 중**. SQL 공급자와 제한 역할·RLS·GRANT를 구현·적용했으며 기본 공개 Router와 외부 API는 미활성이다.
 > 읽기 전용 transaction은 데이터 공개 권한의 대체 수단이 아니다.
 
 ### 1. 목적·영향·검토자
 
 - 목적: 비로그인 공개 조회가 필요한 최소 데이터만 반환하도록 API projection, DB 권한, RLS를 겹겹이 제한한다.
-- 생산자: 향후 PostgreSQL 공개 조회 source와 Backend 공개 조회 API.
+- 생산자: 구현된 PostgreSQL 공개 조회 source와 명시적 주입형 Backend 공개 조회 API.
 - 소비자: 비로그인 Frontend, 운영 보안·감사·모니터링.
-- 영향 경로: 향후 `supabase/migrations/`, `supabase/policies/`, Backend DB source, 배포 secret·role. 이번 PR은 문서만 변경한다.
+- 영향 경로: `supabase/migrations/`, `supabase/policies/`, Backend DB source·점검기·검증 도구와 공통 문서. SQL 공급자와 제한 역할·RLS를 구현했고, 사용자 승인으로 지정 개발 DB에 적용해 검증했다. 배포 환경 secret 공급과 외부 공개 검증은 후속이다.
 - 관련 검토자: Backend·보안·DB 담당 유찬혁, Frontend 담당 채윤휘빈센트, Infra 담당 김민협. 최종 승인권자와 필수 리뷰 규칙은 협의 필요다.
 
 ### 2. 비로그인 공개 조회 원칙
@@ -51,33 +55,39 @@
 - 사업자번호, 대표자명, 사용자 ID, 연락처, 관리자 메모, 검증 상태, 내부 공개 판정 플래그, 삭제 시각, 감사 정보는 공개 projection에 포함하지 않는다.
 - 현재 코드처럼 DTO를 명시적으로 구성하고 내부 snapshot을 `asdict`, ORM 자동 직렬화 또는 `SELECT *` 결과로 직접 응답하지 않는다.
 
-### 3. 최소 권한 DB role 제안
+### 3. 지정 개발 DB의 최소 권한 역할
 
-운영 명칭은 협의가 필요하지만, 설명을 위해 `quokka_public_read`를 **role 이름 후보**로 사용한다.
+개발 전용 `truck-sekwon`에는 아래 역할을 적용하고 별도 제한 계정으로 TLS 접속해 검증했다.
+
+| 역할 | 실제 구성과 용도 |
+|---|---|
+| `quokka_public_read` | NOLOGIN 권한 그룹. 승인된 컬럼 SELECT와 RLS 정책 대상 |
+| `quokka_public_reader` | 위 그룹만 상속하는 LOGIN 계정. 공개 SQL source의 실제 제한 접속 주체 |
 
 - role은 `SUPERUSER`, `BYPASSRLS`, 테이블 owner, Migration owner, `service_role`과 분리한다.
 - 쓰기 권한, DDL 권한, Schema 생성 권한, 내부 인증·사업자 테이블 접근 권한을 부여하지 않는다.
 - 허용 대상은 승인된 공개 view/function 또는 필요한 테이블의 최소 column `SELECT`로 제한한다.
-- Backend 접속 계정이 `SET ROLE quokka_public_read`를 사용할지, 별도 login role로 접속할지는 connection pool·감사·회전 방식과 함께 합의한다.
-- Supabase 사용자 JWT를 PostgreSQL 연결이 자동 반영한다고 가정하지 않는다. 이 공개 경로는 비로그인 role이고, 인증된 점주·관리자 경로와 pool/transaction context를 명확히 분리한다.
+- 이번 개발 구현은 `quokka_public_reader`로 직접 로그인한다. 관리자 로그인 후 SET ROLE을 사용하는 방식을 선택 대기 상태로 두거나 실제 제한 로그인 검증의 대체 경로로 취급하지 않는다.
+- Supabase 사용자 JWT를 PostgreSQL 연결이 자동 반영한다고 가정하지 않는다. Client에게 사용자 JWT를 요구하지 않는 공개 조회이며, DB에는 위 제한 LOGIN 계정으로 접속한다. 인증된 점주·관리자 경로와 pool/transaction context를 명확히 분리한다.
 - 풀 반환 전 role과 session setting이 초기화되는지 검증한다. 공개 요청이 이전 인증 요청의 context를 이어받거나 반대 상황이 발생해서는 안 된다.
+- 개발 검증용 제한 비밀값은 별도 Git 제외 파일에 공급했다. GCP/운영 자격증명 공급·회전·pool 예산 및 해당 환경의 TLS 재접속 검증은 후속이다.
 
-### 4. RLS와 GRANT의 결합 제안
+### 4. 적용한 RLS와 GRANT 및 공개 투영 경계
 
 RLS는 행 접근을 제한하지만 column 공개를 자동 제한하지 않는다. 다음 두 층을 모두 적용한다.
 
-1. **행 경계:** RLS 또는 `security_invoker` 공개 view/function에서 부모·자식 공개 조건을 강제한다.
-2. **열 경계:** 공개 view의 명시적 column 또는 column-level GRANT로 공개 필드만 허용한다.
+1. **행 경계:** 현재 개발 구현은 직접 테이블 RLS에서 부모·자식 공개 조건을 강제한다.
+2. **열 경계:** column-level GRANT로 source에 필요한 최소 열만 허용하고 HTTP DTO를 명시적으로 구성한다.
 
-정책 의사 코드는 검토용이며 실제 SQL이 아니다.
+다음 표는 경계 요약이다. 실제 적용 SQL과 검증 이력의 원본은 [Supabase 정책 문서](../supabase/policies/public-read.md)에 연결한다.
 
-| 대상 | 공개 행 조건 제안 | 열 경계 |
+| 대상 | 적용/검토 경계 | 열 경계 |
 |---|---|---|
 | 매장 | `is_public AND is_public_eligible AND deleted_at IS NULL` | ID·이름·설명·카테고리·공개 위치 계산에 필요한 최소 열 |
 | 메뉴 | 자체 공개·판매·미삭제 **AND EXISTS(공개 가능한 부모 매장)** | ID·매장 ID·이름·가격·통화·품절·정렬에 필요한 열 |
 | 영업 회차 | 공개 상태 계산에 필요한 행 **AND EXISTS(공개 가능한 부모 매장)** | 시간·상태·공개 위치 계산에 필요한 최소 열 |
-| 카테고리 | 활성 공개 catalog | code·name |
-| 지역 | 자신과 상위 지역이 활성 | code·name·level·parent 관계 |
+| 카테고리 | 내부 source는 비활성 metadata도 읽고 HTTP에는 활성 항목만 사용 | code·name·is_active |
+| 지역 | 내부 source는 전체 계층 metadata를 검증하고 공개 필터/표시는 자신·상위 지역의 활성 여부를 확인 | code·name·level·parent_code·is_active |
 
 영업 상태 계산에는 취소, 조기 종료, 전체 휴무, 겹침 판정 정보가 필요할 수 있다. 이 내부 계산 열을 HTTP에 공개하지 않으면서 source role이 읽을 범위를 정확히 정해야 한다. 단순히 “확정된 공개 회차만 SELECT”하면 `is_open` 계산이 현재 코드와 달라질 수 있다.
 
@@ -86,7 +96,7 @@ RLS는 행 접근을 제한하지만 column 공개를 자동 제한하지 않는
 - `security_invoker` 우선 여부와 `search_path` 고정.
 - `SECURITY DEFINER`가 필요한 경우 owner·실행 권한·SQL injection·RLS bypass를 별도 보안 리뷰.
 - 함수가 임의 query, raw cursor 또는 사용자 제공 identifier를 동적 SQL에 연결하지 않는지.
-- Data API의 `anon` role에 직접 GRANT하지 않고 Backend 전용 공개-read role만 사용할지.
+- 현재 개발 구현은 Backend 전용 제한 역할을 사용하고 `anon`·`authenticated`·`service_role`의 신규 업무 테이블 권한을 회수했다. 다른 공개 접근 경로를 추가하려면 별도 보안 검토가 필요하다.
 
 ### 5. 공개 위치와 개인정보
 
@@ -128,7 +138,7 @@ RLS는 행 접근을 제한하지만 column 공개를 자동 제한하지 않는
 
 ### 9. 보안 검증 기준
 
-실제 Migration과 runtime 활성화 전에 최소한 다음 자동 테스트와 검토 증거가 필요하다. 운영 개인정보는 사용하지 않는다.
+다음 기준을 개발 DB의 적용·제한 로그인·API 검사 및 임시 로컬 PostgreSQL의 회귀 결과와 대조한다. 증거와 한계는 아래 적용 상태 및 정책 문서에 기록한다. GCP/외부 경로에서는 해당 환경의 증거를 추가해야 하며 운영 개인정보는 사용하지 않는다.
 
 1. 공개 매장만 목록·상세에 나타나며 비공개, 자격 없음, soft-deleted 매장은 모두 차단된다.
 2. 공개 메뉴/회차라도 부모가 비공개로 바뀌면 즉시 차단된다.
@@ -143,25 +153,25 @@ RLS는 행 접근을 제한하지만 column 공개를 자동 제한하지 않는
 11. source timeout·DB 오류가 안전한 503/500으로 변환되고 connection·transaction이 정리되는지 확인한다.
 12. 직접 DB/Data API 접근으로 Backend projection을 우회할 수 없는지 확인한다.
 
-### 10. 구현 전 미결정 사항
+### 10. 운영 전환 전 남은 검토 사항
 
-- 공개 read role의 실제 이름, login/NOLOGIN 구조, pool 분리·`SET ROLE` 방식.
-- 직접 테이블 RLS, `security_invoker` view, 제한 함수 중 projection 방식.
-- 영업 상태 계산용 내부 회차 범위와 외부 공개 회차 범위의 분리.
+- GCP/운영 환경의 제한 LOGIN 자격증명 공급·회전, 인증/관리 경로와의 pool 분리·예산 및 실제 TLS 재접속 검증.
+- 현재 직접 테이블 RLS·column GRANT·명시적 DTO projection을 변경할 경우의 view/function 보안 검토.
+- 실제 데이터 규모의 상태 계산/전역 SQL 실행 계획·부하·catalog/회차 상한 조정.
 - 위도·경도 공개 동의·정밀도·시간 범위.
 - gateway rate limit, timeout, CORS, origin 접근 제한.
 - cursor key rotation·rollback·관측 지표.
 - 이미지 URL 발급·철회·보관 정책.
 - 보안 테스트 실행 환경, 적용·rollback 승인자, 감사 증거 보관 방식.
 
-이 항목을 합의하기 전에는 공개 RLS를 “완료”로 표시하거나 기본 Backend runtime에 Router를 활성화하지 않는다.
+지정 개발 DB의 RLS·제한 로그인 검증 완료와 운영 공개 준비 완료를 구분한다. 남은 배포·개인정보·외부 경로 조건을 확인한 뒤 기본 공개 Router와 외부 API 활성화를 검토한다.
 
-## 개발 DB·제한 역할 준비 후보 (2026-12-02)
+## 개발 DB·제한 역할 적용·검증 상태 (2026-12-02)
 
 - 사용자 확정: `truck-sekwon` / `dqigijwlalqspzffvrfh`는 개발 전용이다. 실제 개인정보·운영 데이터로 테스트하지 않는다.
 - 이 절과 API/ERD는 PR #35 `4bb232e` 수정본을 기준으로 확장했다. 파일 수정 권한은 실제 DB 적용·최종 공통 계약 합의와 구분한다.
 - 실제 확인한 기존 `postgres`, `service_role`, `supabase_read_only_user`에는 RLS 우회 권한이 있어 공개 runtime으로 사용하지 않는다.
-- 신규 `quokka_public_read`(NOLOGIN) 그룹과 `quokka_public_reader`(LOGIN) 후보는 비우회·비소유·쓰기 없음으로 설계했다. reader는 제한 그룹만 상속한다.
+- `quokka_public_read`(NOLOGIN) 그룹과 `quokka_public_reader`(LOGIN)를 비우회·비소유·쓰기 없음으로 적용했다. reader는 제한 그룹만 상속하며 해당 계정으로 직접 로그인해 검증했다.
 - Migration은 reader에 비밀번호를 설정하지 않는다. 실제 비밀값 발급·보관·공급은 별도 승인된 관리 경로에서 수행한다.
 - 정책 원본과 검토/적용 순서는 [Supabase 검토 기준](../supabase/policies/public-read.md)에 연결한다. 실제 정책을 별도 파일로 이중 적용하지 않는다.
 - 공개 판정·삭제·수정 컬럼은 column GRANT에서 제외한다. source의 취소·휴무 회차 계산 입력과 catalog `is_active`는 필요한 내부 입력으로만 허용한다.
