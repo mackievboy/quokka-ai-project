@@ -136,6 +136,9 @@ class Menu:
     selling: bool = True
     deleted: bool = False
     sold_out: bool = False
+    id: UUID | None = None
+    price: int | None = None
+    display_order: int = 0
 
 
 @dataclass(frozen=True)
@@ -150,6 +153,7 @@ class Store:
     public: bool = True
     public_eligible: bool = True
     deleted: bool = False
+    description: str | None = None
 
     def __post_init__(self):
         _aware(self.created_at)

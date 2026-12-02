@@ -6,9 +6,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from .api.public_read import create_public_read_router
 from .core.config import ConfigurationError, load_database_settings, load_log_level
 from .core.database import DatabaseConnectionError, close_database, open_database
 from .core.logging import configure_logging
+from .services.public_read_source import PublicReadRuntime
 
 logger = logging.getLogger(__name__)
 
@@ -41,10 +43,12 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-def create_app() -> FastAPI:
+def create_app(*, public_read_runtime: PublicReadRuntime | None = None) -> FastAPI:
     """Construct an isolated app without reading settings or opening connections."""
     application = FastAPI(title="Quokka AI Backend", lifespan=lifespan)
     application.get("/health")(health)
+    if public_read_runtime is not None:
+        application.include_router(create_public_read_router(public_read_runtime))
     return application
 
 
