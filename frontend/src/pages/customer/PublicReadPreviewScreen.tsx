@@ -24,7 +24,12 @@ import {
   publicReadPreviewCategories,
   type PublicReadPreviewScenario,
 } from '../../features/publicReadPreview/mockPublicRead'
-import { appendUniquePublicStores, createPublicReadRequestCoordinator } from '../../features/publicReadPreview/state'
+import {
+  appendUniquePublicStores,
+  createPublicReadDetailRequestCoordinator,
+  createPublicReadRequestCoordinator,
+  reconcileRecoveredSelection,
+} from '../../features/publicReadPreview/state'
 import { colors, radius, spacing } from '../../styles/theme'
 
 type PreviewState = 'loading' | 'success' | 'empty' | 'network' | 'timeout' | 'invalid-response' | 'not-found' | 'unavailable'
@@ -64,10 +69,11 @@ function scenarioFor(choice: ScenarioChoice): PublicReadPreviewScenario {
 
 export function PublicReadPreviewScreen() {
   const coordinator = useRef(createPublicReadRequestCoordinator()).current
-  const detailSequence = useRef(0)
+  const detailCoordinator = useRef(createPublicReadDetailRequestCoordinator()).current
+  const selectedIdRef = useRef<string | null>(null)
   const [choice, setChoice] = useState<ScenarioChoice>('success')
   const [state, setState] = useState<PreviewState>('loading')
-  const [query, setQuery] = useState('')
+  const [draftQuery, setDraftQuery] = useState('')
   const [category, setCategory] = useState('')
   const [stores, setStores] = useState<readonly PublicStoreListItem[]>([])
   const [nextCursor, setNextCursor] = useState<string | null>(null)
@@ -79,7 +85,8 @@ export function PublicReadPreviewScreen() {
   const [notice, setNotice] = useState<string | null>(null)
 
   async function loadDetail(storeId: string, requester: PublicReadRequester) {
-    const sequence = ++detailSequence.current
+    const request = detailCoordinator.begin(storeId)
+    selectedIdRef.current = storeId
     setSelectedId(storeId)
     setDetailLoading(true)
     try {
@@ -87,22 +94,23 @@ export function PublicReadPreviewScreen() {
         fetchPublicStoreDetail(storeId, {}, requester),
         fetchPublicMenuPage(storeId, {}, requester),
       ])
-      if (sequence !== detailSequence.current) return
+      if (!detailCoordinator.isCurrent(request.token)) return
       setDetail(nextDetail)
       setMenus(nextMenus.items)
     } catch {
-      if (sequence !== detailSequence.current) return
+      if (!detailCoordinator.isCurrent(request.token)) return
       setDetail(null)
       setMenus([])
       setNotice('상세 가상 응답을 표시하지 못했습니다.')
     } finally {
-      if (sequence === detailSequence.current) setDetailLoading(false)
+      if (detailCoordinator.isCurrent(request.token)) setDetailLoading(false)
     }
   }
 
   async function runSearch(nextChoice: ScenarioChoice, nextQuery: PublicStoreSearchQuery) {
-    const token = coordinator.beginSearch()
-    detailSequence.current += 1
+    const request = coordinator.beginSearch(nextQuery)
+    detailCoordinator.invalidate()
+    selectedIdRef.current = null
     setState('loading')
     setStores([])
     setNextCursor(null)
@@ -116,8 +124,8 @@ export function PublicReadPreviewScreen() {
     if (nextChoice === 'loading') return
     const requester = createPublicReadPreviewRequester(scenarioFor(nextChoice))
     try {
-      const page = await fetchPublicStorePage(nextQuery, requester)
-      if (!coordinator.isCurrent(token)) return
+      const page = await fetchPublicStorePage(request.query, requester)
+      if (!coordinator.acceptPage(request.token, page.nextCursor)) return
       setStores(page.items)
       setNextCursor(page.nextCursor)
       const firstStore = page.items[0]
@@ -128,7 +136,7 @@ export function PublicReadPreviewScreen() {
       setState('success')
       void loadDetail(firstStore.id, requester)
     } catch (error) {
-      if (!coordinator.isCurrent(token)) return
+      if (!coordinator.isCurrent(request.token)) return
       setState(previewState(error))
     }
   }
@@ -137,7 +145,7 @@ export function PublicReadPreviewScreen() {
     void runSearch('success', { limit: 2 })
     return () => {
       coordinator.invalidate()
-      detailSequence.current += 1
+      detailCoordinator.invalidate()
     }
     // 최초 개발용 fixture 로드만 수행합니다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -147,49 +155,58 @@ export function PublicReadPreviewScreen() {
     return <AppScreen title="개발용 공개 조회"><StatusView tone="locked" title="개발 모드에서만 열 수 있어요" description="실제 서비스 화면과 API 연결에는 포함되지 않습니다." /></AppScreen>
   }
 
-  function currentQuery(overrides: Partial<PublicStoreSearchQuery> = {}): PublicStoreSearchQuery {
-    return { q: query || undefined, category: category || undefined, limit: 2, ...overrides }
+  function submittedQuery(overrides: Partial<PublicStoreSearchQuery> = {}): PublicStoreSearchQuery {
+    return { q: draftQuery || undefined, category: category || undefined, limit: 2, ...overrides }
   }
 
   function selectScenario(nextChoice: ScenarioChoice) {
     setChoice(nextChoice)
     if (nextChoice === 'stale-response') {
-      setQuery('최신 검색')
+      setDraftQuery('최신 검색')
       setCategory('')
       void runSearch('success', { q: '느린 검색', limit: 2 })
       void runSearch('success', { q: '최신 검색', limit: 2 })
       setNotice('느린 이전 요청 뒤에 최신 요청을 시작했습니다. 이전 응답은 화면에 반영되지 않습니다.')
       return
     }
-    void runSearch(nextChoice, currentQuery())
+    void runSearch(nextChoice, coordinator.currentQuery())
   }
 
   function selectCategory(nextCategory: string) {
     setCategory(nextCategory)
-    void runSearch(choice === 'stale-response' ? 'success' : choice, currentQuery({ category: nextCategory || undefined }))
+    void runSearch(choice === 'stale-response' ? 'success' : choice, submittedQuery({ category: nextCategory || undefined }))
   }
 
   async function loadMore() {
-    if (!nextCursor) return
-    const token = coordinator.beginNextPage()
-    if (token === null) return
+    const request = coordinator.beginNextPage()
+    if (request === null) return
     setLoadingMore(true)
     const requester = createPublicReadPreviewRequester(scenarioFor(choice))
     try {
-      const result = await fetchPublicStorePageWithCursorRecovery({ ...currentQuery(), cursor: nextCursor }, requester)
-      if (!coordinator.isCurrent(token)) return
+      const result = await fetchPublicStorePageWithCursorRecovery(request.query, requester)
+      if (!coordinator.acceptPage(request.token, result.page.nextCursor)) return
       if (result.restartedFromFirstPage) {
         setStores(result.page.items)
         setNotice('가상 cursor가 만료되어 동일한 검색 조건의 첫 페이지를 한 번만 다시 불러왔습니다.')
+        const recovered = reconcileRecoveredSelection(selectedIdRef.current, result.page.items)
+        if (recovered.shouldClearDetail) {
+          detailCoordinator.invalidate()
+          selectedIdRef.current = null
+          setSelectedId(null)
+          setDetail(null)
+          setMenus([])
+          setDetailLoading(false)
+          if (recovered.shouldReloadDetail && recovered.selectedId !== null) void loadDetail(recovered.selectedId, requester)
+        }
       } else {
         setStores((current) => appendUniquePublicStores(current, result.page.items))
       }
       setNextCursor(result.page.nextCursor)
     } catch (error) {
-      if (coordinator.isCurrent(token)) setNotice(`다음 페이지를 불러오지 못했습니다: ${previewState(error)}`)
+      if (coordinator.isCurrent(request.token)) setNotice(`다음 페이지를 불러오지 못했습니다: ${previewState(error)}`)
     } finally {
-      coordinator.finishNextPage(token)
-      if (coordinator.isCurrent(token)) setLoadingMore(false)
+      coordinator.finishNextPage(request.token)
+      if (coordinator.isCurrent(request.token)) setLoadingMore(false)
     }
   }
 
@@ -201,8 +218,8 @@ export function PublicReadPreviewScreen() {
 
       <View style={styles.search}>
         <MaterialCommunityIcons name="magnify" size={21} color={colors.brownSoft} />
-        <TextInput accessibilityLabel="가상 공개 매장 검색어" maxLength={100} value={query} onChangeText={setQuery} onSubmitEditing={() => void runSearch(choice, currentQuery())} placeholder="가상 매장 이름 검색" placeholderTextColor={colors.brownSoft} style={styles.input} />
-        <AppButton style={styles.searchButton} label="검색" onPress={() => void runSearch(choice === 'stale-response' ? 'success' : choice, currentQuery())} />
+        <TextInput accessibilityLabel="가상 공개 매장 검색어" maxLength={100} value={draftQuery} onChangeText={setDraftQuery} onSubmitEditing={() => void runSearch(choice === 'stale-response' ? 'success' : choice, submittedQuery())} placeholder="가상 매장 이름 검색" placeholderTextColor={colors.brownSoft} style={styles.input} />
+        <AppButton style={styles.searchButton} label="검색" onPress={() => void runSearch(choice === 'stale-response' ? 'success' : choice, submittedQuery())} />
       </View>
       <Text style={styles.helper}>카테고리는 가상 응답에서만 파생하며 공식 운영 선택지가 아닙니다.</Text>
       <View style={styles.filters}>{publicReadPreviewCategories.map((item) => <Chip key={item.code || 'all'} label={item.name} selected={category === item.code} onPress={() => selectCategory(item.code)} />)}</View>
@@ -210,8 +227,8 @@ export function PublicReadPreviewScreen() {
       {notice ? <View style={styles.notice}><Text style={styles.noticeText}>{notice}</Text></View> : null}
 
       {state === 'loading' ? <View style={styles.list}><SkeletonCard /><SkeletonCard /></View> : null}
-      {state === 'empty' ? <StatusView tone="empty" title="가상 검색 결과가 없어요" description="다른 검색어 또는 가상 카테고리로 확인해 보세요." actionLabel="필터 초기화" onAction={() => { setQuery(''); setCategory(''); void runSearch('success', { limit: 2 }) }} /> : null}
-      {state !== 'loading' && state !== 'success' && state !== 'empty' ? <StatusView tone="error" {...errorCopy[state]} actionLabel="가상 응답 다시 보기" onAction={() => void runSearch(choice, currentQuery())} /> : null}
+      {state === 'empty' ? <StatusView tone="empty" title="가상 검색 결과가 없어요" description="다른 검색어 또는 가상 카테고리로 확인해 보세요." actionLabel="필터 초기화" onAction={() => { setDraftQuery(''); setCategory(''); void runSearch('success', { limit: 2 }) }} /> : null}
+      {state !== 'loading' && state !== 'success' && state !== 'empty' ? <StatusView tone="error" {...errorCopy[state]} actionLabel="가상 응답 다시 보기" onAction={() => void runSearch(choice, coordinator.currentQuery())} /> : null}
 
       {state === 'success' ? <>
         <View style={styles.list}>{stores.map((store) => <PublicStoreCard key={store.id} store={store} selected={selectedId === store.id} onPress={() => void loadDetail(store.id, createPublicReadPreviewRequester('success'))} />)}</View>
