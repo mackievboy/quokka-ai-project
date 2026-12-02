@@ -27,6 +27,12 @@ Android 앱 → 고정 HTTPS 주소 → quokka-ngrok-dev → quokka-ngrok-health
 
 별도 Docker 네트워크에서 NGINX 1.30.8의 `nginx -t`를 통과했다. 기존 설정과 새 설정의 프록시가 같은 테스트 백엔드를 읽는 것을 확인한 뒤, `backend` 별칭을 `172.18.0.2`에서 `172.18.0.5`의 새 컨테이너로 옮겼다. 기존 설정은 3초 제한 안에 응답하지 않았고, 새 설정은 기존 백엔드를 제거한 뒤 약 4.5초 만에 `/health` HTTP 200과 새 백엔드의 응답 본문을 받았다. 새 프록시의 컨테이너 ID·시작 시각·재시작 횟수는 같았고 `/docs`는 HTTP 404, `POST /health`는 HTTP 405를 반환했다. 실제 ngrok 주소에서 확인하는 절차는 아래 [기존 프록시 갱신과 백엔드 교체 검증](#기존-프록시-갱신과-백엔드-교체-검증)에 있다.
 
+## 프록시 접근 로그
+
+NGINX 접근 로그는 요청마다 요청 ID, 쿼리를 제외한 경로(`$uri`), 상태 코드, 처리 시간(초)을 JSON으로 기록한다. 전체 요청 줄과 Referer를 제외해 URL의 검색어·좌표·cursor를 접근 로그에 남기지 않는다. 공개 조회 API가 연결되면 Backend, ngrok과 NGINX 오류 로그에도 원문 쿼리가 남는지 별도로 확인한다. [NGINX 접근 로그 형식](https://nginx.org/en/docs/http/ngx_http_log_module.html#log_format)
+
+2026-12-02 로컬 Docker의 NGINX 1.30.8에서 기본 로그에 가짜 쿼리와 Referer 값이 기록되는 것을 확인했다. 새 설정은 `nginx -t`를 통과했고, 동일한 가짜 입력으로 `GET /health` 200, `GET /docs` 404, `POST /health` 405를 확인했다. 세 요청의 접근 로그에는 위 네 필드가 있었고 가짜 값은 나타나지 않았다.
+
 ## GPU VM에서 재현하기
 
 ngrok 대시보드의 **Domains**에서 계정에 배정된 개발 주소를 확인한다. 같은 계정의 **Your Authtoken** 값을 VM에만 저장한다. 아래 명령은 GPU VM에서 `infrastructure/ngrok/health.conf`가 있는 저장소 루트로 이동한 뒤 Bash에서 실행한다. 기존 프록시에 적용하는 경우 [설정 갱신 절차](#기존-프록시-갱신과-백엔드-교체-검증)를 사용한다. [ngrok 시작 안내](https://ngrok.com/docs/start) · [ngrok Docker 실행 안내](https://ngrok.com/download/docker)
