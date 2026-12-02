@@ -17,7 +17,7 @@ Supabase PostgreSQL에는 `asyncpg`로 접속한다. 앱 시작 시 읽기 전�
 py -3.12 -m venv backend/.venv
 backend/.venv/Scripts/python.exe -m pip install -r backend/requirements-dev.txt
 cd backend
-.venv/Scripts/python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+.venv/Scripts/python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --log-config uvicorn-log-config.json --no-access-log
 ```
 
 Linux에서는 `python3.12 -m venv backend/.venv`와 `.venv/bin/python`을 사용한다.
@@ -325,3 +325,90 @@ ComfyUI Mock 7개와 `pip check`가 통과했다. 신규 검사는 필드 비노
 | 공통 파일 | `docs/API_SPEC.md`, `docs/ERD.md`, `docs/SECURITY.md`, 필요한 `shared/` 계약·`supabase/` Migration/RLS 반영 범위를 별도 보고·협의 |
 
 이 문서와 테스트는 실제 DB/RLS·R2·클라우드·기기·배포 검증을 대신하지 않는다.
+
+## PR #29 인프라 의견 후속 구현 (2026-12-02)
+
+목적은 실제 공개 조회 개발 API를 열기 전 cursor 설정·Backend 로그·조회 범위를 준비하는 것이다.
+공개 응답 DTO·HTTP 규칙은 유지하고 기본 앱의 공개 조회 라우터를 활성화하지 않는다.
+이번 변경은 Backend 내부 설정·공급자 인터페이스·로컬 실행에 한정한다.
+
+### 환경별 cursor 설정
+
+`app.core.config.load_cursor_settings()`는 명시적으로 호출할 때만 설정을 읽는다.
+기존 설정과 같이 프로세스 환경변수가 파일보다 우선하며 `${...}` 치환을 하지 않는다.
+공유 환경에서는 `load_cursor_settings(env_file=None)`으로 프로세스 환경만 읽을 수 있다.
+아래 변수의 실제 값은 `.env.example`·Git·로그·채팅에 넣지 않는다.
+
+| 변수 | 규칙 |
+|---|---|
+| `PUBLIC_READ_CURSOR_KEY_BASE64` | JWT와 독립적으로 생성한 난수 키의 표준 Base64. 공백/줄바꿈/비표준 padding 거부. 디코딩 후 32바이트 이상, 입력 최대 4096자 |
+| `PUBLIC_READ_CURSOR_ENVIRONMENT` | 명시적 환경 식별자. 영문/숫자로 시작하는 1~64자 영문·숫자·`_ . -` |
+| `PUBLIC_READ_CURSOR_KEY_VERSION` | 같은 형식의 명시적 키 버전. 같은 환경의 모든 인스턴스에서 같은 키와 함께 전환 |
+
+키를 자동 생성하거나 JWT 설정에서 가져오는 fallback은 없다. `CursorSettings`의 repr에는
+키가 없고, 오류에도 입력값을 넣지 않는다. `settings.codec(clock)`으로 기존 CursorCodec을
+만들어 `PublicReadRuntime`에 주입한다. 실제 키·환경·버전 공급과 JWT 키와의 독립성은
+Infra의 Secret 공급 절차에서 확인해야 하며, 길이 검사만으로 난수 품질이나 키 출처가 증명되지는 않는다.
+자동 설정 읽기·새 환경변수만으로 라우터를 활성화하는 동작은 추가하지 않았다.
+
+같은 환경 인스턴스 간 점검은 A에서 발급한 가상 검색 cursor를 B에서 이어 조회해 수행한다.
+키·버전 불일치는 INVALID_CURSOR로 거부돼야 한다. 키 자체나 키 fingerprint를 공개하는
+진단 Endpoint는 만들지 않는다. 환경 간 키는 분리하고, 회전 후 기존 cursor는 무효화한다.
+
+### Backend 접근·서버 오류 로그
+
+`app/core/http_logging.py`의 순수 ASGI 미들웨어가 요청 ID·고정 경로 라벨·전송한 HTTP 상태·
+처리 시간(초)만 JSON으로 기록한다. 경로는 `/health`, `/stores`, `/stores/{store_id}`,
+`/stores/{store_id}/menus`, `/unmatched` 중 하나다. 임의 경로에 담긴 값도 그대로 기록하지 않는다.
+요청 ID는 서버에서 생성하며 query·Referer·Authorization·본문·사용자 ID를 수집하지 않는다.
+앱이 응답 시작 전에 실패/취소되면 상태는 null이다. 실제 500 전송 여부는 서버 처리와 구분한다.
+
+`uvicorn-log-config.json`은 정제된 접근 로그를 출력하고 Uvicorn 기본 접근 로그를 끈다.
+Uvicorn 오류는 event/level/time만 기록하고 원문 메시지·인자·traceback·stack_info는 출력하지 않는다.
+이는 서버 오류 로그를 제한하는 설정이며 임의 라이브러리 로그를 자동 마스킹하는 필터가 아니다.
+Backend의 기존 lifecycle/실패 분류 로그는 유지한다. 원인 진단에 필요한 상세 정보는
+비밀값·요청 원문 없이 별도로 설계해야 하며 이 설정을 끄고 원문 traceback을 수집하는 방식으로 대체하지 않는다.
+
+Dockerfile은 설정 파일을 복사하고 `--log-config /app/uvicorn-log-config.json --no-access-log`로
+실행한다. 로컬에서도 위 실행 명령의 두 옵션을 함께 사용한다. 기존 이미지/다른 실행 명령에는
+설정이 소급 적용되지 않는다. 이미지 빌드·VM 배포·컨테이너 재생성은 이번 작업에서 실행하지 않았다.
+ngrok/NGINX 설정·공유 로그와 실행 환경 override는 Infra와 별도 확인해야 한다.
+
+### 요청별 데이터 공급 의도
+
+Backend 내부 `PublicReadSource.snapshot()`은 `snapshot(request: PublicReadRequest)`로 변경했다.
+현재 소비자인 HTTP 어댑터와 가상 공급자를 함께 갱신했으며 외부 JSON 계약은 변경하지 않았다.
+
+| operation | 공급자에 전달하는 범위 | 데이터 준비 기준 |
+|---|---|---|
+| list | 정규화된 ReadQuery(검색·지역·좌표·정렬·limit), 요청 시각 | 현재/다음 판단에 필요한 완전한 회차와 검색용 공개 메뉴를 고려하되 향후 SQL에서 후보/페이지를 제한 |
+| detail | 대상 store_id, 요청 시각 | 해당 매장과 현재/다음 상태 계산에 필요한 회차. 다른 매장은 반환하지 않음 |
+| menus | 대상 store_id, limit, 요청 시각 | 해당 공개 부모와 공개/판매 메뉴. 다른 매장·업무 무관 데이터 조회 금지 |
+
+상세/메뉴 공급 응답에 다른 매장이 섞이면 503으로 거부한다. 요청 객체 repr에는 검색 조건·
+좌표가 들어가지 않으며 raw cursor·키도 공급자에 전달하지 않는다. 부모 공개 확인 후 cursor
+검사와 기존 계산을 수행하는 순서는 유지한다.
+
+**이 요청 의도만으로 실제 SQL 페이지 제한이 완성된 것은 아니다.** 공급자가 limit개만 잘라
+반환하면 기존 계산의 검색/정렬/next_cursor 의미가 깨질 수 있다. 현재는 가상 snapshot 계산이며
+SQL 연결 전에는 카탈로그·부모 확인·검증된 keyset 위치·필요 컬럼·limit+1 조회·완전한 상태 계산을
+같은 요청 읽기 transaction 안에서 제공하는 구체적인 DB 경계를 검토해야 한다.
+물리 Schema/역할/RLS 없이 전체 DB를 읽는 공급자를 임시로 붙이지 않는다.
+
+### 사용자가 준비할 사항과 중단 경계
+
+1. Infra와 개발 전용 Supabase 대상 및 실제 공개 조회용 제한 DB 역할의 준비 여부를 확인한다.
+   프로젝트/환경 식별 정보와 준비 상태만 공유하고 자격증명은 안전한 서버 설정으로 공급한다.
+2. 실제 개발 API를 열기 전에 Infra가 JWT와 별도로 생성한 cursor 키·환경·버전을 같은 환경의
+   모든 Backend 인스턴스에 일치시켜 공급할 방법을 정한다. 비밀값을 채팅/PR에 첨부하지 않는다.
+3. 공유 환경 적용 시점에 Backend·ngrok·NGINX 접근/오류 로그를 가상 검색어·좌표·cursor·Referer로
+   대조한다. 정상뿐 아니라 400/404/405/500/503·upstream 연결 실패도 확인한다.
+4. DB 연결 다음 작업은 `supabase/migrations/`, `supabase/policies/`, 공용 API/ERD/보안 문서와
+   필요한 shared 계약의 변경 범위 및 Infra/Frontend 검토를 확정해야 한다. 이번에는 이 경계를
+   넘지 않았으며 실제 DB 접속·SQL·역할·정책 생성/적용을 하지 않았다.
+
+검증은 Python 3.12.10의 공식 `backend/scripts/check.py`로 Backend 153개(기존 135 + 신규 18),
+ComfyUI Mock 7개와 `pip check`가 통과했다. 가짜 키의 길이/인코딩/누락/비노출·인스턴스 간
+cursor 호환·요청별 공급 범위·다른 매장 차단과, 설치된 Uvicorn 0.54.0의 실제 h11 요청/예외/잘못된
+HTTP 처리를 메모리 transport로 검증했다. 소켓 서버·Docker·실제 ngrok/NGINX·DB/RLS 검증은
+실행하지 않았으며 기존 TestClient deprecation 경고는 남아 있다.

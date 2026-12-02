@@ -1,15 +1,20 @@
 """Backend-only database and JWT configuration; keep errors free of credentials."""
 
+import base64
+import binascii
 import logging
 import math
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from dotenv import dotenv_values
+
+from .cursor import CursorCodec
 
 ROOT_ENV_FILE = Path(__file__).resolve().parents[3] / ".env"
 
@@ -31,6 +36,23 @@ def _https_url(value: str):
 
 class ConfigurationError(ValueError):
     """A configuration error whose message is safe to display."""
+
+
+@dataclass(frozen=True)
+class CursorSettings:
+    secret: bytes = field(repr=False)
+    environment: str
+    key_version: str
+
+    def __post_init__(self):
+        if not isinstance(self.secret, bytes) or not 32 <= len(self.secret) <= 3072:
+            raise ConfigurationError("Cursor requires a separate key of at least 32 decoded bytes.")
+        for value in (self.environment, self.key_version):
+            if not isinstance(value, str) or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", value) is None:
+                raise ConfigurationError("Cursor environment and key version require explicit ASCII labels.")
+
+    def codec(self, clock: Callable[[], datetime]) -> CursorCodec:
+        return CursorCodec(self.secret, self.environment, self.key_version, clock)
 
 
 @dataclass(frozen=True, repr=False)
@@ -148,6 +170,25 @@ def load_jwt_settings(
         issuer=values.get("SUPABASE_JWT_ISSUER"),
         jwks_url=values.get("SUPABASE_JWKS_URL"),
     )
+
+
+def load_cursor_settings(
+    env_file: Path | None = ROOT_ENV_FILE,
+    environ: Mapping[str, str] | None = None,
+) -> CursorSettings:
+    """Explicit opt-in loading, no JWT fallback, key generation, or secret output."""
+    values = _read_environment(env_file, environ)
+    encoded = values.get("PUBLIC_READ_CURSOR_KEY_BASE64")
+    if not isinstance(encoded, str) or not 1 <= len(encoded) <= 4096:
+        raise ConfigurationError("PUBLIC_READ_CURSOR_KEY_BASE64 requires a separate base64 key.")
+    try:
+        secret = base64.b64decode(encoded, validate=True)
+        if base64.b64encode(secret).decode("ascii") != encoded:
+            raise ValueError()
+    except (binascii.Error, ValueError, UnicodeError):
+        raise ConfigurationError("PUBLIC_READ_CURSOR_KEY_BASE64 must be canonical standard base64.") from None
+    return CursorSettings(secret=secret, environment=values.get("PUBLIC_READ_CURSOR_ENVIRONMENT"),
+                          key_version=values.get("PUBLIC_READ_CURSOR_KEY_VERSION"))
 
 
 def load_database_settings(
