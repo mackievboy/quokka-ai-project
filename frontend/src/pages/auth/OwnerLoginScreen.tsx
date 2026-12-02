@@ -1,0 +1,101 @@
+import { MaterialCommunityIcons } from '@expo/vector-icons'
+import type { NativeStackScreenProps } from '@react-navigation/native-stack'
+import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native'
+import { useEffect, useRef, useState } from 'react'
+import { SafeAreaView } from 'react-native-safe-area-context'
+
+import { useAppState } from '../../hooks/useAppState'
+import { createMockLoginRunController, type MockLoginRunController } from '../../features/auth/mockLoginRun'
+import type { RootStackParamList } from '../../navigation/types'
+import { colors, radius, spacing } from '../../styles/theme'
+
+type Props = NativeStackScreenProps<RootStackParamList, 'OwnerLogin'>
+
+export function OwnerLoginScreen({ navigation, route }: Props) {
+  const { signIn } = useAppState()
+  const intent = route.params?.intent ?? 'profile'
+  const [phase, setPhase] = useState<'idle' | 'loading' | 'failed' | 'cancelled'>('idle')
+  const loginRunRef = useRef<MockLoginRunController | null>(null)
+  if (!loginRunRef.current) loginRunRef.current = createMockLoginRunController()
+
+  const cancelPendingLogin = () => loginRunRef.current?.cancel() ?? false
+
+  useEffect(() => {
+    const cancelOnLeave = () => { cancelPendingLogin() }
+    const unsubscribeBlur = navigation.addListener('blur', cancelOnLeave)
+    const unsubscribeBeforeRemove = navigation.addListener('beforeRemove', cancelOnLeave)
+    return () => {
+      unsubscribeBlur()
+      unsubscribeBeforeRemove()
+      cancelPendingLogin()
+    }
+  }, [navigation])
+
+  const continueWithKakao = (testAccount: 'primary' | 'secondary' = 'primary') => {
+    if (loginRunRef.current?.isPending()) return
+    setPhase('loading')
+    loginRunRef.current?.start(() => {
+      signIn('kakao', testAccount)
+      if (intent === 'owner-application') navigation.replace('OwnerRegistration')
+      else navigation.replace('CustomerTabs', { screen: 'CustomerProfile' })
+    }, 450)
+  }
+
+  const continueAsGuest = () => {
+    cancelPendingLogin()
+    navigation.replace('CustomerTabs')
+  }
+
+  return (
+    <SafeAreaView style={styles.screen}>
+      <View style={styles.visual}><Image source={require('../../assets/quokka-foodtruck-hero.png')} style={styles.image} /></View>
+      <View style={styles.copy}>
+        <Text style={styles.eyebrow}>간편 로그인</Text>
+        <Text style={styles.title}>소셜 계정으로{`\n`}가볍게 시작하세요</Text>
+        <Text style={styles.description}>로그인 후에도 소비자로 탐색할 수 있고, 푸드트럭 운영을 원하면 별도로 점주 등록을 신청합니다.</Text>
+      </View>
+      <View style={styles.buttons}>
+        <Pressable accessibilityRole="button" accessibilityLabel="카카오로 계속하기" accessibilityState={{ disabled: phase === 'loading' }} disabled={phase === 'loading'} style={[styles.provider, styles.kakao, phase === 'loading' && styles.disabledAction]} onPress={() => continueWithKakao()}>
+          <MaterialCommunityIcons name="chat" size={21} color={colors.brown} />
+          <Text style={styles.providerText}>카카오로 계속하기</Text>
+        </Pressable>
+      </View>
+      <Pressable accessibilityRole="button" accessibilityState={{ disabled: true }} disabled style={[styles.provider, styles.disabledProvider]}><MaterialCommunityIcons name="alpha-n-box" size={21} color={colors.brownSoft} /><Text style={styles.providerText}>네이버 로그인 · 후속 지원 예정</Text></Pressable>
+      <Pressable accessibilityRole="button" accessibilityState={{ disabled: true }} disabled style={[styles.provider, styles.disabledProvider]}><MaterialCommunityIcons name="google" size={21} color={colors.brownSoft} /><Text style={styles.providerText}>Google 로그인 · 정책 확인 중</Text></Pressable>
+      {phase === 'loading' ? <View style={styles.phase}><ActivityIndicator color={colors.orange} /><Text style={styles.phaseText}>Mock 로그인 진행 중…</Text></View> : null}
+      {phase === 'failed' ? <Text accessibilityLiveRegion="polite" style={styles.error}>로그인에 실패했습니다. 실제 OAuth는 연결되지 않았습니다.</Text> : null}
+      {phase === 'cancelled' ? <Text accessibilityLiveRegion="polite" style={styles.error}>로그인이 취소되었습니다. 소비자 탐색은 계속할 수 있습니다.</Text> : null}
+      {__DEV__ ? <View style={styles.devActions}><Pressable disabled={phase === 'loading'} onPress={() => continueWithKakao('secondary')}><Text style={styles.devLink}>테스트 계정 B로 로그인</Text></Pressable><Pressable onPress={() => { cancelPendingLogin(); setPhase('failed') }}><Text style={styles.devLink}>실패 상태</Text></Pressable><Pressable onPress={() => { cancelPendingLogin(); setPhase('cancelled') }}><Text style={styles.devLink}>취소 상태</Text></Pressable></View> : null}
+      <View style={styles.mockBox}>
+        <Text style={styles.mockTitle}>소셜 로그인 UI 데모</Text>
+        <Text style={styles.mock}>1차 지원 대상은 카카오입니다. 실제 OAuth는 연결되지 않았으며 버튼을 누르면 계정별 상태가 분리된 Mock 일반 계정으로 진행합니다.</Text>
+      </View>
+      <Pressable accessibilityRole="button" onPress={continueAsGuest}><Text style={styles.customer}>로그인 없이 계속 둘러보기</Text></Pressable>
+    </SafeAreaView>
+  )
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, padding: spacing.xl, backgroundColor: colors.background },
+  visual: { height: 210, marginTop: spacing.xl, overflow: 'hidden', borderRadius: radius.lg },
+  image: { width: '100%', height: '100%', resizeMode: 'cover' },
+  copy: { marginTop: spacing.xl },
+  eyebrow: { color: colors.orange, fontSize: 12, fontWeight: '900' },
+  title: { color: colors.brown, marginTop: spacing.sm, fontSize: 29, lineHeight: 36, fontWeight: '900' },
+  description: { color: colors.brownSoft, marginTop: spacing.md, fontSize: 14 },
+  buttons: { gap: spacing.sm, marginTop: spacing.xl },
+  provider: { minHeight: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.sm, borderWidth: 1, borderColor: colors.line, borderRadius: radius.md },
+  kakao: { backgroundColor: '#FEE500' },
+  disabledAction: { opacity: 0.65 },
+  providerText: { color: colors.brown, fontSize: 14, fontWeight: '900' },
+  disabledProvider: { marginTop: spacing.sm, opacity: 0.55, backgroundColor: colors.surface },
+  phase: { flexDirection: 'row', justifyContent: 'center', gap: spacing.sm, marginTop: spacing.md },
+  phaseText: { color: colors.brownSoft, fontSize: 12 },
+  error: { color: colors.danger, marginTop: spacing.sm, fontSize: 11, textAlign: 'center' },
+  devActions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: spacing.lg, marginTop: spacing.sm },
+  devLink: { color: colors.brownSoft, fontSize: 10, textDecorationLine: 'underline' },
+  mockBox: { marginTop: spacing.md, padding: spacing.md, borderRadius: radius.md, backgroundColor: colors.orangeSoft },
+  mockTitle: { color: colors.brown, fontSize: 11, fontWeight: '900', textAlign: 'center' },
+  mock: { color: colors.brownSoft, marginTop: 4, fontSize: 10, lineHeight: 15, textAlign: 'center' },
+  customer: { color: colors.orange, marginTop: spacing.lg, fontSize: 13, fontWeight: '800', textAlign: 'center' },
+})
