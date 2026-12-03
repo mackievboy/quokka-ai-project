@@ -24,6 +24,7 @@ export type RootStackParamList = {
   CustomerInfo: { page: 'notifications' | 'notification-settings' | 'guide' | 'support' | 'app-info' | 'privacy' | 'terms' }
   AccountSettings: undefined
   PublicLanding: { truckId?: string; adId?: string; invalid?: boolean } | undefined
+  PickupReservation: { truckId: string }
   OwnerLogin: { intent?: 'profile' | 'owner-application' } | undefined
   OwnerRegistration: undefined
   OwnerApplicationStatus: undefined
@@ -32,11 +33,13 @@ export type RootStackParamList = {
   OwnerAdCreator: undefined
   OwnerAdReview: { draft: import('../hooks/useAppState').AdvertisementDraft }
   OwnerAdGenerating: { draft: import('../hooks/useAppState').AdvertisementDraft; attempt?: number }
-  OwnerAdResult: { draft: import('../hooks/useAppState').AdvertisementDraft; failed?: boolean }
+  OwnerAdResult: { draft: import('../hooks/useAppState').AdvertisementDraft; failed?: boolean; existingAdId?: string }
   OwnerAdDetail: { adId: string }
   OwnerProfileSettings: undefined
   UIStateGallery: undefined
   AdminDashboard: undefined
   AdminApplications: undefined
   AdminApplicationDetail: { applicationId: string }
+  AdminAdReviews: undefined
+  AdminAdReviewDetail: { reviewId: string }
 }

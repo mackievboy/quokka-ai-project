@@ -1,35 +1,52 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import { createContext, type PropsWithChildren, useContext, useEffect, useMemo, useState } from 'react'
 
-export type SocialProvider = 'kakao' | 'naver'
+import {
+  AuthProviderError,
+  createMockAuthProvider,
+  createUnavailableSupabaseAuthProvider,
+  type AuthSession,
+  type SocialProvider,
+  type TestAccount,
+} from './provider'
 
-export interface MockAccount {
-  id: string
-  displayName: string
-  provider: SocialProvider
-}
+export type { SocialProvider } from './provider'
+
+export type MockAccount = AuthSession
+export type AuthPhase = 'restoring' | 'anonymous' | 'signing-in' | 'authenticated' | 'expired' | 'error'
 
 interface AuthStateValue {
   account: MockAccount | null
   authReady: boolean
-  signIn: (provider: SocialProvider, testAccount?: 'primary' | 'secondary') => void
-  signOut: () => void
+  authPhase: AuthPhase
+  authError: string | null
+  signIn: (provider: SocialProvider, testAccount?: TestAccount, signal?: AbortSignal) => Promise<boolean>
+  signOut: () => Promise<void>
+  expireSession: () => Promise<void>
 }
 
-const MOCK_ACCOUNT_KEY = 'quokka:mock-account'
 const AuthStateContext = createContext<AuthStateValue | null>(null)
+const configuredProvider = process.env.EXPO_PUBLIC_AUTH_MODE === 'supabase'
+  ? createUnavailableSupabaseAuthProvider()
+  : createMockAuthProvider(AsyncStorage)
 
 export function AuthStateProvider({ children }: PropsWithChildren) {
   const [account, setAccount] = useState<MockAccount | null>(null)
   const [authReady, setAuthReady] = useState(false)
+  const [authPhase, setAuthPhase] = useState<AuthPhase>('restoring')
+  const [authError, setAuthError] = useState<string | null>(null)
 
   useEffect(() => {
     const restore = async () => {
       try {
-        const stored = await AsyncStorage.getItem(MOCK_ACCOUNT_KEY)
-        if (stored) setAccount(JSON.parse(stored) as MockAccount)
+        const stored = await configuredProvider.restoreSession()
+        setAccount(stored)
+        setAuthPhase(stored ? 'authenticated' : 'anonymous')
       } catch {
         // Mock 세션 복원 실패가 비로그인 소비자 탐색을 막지 않게 합니다.
+        setAccount(null)
+        setAuthPhase('error')
+        setAuthError('세션을 복원하지 못했습니다. 로그인 없이 탐색할 수 있습니다.')
       } finally {
         setAuthReady(true)
       }
@@ -40,23 +57,43 @@ export function AuthStateProvider({ children }: PropsWithChildren) {
   const value = useMemo<AuthStateValue>(() => ({
     account,
     authReady,
-    signIn: (provider, testAccount = 'primary') => {
-      const suffix = testAccount === 'secondary' ? 'b' : 'a'
-      const nextAccount: MockAccount = {
-        id: `mock-${provider}-account-${suffix}`,
-        displayName: provider === 'kakao'
-          ? `카카오 테스트 사용자 ${suffix.toUpperCase()}`
-          : `네이버 테스트 사용자 ${suffix.toUpperCase()}`,
-        provider,
+    authPhase,
+    authError,
+    signIn: async (provider, testAccount = 'primary', signal) => {
+      setAuthPhase('signing-in')
+      setAuthError(null)
+      try {
+        const nextAccount = await configuredProvider.signIn(provider, testAccount, signal)
+        if (signal?.aborted) return false
+        setAccount(nextAccount)
+        setAuthPhase('authenticated')
+        return true
+      } catch (error) {
+        if (error instanceof AuthProviderError && error.code === 'cancelled') {
+          setAuthPhase('anonymous')
+          return false
+        }
+        setAccount(null)
+        setAuthPhase('error')
+        setAuthError(error instanceof AuthProviderError && error.code === 'configuration'
+          ? '인증 설정이 준비되지 않았습니다. 개발 환경에서는 Mock 모드를 사용해 주세요.'
+          : '로그인에 실패했습니다. 잠시 후 다시 시도해 주세요.')
+        return false
       }
-      setAccount(nextAccount)
-      void AsyncStorage.setItem(MOCK_ACCOUNT_KEY, JSON.stringify(nextAccount))
     },
-    signOut: () => {
+    signOut: async () => {
       setAccount(null)
-      void AsyncStorage.removeItem(MOCK_ACCOUNT_KEY)
+      setAuthPhase('anonymous')
+      setAuthError(null)
+      await configuredProvider.signOut().catch(() => undefined)
     },
-  }), [account, authReady])
+    expireSession: async () => {
+      setAccount(null)
+      setAuthPhase('expired')
+      setAuthError('세션이 만료되었습니다. 다시 로그인해 주세요.')
+      await configuredProvider.signOut().catch(() => undefined)
+    },
+  }), [account, authError, authPhase, authReady])
 
   return <AuthStateContext.Provider value={value}>{children}</AuthStateContext.Provider>
 }

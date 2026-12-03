@@ -30,8 +30,9 @@ npm run typecheck
 npm run test:ad-validation
 npm run test:owner-state
 npm run test:pr19-regressions
+npm run test:nine-features
 npm run doctor
-npx expo export --platform android --output-dir dist/android
+npm run export:android
 ```
 
 ## Backend 연결 확인
@@ -50,16 +51,18 @@ EXPO_PUBLIC_API_BASE_URL=
 
 ## 화면 구조
 
-- `src/pages/customer`: 스플래시, 3장 온보딩, 홈, 검색·필터·빈 결과, Mock 지도·위치 권한, 푸드트럭 상세·404, 찜, 알림, 가이드, 고객센터, 앱·약관 정보
+- `src/pages/customer`: 스플래시, 3장 온보딩, 홈, 검색·필터·빈 결과, Mock 지도·위치 권한, 푸드트럭 상세·404, 픽업 예약 데모, 찜, 알림, 가이드, 고객센터, 앱·약관 정보
 - `src/pages/auth`: 세션 확인, 카카오 우선 Mock 로그인, 계정 설정, 점주 등록 3단계, 자동 승인·예외 심사·재신청
 - `src/pages/owner`: 점주 대시보드·설정, 매장 이미지·정보, 메뉴 추가·수정·삭제·정렬, 영업 일정 CRUD, AI 광고 입력·확인·생성·실패·결과 수정·저장·상세
-- `src/pages/admin`: 개발용 관리자 대시보드, 신청 목록·상세, 승인·반려·처리 실패·중복 처리 차단
+- `src/pages/admin`: 개발 전용 관리자 대시보드, 점주 신청 및 광고 심사 목록·상세, 승인·반려·처리 실패·중복 처리 차단. 운영 빌드에서는 접근 차단
 - `src/pages/landing`: 앱 내부 공유 링크와 공개 랜딩 구조 데모
+- `public/landing`: 모바일 브라우저용 반응형 HTML/CSS/JS 랜딩 Fixture. 실제 운영 데이터·배포 URL과 연결되지 않음
 - `src/components`: 버튼, 카드, 입력창, 브랜드, 푸드트럭 카드 등 공통 UI
 - `src/styles`: 컬러, 간격, 타이포그래피 등 디자인 토큰
 - `src/api`: 데모용 Mock 데이터
 - `src/api/dto`, `src/api/adapters`: 합의된 Backend DTO와 화면 도메인 변환 경계. 협의 중인 PR #16 DTO는 아직 고정하지 않음
-- `src/features/auth`: Mock 인증 세션 상태
+- `src/features/auth`: Mock 인증 세션 상태와 향후 Supabase Auth 교체를 위한 provider 경계
+- `src/features/map`: Mock 지도와 Kakao Native SDK 교체를 위한 provider 경계 및 개발 빌드 요구사항
 - `src/features/advertising`: LLM 내부 초안과 맞춘 광고 입력·결과 문구 검증 및 Unicode grapheme 계산
 - `src/features/ownerApplication`: 계정별 점주 신청 모델·Mock 저장소·자동 승인 상태 전이
 - `src/hooks`: 기존 화면 호환용 상태 facade와 앱 공통 로컬 상태
@@ -79,12 +82,15 @@ EXPO_PUBLIC_API_BASE_URL=
 - 영업 날짜·시간·위치 등록·수정·삭제
 - 매장 및 광고용 이미지 선택과 기기 내 미리보기
 - AI 광고 입력, 최종 확인, 생성 진행·실패, 결과 문구 수정, 원본 비교, 저장·상세·공유·삭제
+- 저장한 광고 재편집 및 개발용 관리자 광고 승인·반려 상태 공유
+- 픽업 날짜·시간·메뉴 수량 입력, 중복 제출 차단, 성공·오류·연결 준비 중 Fixture 상태
+- 모바일 공개 랜딩 Fixture의 공유·길찾기·앱 딥링크 구조
 - 네트워크·서버·빈 데이터·404·권한 없음·저장 성공/실패 공통 상태
 - `quokkafoodtruck://` 앱 링크 구조와 Android 공유 시트
 
 ## Mock 및 미연동 범위
 
-화면에 표시되는 푸드트럭, 메뉴, 영업 정보, 광고, 신청 내역은 모두 데모 데이터입니다. 실제 지도, 지도 검색, 소셜 OAuth, 사업자 검증, 업무 API, AI 광고 생성, 이미지 다운로드, SNS 게시 기능은 연결하지 않았습니다. 온보딩·Mock 계정·점주 신청 상태만 AsyncStorage에 보존되며, 메뉴·일정·광고 편집 상태는 앱 실행 중 로컬 상태로 동작합니다.
+화면에 표시되는 푸드트럭, 메뉴, 영업 정보, 광고, 신청 내역, 픽업 예약은 모두 데모 데이터입니다. 실제 지도, 지도 검색, 소셜 OAuth, 사업자 검증, 예약·결제 업무 API, AI 광고 생성, 이미지 다운로드, SNS 게시 기능은 연결하지 않았습니다. 온보딩·Mock 계정·점주 신청 상태만 AsyncStorage에 보존되며, 메뉴·일정·광고·예약 편집 상태는 앱 실행 중 로컬 상태로 동작합니다.
 
 점주 신청 Mock은 계정별 저장 키로 격리합니다. 입력한 대표자명·사업자번호·상호명·증빙 원본은 AsyncStorage에 저장하지 않고, 재시작 검증용 가상 사업자번호 `0000000000`, 가상 상호명, 매장 정보와 상태 이력만 저장합니다. 기존 공용 `quokka:owner-application`, `quokka:owner-status` 키는 앱 복원 시 제거합니다. 실제 서비스에서는 Backend·PostgreSQL이 사업자 정보를 암호화 저장하고 권한에 맞게 조회해야 합니다.
 
@@ -100,5 +106,17 @@ LLM 화면은 내부 초안의 `today.featured` 및 `Issue(field, code, message)
 4. 예외 시 추가 확인 → 관리자 개발 데모 → 승인/보완/반려 → 점주 신청 상태 반영
 5. 승인 상태 → 점주 대시보드 → 매장/메뉴/일정/광고 관리
 6. 광고 만들기 → 입력 확인 → 생성 진행 → 결과 수정 → 저장 → 상세/공유/삭제
+7. 푸드트럭 상세 → 픽업 예약 데모 → 날짜·시간·메뉴 선택 → Fixture 결과 확인
+
+## 모바일 랜딩 템플릿 확인
+
+정적 랜딩 Fixture는 앱과 별개로 브라우저에서 확인할 수 있습니다.
+
+```bash
+cd frontend
+python3 -m http.server 8080 --directory public/landing
+```
+
+그다음 `http://127.0.0.1:8080/`에 접속합니다. 빈 상태는 `?empty=1`로 확인할 수 있습니다. 이 템플릿은 실제 Backend, 지도 SDK 또는 운영 딥링크와 연결되지 않습니다.
 
 화면 도메인 타입은 `src/api/models.ts`, 향후 교체할 데이터 소스 경계는 `src/api/dataSources.ts`, 화면용 가상 값은 `src/api/mockData.ts`로 분리했습니다. 실제로 합의된 JSON DTO만 `src/api/dto`에 두고 `src/api/adapters`에서 화면 도메인으로 변환합니다. 공식 업무 API가 확정되기 전에는 임의 Endpoint를 구현하거나 호출하지 않습니다.

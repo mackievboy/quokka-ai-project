@@ -22,6 +22,7 @@ export function AdDetailScreen({ navigation, route }: Props) {
   return <AppScreen eyebrow="SAVED MOCK AD" title={ad.title} subtitle="로컬 상태에 저장된 데모 광고입니다.">
     <View style={styles.preview}>{ad.imageUri ? <Image source={{ uri: ad.imageUri }} style={styles.image} /> : <View style={styles.placeholder}><Text style={styles.emoji}>🐟</Text></View>}<View style={styles.overlay}><Text style={styles.title}>{ad.title}</Text><Text style={styles.promo}>{ad.promoCopy}</Text></View></View>
     <AppCard><Text style={styles.section}>게시글</Text><Text style={styles.body}>{ad.instagramCaption}</Text><Text style={styles.tags}>{ad.hashtags.join(' ')}</Text></AppCard>
+    <AppButton label="광고 문구 수정" variant="secondary" onPress={() => navigation.navigate('OwnerAdResult', { existingAdId: ad.id, draft: { featuredName: ad.featuredName, price: ad.price, description: ad.description, imageUri: ad.imageUri, tone: ad.tone, promotion: ad.promotion } })} />
     <View style={styles.row}><AppButton style={styles.button} label="링크 복사" variant="secondary" onPress={() => { void Clipboard.setStringAsync(`quokkafoodtruck://ads/${ad.id}`); Alert.alert('복사 완료', '데모 딥링크를 복사했습니다.') }} /><AppButton style={styles.button} label="Android 공유" onPress={() => void Share.share({ message: shareText })} /></View>
     <AppButton label="광고 이미지 다운로드 데모" variant="ghost" onPress={() => Alert.alert('다운로드 준비 중', '실제 이미지 파일 생성·저장은 Backend 이미지 API와 파일 권한 계약 후 연결합니다.')} />
     <AppButton label="광고 삭제" variant="ghost" onPress={() => setConfirmDelete(true)} />

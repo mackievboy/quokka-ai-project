@@ -1,5 +1,5 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { StyleSheet, Text, View } from 'react-native'
 
 import { AppButton } from '../../components/AppButton'
@@ -40,6 +40,8 @@ export function OwnerRegistrationScreen({ navigation }: Props) {
   const [description, setDescription] = useState(ownerApplication?.description ?? '')
   const [scenario, setScenario] = useState<OwnerApplicationScenario>('auto-approve')
   const [errors, setErrors] = useState<FieldErrors>({})
+  const [submitting, setSubmitting] = useState(false)
+  const submitLockRef = useRef(false)
 
   if (!account) {
     return <AppScreen title="점주 등록 신청"><StatusView tone="locked" title="카카오 로그인이 필요합니다" description="소비자 탐색은 로그인 없이 이용할 수 있고, 점주 등록은 카카오 Mock 계정 로그인 후 진행합니다." actionLabel="카카오 로그인" onAction={() => navigation.replace('OwnerLogin', { intent: 'owner-application' })} /></AppScreen>
@@ -72,6 +74,9 @@ export function OwnerRegistrationScreen({ navigation }: Props) {
   }
 
   const submit = () => {
+    if (submitLockRef.current) return
+    submitLockRef.current = true
+    setSubmitting(true)
     submitOwnerApplication({
       representativeName: representativeName.trim(),
       businessNumber,
@@ -123,7 +128,7 @@ export function OwnerRegistrationScreen({ navigation }: Props) {
         {__DEV__ ? <AppCard style={styles.devBox}><Text style={styles.devTitle}>개발 모드 · 제출 결과 시나리오</Text><Text style={styles.devText}>실제 외부 API를 호출하지 않습니다.</Text><View style={styles.chips}>{mockScenarios.map((item) => <Chip key={item.id} label={item.label} selected={scenario === item.id} onPress={() => setScenario(item.id)} />)}</View></AppCard> : null}
       </> : null}
 
-      <View style={styles.actions}>{step > 0 ? <AppButton label="이전" variant="ghost" style={styles.action} onPress={() => setStep((current) => current - 1)} /> : null}<AppButton label={step === 2 ? '검증 시작' : '다음'} style={styles.action} onPress={step === 2 ? submit : goNext} /></View>
+      <View style={styles.actions}>{step > 0 ? <AppButton disabled={submitting} label="이전" variant="ghost" style={styles.action} onPress={() => setStep((current) => current - 1)} /> : null}<AppButton loading={submitting} disabled={submitting} label={step === 2 ? '검증 시작' : '다음'} style={styles.action} onPress={step === 2 ? submit : goNext} /></View>
     </AppScreen>
   )
 }

@@ -239,7 +239,8 @@ assert.deepEqual(validateEditableAdOutput(hashMenuMockOutput), [])
 
 // 결과 화면은 검증 실패 시 저장을 즉시 중단하고, 검증한 배열을 그대로 저장합니다.
 const resultScreenSource = fs.readFileSync(path.resolve(__dirname, '../src/pages/owner/AdResultScreen.tsx'), 'utf8')
-assert.match(resultScreenSource, /if \(outputIssues\.length\) return/)
+assert.match(resultScreenSource, /if \(outputIssues\.length(?: \|\| saveLockRef\.current)?\) return/)
+assert.match(resultScreenSource, /saveLockRef\.current = true/)
 assert.match(resultScreenSource, /hashtags: parsedHashtags/)
 assert.match(resultScreenSource, /disabled=\{saveState === 'saving' \|\| outputIssues\.length > 0\}/)
 

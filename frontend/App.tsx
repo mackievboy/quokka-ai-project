@@ -5,6 +5,7 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack'
 import { StatusBar } from 'expo-status-bar'
 import * as Linking from 'expo-linking'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
+import type { ComponentProps } from 'react'
 
 import { AppStateProvider, useAppState } from './src/hooks/useAppState'
 import { isOwnerApproved } from './src/features/ownerApplication/model'
@@ -12,6 +13,8 @@ import type { CustomerTabParamList, OwnerTabParamList, RootStackParamList } from
 import { AdminApplicationsScreen } from './src/pages/admin/AdminApplicationsScreen'
 import { AdminDashboardScreen } from './src/pages/admin/AdminDashboardScreen'
 import { AdminApplicationDetailScreen } from './src/pages/admin/AdminApplicationDetailScreen'
+import { AdminAdReviewDetailScreen } from './src/pages/admin/AdminAdReviewDetailScreen'
+import { AdminAdReviewsScreen } from './src/pages/admin/AdminAdReviewsScreen'
 import { AccountSettingsScreen } from './src/pages/auth/AccountSettingsScreen'
 import { OwnerApplicationStatusScreen } from './src/pages/auth/OwnerApplicationStatusScreen'
 import { OwnerLoginScreen } from './src/pages/auth/OwnerLoginScreen'
@@ -26,6 +29,7 @@ import { CustomerSearchScreen } from './src/pages/customer/CustomerSearchScreen'
 import { OnboardingScreen } from './src/pages/customer/OnboardingScreen'
 import { SplashScreen } from './src/pages/customer/SplashScreen'
 import { TruckDetailScreen } from './src/pages/customer/TruckDetailScreen'
+import { PickupReservationScreen } from './src/pages/customer/PickupReservationScreen'
 import { AdCreatorScreen } from './src/pages/owner/AdCreatorScreen'
 import { AdDetailScreen } from './src/pages/owner/AdDetailScreen'
 import { AdGeneratingScreen } from './src/pages/owner/AdGeneratingScreen'
@@ -40,6 +44,8 @@ import { ScheduleManagementScreen } from './src/pages/owner/ScheduleManagementSc
 import { TruckManagementScreen } from './src/pages/owner/TruckManagementScreen'
 import { UIStateGalleryScreen } from './src/pages/owner/UIStateGalleryScreen'
 import { PublicLandingScreen } from './src/pages/landing/PublicLandingScreen'
+import { AppScreen } from './src/components/AppScreen'
+import { StatusView } from './src/components/StatusView'
 import { colors } from './src/styles/theme'
 
 const RootStack = createNativeStackNavigator<RootStackParamList>()
@@ -87,10 +93,24 @@ function OwnerTabNavigator() {
 
 function ApprovedSchedule() { const { ownerApplicationStatus } = useAppState(); return isOwnerApproved(ownerApplicationStatus) ? <ScheduleManagementScreen /> : <OwnerAccessRequiredScreen /> }
 function ApprovedAdCreator() { const { ownerApplicationStatus } = useAppState(); return isOwnerApproved(ownerApplicationStatus) ? <AdCreatorScreen /> : <OwnerAccessRequiredScreen /> }
+function ApprovedAdReview(props: ComponentProps<typeof AdReviewScreen>) { const { ownerApplicationStatus } = useAppState(); return isOwnerApproved(ownerApplicationStatus) ? <AdReviewScreen {...props} /> : <OwnerAccessRequiredScreen /> }
+function ApprovedAdGenerating(props: ComponentProps<typeof AdGeneratingScreen>) { const { ownerApplicationStatus } = useAppState(); return isOwnerApproved(ownerApplicationStatus) ? <AdGeneratingScreen {...props} /> : <OwnerAccessRequiredScreen /> }
+function ApprovedAdResult(props: ComponentProps<typeof AdResultScreen>) { const { ownerApplicationStatus } = useAppState(); return isOwnerApproved(ownerApplicationStatus) ? <AdResultScreen {...props} /> : <OwnerAccessRequiredScreen /> }
+function ApprovedAdDetail(props: ComponentProps<typeof AdDetailScreen>) { const { ownerApplicationStatus } = useAppState(); return isOwnerApproved(ownerApplicationStatus) ? <AdDetailScreen {...props} /> : <OwnerAccessRequiredScreen /> }
+function ApprovedOwnerProfile(props: ComponentProps<typeof OwnerProfileSettingsScreen>) { const { ownerApplicationStatus } = useAppState(); return isOwnerApproved(ownerApplicationStatus) ? <OwnerProfileSettingsScreen {...props} /> : <OwnerAccessRequiredScreen /> }
+
+function AdminDemoBlocked() {
+  return <AppScreen eyebrow="ADMIN" title="관리자 접근"><StatusView tone="locked" title="관리자 권한이 없습니다" description="관리자 데모 route는 개발 빌드에서만 사용할 수 있습니다. 실제 권한은 Backend가 검증해야 합니다." /></AppScreen>
+}
+function AdminDashboardRoute(props: ComponentProps<typeof AdminDashboardScreen>) { return __DEV__ ? <AdminDashboardScreen {...props} /> : <AdminDemoBlocked /> }
+function AdminApplicationsRoute(props: ComponentProps<typeof AdminApplicationsScreen>) { return __DEV__ ? <AdminApplicationsScreen {...props} /> : <AdminDemoBlocked /> }
+function AdminApplicationDetailRoute(props: ComponentProps<typeof AdminApplicationDetailScreen>) { return __DEV__ ? <AdminApplicationDetailScreen {...props} /> : <AdminDemoBlocked /> }
+function AdminAdReviewsRoute(props: ComponentProps<typeof AdminAdReviewsScreen>) { return __DEV__ ? <AdminAdReviewsScreen {...props} /> : <AdminDemoBlocked /> }
+function AdminAdReviewDetailRoute(props: ComponentProps<typeof AdminAdReviewDetailScreen>) { return __DEV__ ? <AdminAdReviewDetailScreen {...props} /> : <AdminDemoBlocked /> }
 
 const linking = {
   prefixes: [Linking.createURL('/'), 'quokkafoodtruck://'],
-  config: { screens: { PublicLanding: 'share/truck/:truckId', TruckDetail: 'trucks/:truckId', OwnerAdDetail: 'ads/:adId' } },
+  config: { screens: { PublicLanding: 'share/truck/:truckId', TruckDetail: 'trucks/:truckId', PickupReservation: 'pickup/:truckId', OwnerAdDetail: 'ads/:adId' } },
 }
 
 const navigationTheme = {
@@ -114,21 +134,24 @@ export default function App() {
             <RootStack.Screen name="CustomerInfo" component={CustomerInfoScreen} options={{ title: '' }} />
             <RootStack.Screen name="AccountSettings" component={AccountSettingsScreen} options={{ title: '' }} />
             <RootStack.Screen name="PublicLanding" component={PublicLandingScreen} options={{ title: '' }} />
+            <RootStack.Screen name="PickupReservation" component={PickupReservationScreen} options={{ title: '' }} />
             <RootStack.Screen name="OwnerLogin" component={OwnerLoginScreen} options={{ headerShown: false }} />
             <RootStack.Screen name="OwnerRegistration" component={OwnerRegistrationScreen} options={{ title: '' }} />
             <RootStack.Screen name="OwnerApplicationStatus" component={OwnerApplicationStatusScreen} options={{ title: '' }} />
             <RootStack.Screen name="OwnerTabs" component={OwnerTabNavigator} options={{ headerShown: false }} />
             <RootStack.Screen name="OwnerSchedule" component={ApprovedSchedule} options={{ title: '' }} />
             <RootStack.Screen name="OwnerAdCreator" component={ApprovedAdCreator} options={{ title: '' }} />
-            <RootStack.Screen name="OwnerAdReview" component={AdReviewScreen} options={{ title: '' }} />
-            <RootStack.Screen name="OwnerAdGenerating" component={AdGeneratingScreen} options={{ title: '' }} />
-            <RootStack.Screen name="OwnerAdResult" component={AdResultScreen} options={{ title: '' }} />
-            <RootStack.Screen name="OwnerAdDetail" component={AdDetailScreen} options={{ title: '' }} />
-            <RootStack.Screen name="OwnerProfileSettings" component={OwnerProfileSettingsScreen} options={{ title: '' }} />
+            <RootStack.Screen name="OwnerAdReview" component={ApprovedAdReview} options={{ title: '' }} />
+            <RootStack.Screen name="OwnerAdGenerating" component={ApprovedAdGenerating} options={{ title: '' }} />
+            <RootStack.Screen name="OwnerAdResult" component={ApprovedAdResult} options={{ title: '' }} />
+            <RootStack.Screen name="OwnerAdDetail" component={ApprovedAdDetail} options={{ title: '' }} />
+            <RootStack.Screen name="OwnerProfileSettings" component={ApprovedOwnerProfile} options={{ title: '' }} />
             <RootStack.Screen name="UIStateGallery" component={UIStateGalleryScreen} options={{ title: '' }} />
-            <RootStack.Screen name="AdminDashboard" component={AdminDashboardScreen} options={{ title: '' }} />
-            <RootStack.Screen name="AdminApplications" component={AdminApplicationsScreen} options={{ title: '' }} />
-            <RootStack.Screen name="AdminApplicationDetail" component={AdminApplicationDetailScreen} options={{ title: '' }} />
+            <RootStack.Screen name="AdminDashboard" component={AdminDashboardRoute} options={{ title: '' }} />
+            <RootStack.Screen name="AdminApplications" component={AdminApplicationsRoute} options={{ title: '' }} />
+            <RootStack.Screen name="AdminApplicationDetail" component={AdminApplicationDetailRoute} options={{ title: '' }} />
+            <RootStack.Screen name="AdminAdReviews" component={AdminAdReviewsRoute} options={{ title: '' }} />
+            <RootStack.Screen name="AdminAdReviewDetail" component={AdminAdReviewDetailRoute} options={{ title: '' }} />
           </RootStack.Navigator>
         </NavigationContainer>
       </AppStateProvider>

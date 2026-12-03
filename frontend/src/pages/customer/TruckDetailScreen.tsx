@@ -52,6 +52,7 @@ export function TruckDetailScreen({ navigation, route }: Props) {
       <View style={styles.actions}><AppButton label="외부 지도 길찾기" variant="secondary" style={styles.action} onPress={() => void openDirections()} /><AppButton label={liked ? '찜 해제' : '찜하기'} style={styles.action} onPress={() => toggleFavorite(truck.id)} /></View>
       <AppButton label="푸드트럭 공유" variant="ghost" onPress={() => void Share.share({ message: `${truck.name}\nquokkafoodtruck://trucks/${truck.id}` })} />
       <AppButton label="공개 랜딩 데모" variant="ghost" onPress={() => navigation.navigate('PublicLanding', { truckId: truck.id })} />
+      <AppButton label="픽업 예약 데모" variant="secondary" onPress={() => navigation.navigate('PickupReservation', { truckId: truck.id })} />
       <Text style={styles.mockNotice}>표시된 위치·영업 정보는 UI 확인을 위한 Mock 데이터입니다.</Text>
     </AppScreen>
   )
