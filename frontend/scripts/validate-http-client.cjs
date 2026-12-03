@@ -3,6 +3,7 @@ const http = require('node:http')
 
 const { ApiClientError, requestJson } = require('../src/api/client.ts')
 const { fetchPublicStorePage } = require('../src/api/publicRead.ts')
+const { createPublicReadPreviewModeRequester } = require('../src/features/publicReadPreview/dataSource.ts')
 
 const nativeSetTimeout = global.setTimeout
 
@@ -109,6 +110,11 @@ async function main() {
     )
     await assert.rejects(() => requestJson('/disconnect', { timeoutMs: 1_000 }), isKind('network'))
 
+    const callerAbort = new AbortController()
+    const cancelledRequest = requestJson('/slow-success-body', { timeoutMs: 1_000, signal: callerAbort.signal })
+    nativeSetTimeout(() => callerAbort.abort(), 20)
+    await assert.rejects(() => cancelledRequest, isKind('cancelled'))
+
     let requestTimer
     let requestTimerCleared = false
     const originalSetTimeout = global.setTimeout
@@ -153,6 +159,11 @@ async function main() {
 
     const publicPage = await fetchPublicStorePage({}, (path) => requestJson(path, { timeoutMs: 1_000 }))
     assert.deepEqual(publicPage, { items: [], nextCursor: null })
+
+    // Backend development 모드는 명시적인 선택에서만 실제 HTTP requester를 사용합니다.
+    const backendRequester = createPublicReadPreviewModeRequester({ mode: 'backend', development: true })
+    assert.deepEqual(await fetchPublicStorePage({}, backendRequester), { items: [], nextCursor: null })
+    await assert.rejects(() => backendRequester('/disconnect'), isKind('network'))
   } finally {
     if (previousBaseUrl === undefined) delete process.env.EXPO_PUBLIC_API_BASE_URL
     else process.env.EXPO_PUBLIC_API_BASE_URL = previousBaseUrl

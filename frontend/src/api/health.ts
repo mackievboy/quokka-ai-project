@@ -31,7 +31,7 @@ export async function checkBackendConnection(): Promise<BackendConnectionState> 
     return { state: 'reachable' }
   } catch (error) {
     if (error instanceof ApiClientError && error.kind !== 'configuration') {
-      return { state: 'unreachable', reason: error.kind }
+      return { state: 'unreachable', reason: error.kind === 'cancelled' ? 'network' : error.kind }
     }
     return { state: 'unreachable', reason: 'network' }
   }
