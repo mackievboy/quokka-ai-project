@@ -1,8 +1,8 @@
 """Quokka AI backend application entry point."""
 
 import logging
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 from fastapi import FastAPI
 
@@ -44,9 +44,13 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-def create_app(*, public_read_runtime: PublicReadRuntime | None = None) -> FastAPI:
+def create_app(
+    *,
+    public_read_runtime: PublicReadRuntime | Callable[[], PublicReadRuntime] | None = None,
+    lifespan_handler: Callable[[FastAPI], AbstractAsyncContextManager] = lifespan,
+) -> FastAPI:
     """Construct an isolated app without reading settings or opening connections."""
-    application = FastAPI(title="Quokka AI Backend", lifespan=lifespan)
+    application = FastAPI(title="Quokka AI Backend", lifespan=lifespan_handler)
     application.add_middleware(HTTPAccessMiddleware)
     application.get("/health")(health)
     if public_read_runtime is not None:

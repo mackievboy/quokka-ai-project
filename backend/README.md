@@ -1,5 +1,70 @@
 # Backend baseline
 
+## 명시적 개발용 공개 조회 앱 (2026-12-03)
+
+`app.public_read_dev:create_app` factory는 기존 제한 DB pool·`SQLPublicReadSource`·
+cursor codec을 조립하는 별도 개발 실행 경로다. 기본 `app.main:app`은 기존처럼
+공개 Router를 등록하지 않는다. 모듈 import와 factory 호출은 설정을 읽거나 DB에 연결하지 않는다.
+공개 HTTP 필드·cursor·오류 계약 및 SQL·RLS·Migration은 변경하지 않는다.
+
+앱 수명주기 시작 시 프로세스 환경변수만 읽는다. 루트 `.env`나
+`backend/.env.public-read`를 자동으로 읽지 않으며, 누락 시 기존 관리 계정이나
+가상 데이터로 대체하지 않는다. 아래 기존 변수들을 안전한 로컬 프로세스 설정으로 공급해야 한다.
+
+| 설정 | 개발 경로에서의 의미 |
+|---|---|
+| `DATABASE_URL` | 지정 개발 프로젝트 `truck-sekwon`의 제한 LOGIN. 기존 로더의 TLS 강제·비밀값 비노출 규칙 적용 |
+| `DATABASE_SSL_ROOT_CERT` | 필요한 공개 CA 경로. 생략/`system`이면 시스템 신뢰 저장소 사용 |
+| `DATABASE_POOL_MAX_SIZE` | 기존 범위 1~20, 기본 5 |
+| `DATABASE_CONNECT_TIMEOUT_SECONDS` | 기존 기본 10초. 이 경로에서는 pool 생성·SELECT 1·역할 사전 검증을 합친 시작 제한 시간과 pool 종료 제한 시간으로도 사용 |
+| `DATABASE_COMMAND_TIMEOUT_SECONDS` | 기존 DB 명령 제한 시간, 기본 5초 |
+| `PUBLIC_READ_CURSOR_KEY_BASE64` | JWT와 독립적으로 안전하게 공급한 기존 규격의 키. 자동 생성·fallback 없음 |
+| `PUBLIC_READ_CURSOR_ENVIRONMENT`, `PUBLIC_READ_CURSOR_KEY_VERSION` | 같은 환경에서 일치시킬 명시적 환경·키 버전 |
+| `LOG_LEVEL` | 기존 로그 수준 설정, 기본 INFO |
+
+실제 URL·비밀번호·키를 명령 인자, 채팅, Git 또는 로그에 넣지 않는다.
+아래 명령은 Backend 디렉터리에서 실행하는 **준비된 진입점의 사용 예**이며 이번 작업에서
+실제 서버를 실행하지 않았다. Windows/Linux 모두 본인의 Python 3.12 환경 경로를 사용한다.
+
+```powershell
+cd backend
+.venv/python312-env/Scripts/python.exe -m uvicorn app.public_read_dev:create_app --factory --host 127.0.0.1 --port 8000 --log-config uvicorn-log-config.json --no-access-log
+```
+
+프로젝트 불일치는 DB 연결 전에 거부한다. 연결은 기존 `open_database`의 검증 TLS와
+읽기 전용 SELECT 1을 사용한다. 이후 repeatable-read/read-only transaction에서 기존
+`audit_public_reader`로 실제 LOGIN·상속·RLS/FORCE·컬럼 권한 등을 검증한 뒤에만
+`PublicReadRuntime`을 준비한다. 일반 관리자 pool을 별도로 만들지 않는다.
+역할 사전 검증은 실제 RLS 정책의 모든 분기·함수 경로 검증을 대신하지 않는다.
+
+Router는 앱 생성 시 한 번 등록하고 각 요청에서 그 앱 수명주기의 runtime을 얻는다.
+runtime 준비 전·종료 후에는 기존 `SERVICE_UNAVAILABLE` 503/no-store로 처리한다.
+요청마다 SQL 공급자의 기존 권한 검증을 다시 수행한다. 요청 시간에는 설정 파일이나 키를 다시 읽지 않는다.
+시작 실패·취소 및 종료 때 runtime 참조를 먼저 비우고 pool을 닫으며, pool 종료 지연·실패·취소는
+기존 `close_database`의 강제 정리 규칙을 따른다. 연결 생성 중의 실패·취소 정리는 `open_database`가 맡는다.
+같은 앱을 다시 시작해도 Router가 중복 등록되지 않고 runtime·pool은 수명주기별로 새로 준비된다.
+
+source 제한 시간은 기존 기본 5초를 유지한다. Python에서 factory를 직접 호출할 때만
+`create_app(source_timeout=...)`로 유한 양수 값을 명시할 수 있다. SQL pool 획득 대기는
+source 제한 시간과 DB 연결 제한 시간 중 작은 값으로 제한한다.
+이 값들은 Frontend·Gateway·DB의 최종 timeout budget 합의가 아니다.
+시작 실패는 비밀값 없는 설정 오류 또는 일반 DB 검증 오류로 처리하며 취소는 전파한다.
+
+신규 검증은 `tests/test_public_read_dev.py`와 `tests/test_public_read_sql_lifecycle.py`다.
+가상 설정·pool·SQL reader로 앱 조립, 시작/종료·재시작·인스턴스 격리, 역할 거부,
+timeout·취소·트랜잭션/lease 반환·pool 재사용, 기존 DTO·0/null/false·cursor·404 우선·503/500을 확인한다.
+실제 SQL 실행이나 실제 DB rollback/RLS 동작 검증을 의미하지 않는다.
+2026-12-03 Python 3.12.10의 `backend/scripts/check.py`에서 Backend 205개
+(기존 183 + 신규 22), ComfyUI Mock 7개와 `pip check`가 통과했다.
+기존 TestClient deprecation 경고는 남아 있다.
+
+목적·영향 범위는 Backend 앱 조립·Router 내부 runtime 조회·로컬 실행·서비스 단위 테스트다.
+공개 API 소비자인 Frontend의 JSON 계약과 다른 pipeline 구현에는 변경이 없다.
+Backend/Supabase 담당자는 자원 수명주기·권한 검증을, 후속 Infra 리뷰에서는
+배포 환경 자격증명·cursor 키 공급과 timeout·외부 HTTPS·로그를 확인한다.
+공용 문서·환경 예시·배포 설정·다른 서비스는 수정하지 않는다.
+실제 개발 DB 접속·외부 API 공개·GCP 배포·Frontend/Hermes 통합 검증은 별도로 진행해야 한다.
+
 ## 공개 DB 준비 후보 (2026-12-02)
 
 사용자가 `truck-sekwon` (`dqigijwlalqspzffvrfh`)을 개발 전용으로 확정했다.

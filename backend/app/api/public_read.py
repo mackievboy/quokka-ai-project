@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
 from uuid import UUID
@@ -245,14 +246,23 @@ async def database_page(runtime, operation, *, query=None, store_id=None, limit=
         raise ReadSourceUnavailable() from None
 
 
-def create_public_read_router(runtime: PublicReadRuntime) -> APIRouter:
+def create_public_read_router(
+    runtime: PublicReadRuntime | Callable[[], PublicReadRuntime],
+) -> APIRouter:
     """Register only after explicit injection; this does not finalize PR #20."""
     router = APIRouter(route_class=PublicReadRoute, tags=["public-read-candidate"])
     errors = {code: {"model": ErrorResponse} for code in (400, 404, 500, 503)}
 
+    def current_runtime() -> PublicReadRuntime:
+        current = runtime() if callable(runtime) else runtime
+        if not isinstance(current, PublicReadRuntime):
+            raise ReadSourceUnavailable()
+        return current
+
     @router.get("/stores", response_model=Page[StoreSummary], responses=errors,
                 openapi_extra=query_documentation(*QUERY_SCHEMAS))
     async def stores(request: Request):
+        runtime = current_runtime()
         values = parameters(request, {"q", "category", "region", "open_now", "sort",
                                       "latitude", "longitude", "limit", "cursor"})
         query = list_query(values)
@@ -276,6 +286,7 @@ def create_public_read_router(runtime: PublicReadRuntime) -> APIRouter:
     @router.get("/stores/{store_id}", response_model=DetailResponse, responses=errors,
                 openapi_extra=query_documentation("latitude", "longitude", store_path=True))
     async def store_detail(request: Request):
+        runtime = current_runtime()
         values = parameters(request, {"latitude", "longitude"})
         origin = coordinates(values)
         identity = store_uuid(request.path_params["store_id"])
@@ -291,6 +302,7 @@ def create_public_read_router(runtime: PublicReadRuntime) -> APIRouter:
     @router.get("/stores/{store_id}/menus", response_model=Page[PublicMenu], responses=errors,
                 openapi_extra=query_documentation("limit", "cursor", store_path=True))
     async def menus(request: Request):
+        runtime = current_runtime()
         values = parameters(request, {"limit", "cursor"})
         limit = page_limit(values)
         identity = store_uuid(request.path_params["store_id"])
