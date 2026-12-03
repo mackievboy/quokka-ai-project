@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
-from typing import Literal, Protocol
+from typing import AsyncContextManager, Literal, Protocol, runtime_checkable
 from uuid import UUID
 
 from app.core.cursor import CursorCodec, CursorScope, InvalidCursor, conditions_digest
@@ -98,9 +98,24 @@ class PublicReadSource(Protocol):
         ...
 
 
+class PublicReadPageReader(Protocol):
+    metadata: PublicReadSnapshot
+    parent_exists: bool
+
+    async def snapshot(self, position: tuple | None) -> PublicReadSnapshot: ...
+    async def menus(self, position: tuple | None) -> tuple[Menu, ...]: ...
+
+
+@runtime_checkable
+class PublicReadPageSource(Protocol):
+    def open(self, request: PublicReadRequest) -> AsyncContextManager[PublicReadPageReader]:
+        """One bounded page in one transaction; only verified positions cross in."""
+        ...
+
+
 @dataclass(frozen=True)
 class PublicReadRuntime:
-    source: PublicReadSource
+    source: PublicReadSource | PublicReadPageSource
     cursor_codec: CursorCodec
     source_timeout: float = 5.0
 
@@ -120,8 +135,12 @@ def public_store(snapshot: PublicReadSnapshot, store_id: UUID) -> Store:
 def menu_page(store: Store, catalog_version: str, limit: int, codec: CursorCodec,
               cursor: str | None) -> tuple[tuple[Menu, ...], str | None]:
     """Caller checks the public parent before attempting cursor validation."""
+    return menu_page_for_store(store.id, store.menus, catalog_version, limit, codec, cursor)
+
+
+def menu_cursor(store_id: UUID, catalog_version: str, limit: int, codec: CursorCodec, cursor: str | None):
     scope = CursorScope("/stores/{store_id}/menus", catalog_version,
-                        conditions_digest({"limit": limit}), str(store.id))
+                        conditions_digest({"limit": limit}), str(store_id))
     continuation = codec.decode(cursor, scope) if cursor is not None else None
     position = continuation.position if continuation else None
     if position is not None:
@@ -131,7 +150,14 @@ def menu_page(store: Store, catalog_version: str, limit: int, codec: CursorCodec
                 raise InvalidCursor()
         except (ValueError, TypeError, AttributeError):
             raise InvalidCursor() from None
-    menus = [m for m in store.menus if m.public and m.selling and not m.deleted]
+    return scope, continuation
+
+
+def menu_page_for_store(store_id: UUID, supplied: tuple[Menu, ...], catalog_version: str,
+                        limit: int, codec: CursorCodec, cursor: str | None):
+    scope, continuation = menu_cursor(store_id, catalog_version, limit, codec, cursor)
+    position = continuation.position if continuation else None
+    menus = [m for m in supplied if m.public and m.selling and not m.deleted]
     if (any(not isinstance(m.id, UUID) or type(m.display_order) is not int
             or not 0 <= m.display_order <= 10**16 for m in menus)
             or len({m.id for m in menus}) != len(menus)):

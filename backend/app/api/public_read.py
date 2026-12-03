@@ -17,9 +17,10 @@ from app.core.cursor import InvalidCursor, MAX_CURSOR_LENGTH
 from app.schemas.public_read import (Category, DetailResponse, ErrorResponse, Page, PublicMenu,
     StoreSummary, detail_dto, menu_dto, region_ref, summary_dto)
 from app.services.public_read import (InvalidQuery, InvalidReadData, ReadItem, ReadQuery,
-    distance_m, list_stores, read_state)
+    _validate_key, distance_m, list_stores, read_state)
 from app.services.public_read_source import (PublicReadRequest, PublicReadRuntime, PublicReadSnapshot,
-    ReadSourceUnavailable, StoreNotFound, menu_page, public_store)
+    PublicReadPageSource, ReadSourceUnavailable, StoreNotFound, menu_cursor, menu_page,
+    menu_page_for_store, public_store)
 
 logger = logging.getLogger(__name__)
 
@@ -186,6 +187,11 @@ async def snapshot_at_request(runtime: PublicReadRuntime, operation: str, *,
         snapshot = await asyncio.wait_for(runtime.source.snapshot(intent), timeout=runtime.source_timeout)
     except TimeoutError:
         raise ReadSourceUnavailable() from None
+    validate_snapshot(snapshot, store_id)
+    return snapshot, now
+
+
+def validate_snapshot(snapshot: PublicReadSnapshot, store_id: UUID | None = None) -> None:
     if not isinstance(snapshot, PublicReadSnapshot):
         raise InvalidReadData("Invalid source response.")
     snapshot.validate()
@@ -198,7 +204,45 @@ async def snapshot_at_request(runtime: PublicReadRuntime, operation: str, *,
     for region in snapshot.catalog.regions:
         if snapshot.catalog.enabled(region.code):
             region_ref(region.code, snapshot)
-    return snapshot, now
+
+
+async def database_page(runtime, operation, *, query=None, store_id=None, limit=None, values=None):
+    """HTTP owns validation/cursor secrets; SQL sees only validated key positions."""
+    now = runtime.cursor_codec.clock()
+    intent = PublicReadRequest(operation, now, store_id, query, limit)
+    codec = replace(runtime.cursor_codec, clock=lambda: now)
+    try:
+        async with asyncio.timeout(runtime.source_timeout):
+            async with runtime.source.open(intent) as reader:
+                validate_snapshot(reader.metadata)
+                version = reader.metadata.catalog.version
+                if operation == "menus":
+                    if not reader.parent_exists:
+                        raise StoreNotFound()
+                    cursor = cursor_value(values)
+                    _, continuation = menu_cursor(store_id, version, limit, codec, cursor)
+                    supplied = await reader.menus(continuation.position if continuation else None)
+                    return menu_page_for_store(store_id, supplied, version, limit, codec, cursor)
+                position = None
+                if operation == "list":
+                    if query.category is not None and query.category not in reader.metadata.category_names:
+                        raise QueryError("category")
+                    try:
+                        reader.metadata.catalog.matches(None, query.region)
+                    except InvalidQuery:
+                        raise QueryError("region") from None
+                    cursor = cursor_value(values)
+                    continuation = codec.decode(cursor, query.scope(version)) if cursor is not None else None
+                    if continuation:
+                        _validate_key(continuation.position, query.sort)
+                        position = continuation.position
+                snapshot = await reader.snapshot(position)
+                validate_snapshot(snapshot, store_id)
+                if snapshot.catalog.version != version:
+                    raise InvalidReadData("Inconsistent source catalog.")
+                return snapshot, now
+    except TimeoutError:
+        raise ReadSourceUnavailable() from None
 
 
 def create_public_read_router(runtime: PublicReadRuntime) -> APIRouter:
@@ -213,7 +257,10 @@ def create_public_read_router(runtime: PublicReadRuntime) -> APIRouter:
                                       "latitude", "longitude", "limit", "cursor"})
         query = list_query(values)
         cursor = cursor_value(values)
-        snapshot, now = await snapshot_at_request(runtime, "list", query=query)
+        if isinstance(runtime.source, PublicReadPageSource):
+            snapshot, now = await database_page(runtime, "list", query=query, values=values)
+        else:
+            snapshot, now = await snapshot_at_request(runtime, "list", query=query)
         if query.category is not None and query.category not in snapshot.category_names:
             raise QueryError("category")
         try:
@@ -232,7 +279,10 @@ def create_public_read_router(runtime: PublicReadRuntime) -> APIRouter:
         values = parameters(request, {"latitude", "longitude"})
         origin = coordinates(values)
         identity = store_uuid(request.path_params["store_id"])
-        snapshot, now = await snapshot_at_request(runtime, "detail", store_id=identity)
+        if isinstance(runtime.source, PublicReadPageSource):
+            snapshot, now = await database_page(runtime, "detail", store_id=identity)
+        else:
+            snapshot, now = await snapshot_at_request(runtime, "detail", store_id=identity)
         store = public_store(snapshot, identity)
         state = read_state(store, now)
         item = ReadItem(store, state, distance_m(origin if origin[0] is not None else None, state.location))
@@ -244,6 +294,9 @@ def create_public_read_router(runtime: PublicReadRuntime) -> APIRouter:
         values = parameters(request, {"limit", "cursor"})
         limit = page_limit(values)
         identity = store_uuid(request.path_params["store_id"])
+        if isinstance(runtime.source, PublicReadPageSource):
+            selected, next_cursor = await database_page(runtime, "menus", store_id=identity, limit=limit, values=values)
+            return Page[PublicMenu](items=tuple(menu_dto(menu, identity) for menu in selected), next_cursor=next_cursor)
         snapshot, now = await snapshot_at_request(runtime, "menus", store_id=identity, limit=limit)
         store = public_store(snapshot, identity)  # Before even validating a malformed cursor.
         selected, next_cursor = menu_page(store, snapshot.catalog.version, limit,
