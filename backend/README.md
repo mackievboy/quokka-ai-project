@@ -1,5 +1,73 @@
 # Backend baseline
 
+## 개발 설정 공급과 실제 DB 검증 (2026-12-03)
+
+이 PC에서 기존 Git 제외 `backend/.env.public-read`의 지정 개발 프로젝트·제한 LOGIN·CA 경로와
+보호된 ACL을 확인했다. 별도 Git 제외 `backend/.env.public-read-runtime`에 OS 난수 기반 32바이트
+cursor 키와 `local-development`/`local-v1`을 준비했다. 새 파일은 값을 쓰기 전에 현재 사용자만
+접근하도록 ACL을 제한했다. JWT 설정에서 키를 가져오지 않았으며 기존 환경 파일·계정은 변경하지 않았다.
+이 로컬 label·키는 GCP/운영 환경 공급·회전 정책의 합의를 의미하지 않는다.
+
+`scripts/check_public_read_runtime.py`는 두 파일을 **명시적으로** 읽고, 검증한 DB·cursor 설정만
+프로세스 환경에 공급한다. 파일의 `${...}` 치환을 하지 않고, 상속된 관리자 DB 설정이나 cursor
+설정이 섞이지 않도록 해당 이름들은 제거 후 명시적 파일 값으로 대체한다. CA 상대 경로는 DB 설정
+파일 기준의 절대 경로로 바꾼다. factory 자체의 프로세스 환경 전용 동작은 그대로 유지한다.
+설정 파일·비밀값·DB 응답·cursor·원문 예외를 출력하지 않으며 실패는 고정 코드로 반환한다.
+
+저장소 루트에서 읽기 전용 통합 검증:
+
+```powershell
+backend/.venv/python312-env/Scripts/python.exe backend/scripts/check_public_read_runtime.py --database-env-file backend/.env.public-read --cursor-env-file backend/.env.public-read-runtime
+```
+
+이 명령은 실제 factory의 lifespan·제한 계정·TLS·SQL source와 프로세스 내부 HTTP client를 사용한다.
+외부 HTTP socket을 열지 않으며 Migration·Seed·관리 계정·DML·SET ROLE을 실행하지 않는다.
+최대 한 연결의 pool로 제한하여 연결 누수를 여분 연결로 숨기지 않게 하고, 목록은 최대 100페이지로 제한한다.
+기존 가상 Seed가 있어야 성공한다. `pg_sleep(10)`을 실행한 자신의 읽기 전용 요청만 timeout/취소하고
+transaction 정리·다음 SQL/API 성공·종료 후 닫힌 pool을 확인한다. 타인의 세션을 취소하지 않는다.
+
+준비한 설정으로 loopback 개발 서버를 **명시적으로 실행할 경우에만** `--serve`를 붙인다.
+이 경우에도 기존 Uvicorn 정제 로그 설정과 `--no-access-log`를 사용한다.
+
+```powershell
+backend/.venv/python312-env/Scripts/python.exe backend/scripts/check_public_read_runtime.py --database-env-file backend/.env.public-read --cursor-env-file backend/.env.public-read-runtime --serve
+```
+
+이번 작업에서는 위 서버 실행 옵션을 사용하지 않았다. 설정 파일은 자동 생성·교체·회전하지 않으며
+다른 개발 PC에서는 해당 사용자의 안전한 관리 경로로 별도 공급해야 한다.
+
+### 실제 확인 결과와 구분
+
+- 지정 개발 Supabase: factory 시작의 실제 제한 LOGIN 사전 검증, 인증서·호스트명 검증 TLS,
+  공개 목록/상세·메뉴, 메뉴 cursor 2페이지, 비공개/자격 없음/삭제 부모의 404, 입력/cursor 오류,
+  실제 SQL timeout→503·호출자 취소 후 단일 pool 재사용, 종료 후 pool 폐쇄를 확인했다.
+- 현재 원격 가상 데이터의 공개 매장은 1개라 목록은 1페이지다. 원격 목록 cursor의 다음 페이지와
+  공개 철회는 수행하지 않았으며, 아래 격리 DB의 검증 결과와 구분한다. 원격 데이터·정책은 변경하지 않았다.
+- `pg_stat_ssl`은 PostgreSQL이 보는 연결 구간의 상태다. 최초 점검에서는 이 값이 false라 중단했으나,
+  실제 asyncpg 클라이언트 transport에서 TLS 연결·CERT_REQUIRED·check_hostname을 확인했다.
+  점검기는 클라이언트 구간을 직접 검사하고 PostgreSQL 값(false)은 별도 metadata로 기록한다.
+  asyncpg 0.31의 내부 transport를 사용하는 진단이므로 드라이버 변경 시 재검증해야 하며,
+  PostgreSQL 쪽 연결 구간의 보안 구성은 배포/Infra 후속 확인 대상이다. 검증 TLS를 비활성화하지 않았다.
+- 임시 localhost PostgreSQL 17.12: 기존 SQL/RLS·목록 73페이지 대조와 함께 실제 개발용 factory의
+  목록 cursor 연결·메뉴 cursor·공개 부모 철회/복구·실제 SQL timeout/취소·단일 pool 재사용/폐쇄를 통과했다.
+  이 추가 경로는 짧은 수명의 localhost 인증서로 실제 TLS를 사용한다. 지정 프로젝트 guard만 해당 새
+  loopback host/port/reader/database로 한정해 테스트 안에서 대체하며, 실제 앱의 프로젝트 guard는 바꾸지 않는다.
+  기존 검사 경로의 관리자/기초 SQL 연결은 기존처럼 localhost TCP다. 검사 후 서버를 종료하고 TLS 개인 키를 삭제한다.
+- Python 3.12.10에서 공식 `scripts/check.py`: Backend 213개(기존 205 + 신규 8), ComfyUI Mock 7개,
+  `pip check` 통과. 신규 설정 공급 테스트는 가상 값만 사용하고 실제 DB 검사는 공식 단위 검사에 자동 포함하지 않는다.
+  기존 TestClient deprecation 경고는 남아 있다.
+
+로컬 실제 DB 검증 재현 명령은 기존과 같다.
+
+```powershell
+backend/.venv/python312-env/Scripts/python.exe backend/scripts/test_public_read_postgres.py --bin-dir backend/.venv/public-read-postgres/pgsql/bin
+```
+
+변경 목적·영향은 Backend 개발 설정 공급·검증 도구·로컬 테스트다. 공통 계약·공용 파일·SQL·RLS·
+다른 pipeline·의존성은 변경하지 않았다. Backend/Supabase 담당자는 제한 계정과 검증 범위를 검토하고,
+Infra와는 배포 환경의 키/자격증명 공급·TLS 연결 경로·timeout·외부 HTTPS/로그를 후속 협의한다.
+GCP 배포·외부 API 공개·Frontend/Android 실기기 통합은 이번 검증에 포함하지 않는다.
+
 ## 명시적 개발용 공개 조회 앱 (2026-12-03)
 
 `app.public_read_dev:create_app` factory는 기존 제한 DB pool·`SQLPublicReadSource`·

@@ -22,6 +22,62 @@ from app.security.public_read_db import audit_public_reader, verify_fixture_visi
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def create_local_tls_material(folder: Path) -> Path:
+    """Short-lived localhost certificate, never a replacement for Supabase's CA."""
+    from datetime import datetime, timedelta, timezone
+    from ipaddress import ip_address
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    now = datetime.now(timezone.utc)
+    certificate = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+        .public_key(key.public_key()).serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost"), x509.IPAddress(ip_address("127.0.0.1"))]), critical=False)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256()))
+    private = folder / "server.key"
+    descriptor = os.open(private, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "wb") as stream:
+        stream.write(key.private_bytes(serialization.Encoding.PEM,
+            serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()))
+    public = folder / "server.crt"
+    public.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+    return public
+
+
+async def check_development_factory(admin, options, certificate):
+    """Exercise the actual app/pool/TLS; only the local project guard is substituted."""
+    import base64
+    from urllib.parse import quote
+    from unittest.mock import patch
+    from app.public_read_dev import create_app
+    from check_public_read_runtime import process_environment, verify_application
+    assert options["host"] == "127.0.0.1"
+    environment = dict(os.environ)
+    environment.update({
+        "DATABASE_URL": f"postgresql://quokka_public_reader:{quote(options['password'], safe='')}@127.0.0.1:{options['port']}/postgres",
+        "DATABASE_SSL_ROOT_CERT": str(certificate), "DATABASE_POOL_MAX_SIZE": "1",
+        "DATABASE_CONNECT_TIMEOUT_SECONDS": "10", "DATABASE_COMMAND_TIMEOUT_SECONDS": "5",
+        "PUBLIC_READ_CURSOR_KEY_BASE64": base64.b64encode(secrets.token_bytes(32)).decode("ascii"),
+        "PUBLIC_READ_CURSOR_ENVIRONMENT": "isolated-local-test", "PUBLIC_READ_CURSOR_KEY_VERSION": "v1",
+        "LOG_LEVEL": "WARNING",
+    })
+    # Production remains pinned to its designated project. This test substitutes
+    # only that coordinate guard for this newly-created loopback cluster.
+    def local_coordinates(settings):
+        return (settings.host == "127.0.0.1" and settings.port == options["port"]
+                and settings.user == "quokka_public_reader" and settings.database == "postgres")
+    with process_environment(environment), patch("app.public_read_dev.matches_development_project", local_coordinates):
+        result = await verify_application(create_app(source_timeout=1), admin=admin)
+    assert result["list_cursor_continuation_exercised"]
+    print("PASS: actual development factory with verified localhost TLS, list/menu cursors and private parents", flush=True)
+    print("PASS: committed local revocation/restore, real SQL timeout/caller cancellation, single-connection pool reuse/shutdown", flush=True)
+
+
 async def check_sql_http_source(admin, options):
     """Compare real SQL HTTP pages against the canonical complete-snapshot code."""
     from datetime import datetime, timedelta, timezone
@@ -157,7 +213,7 @@ async def check_sql_http_source(admin, options):
         await pool.close()
 
 
-async def run_database_checks(port: int, password: str) -> None:
+async def run_database_checks(port: int, password: str, certificate: Path) -> None:
     options = dict(host="127.0.0.1", port=port, database="postgres", password=password, ssl=False)
     admin = await asyncpg.connect(user="postgres", **options)
     reader = None
@@ -250,6 +306,7 @@ async def run_database_checks(port: int, password: str) -> None:
                 raise AssertionError("Conflicting reapplication was accepted")
         print("PASS: migration/seed collisions fail without overwriting existing data", flush=True)
         await check_sql_http_source(admin, options)
+        await check_development_factory(admin, options, certificate)
     finally:
         if reader is not None:
             await reader.close()
@@ -293,10 +350,14 @@ def main() -> int:
                  "--pwfile", pwfile, "--encoding=UTF8", "--no-locale"])
         print("Temporary PostgreSQL cluster initialized.", flush=True)
         pwfile.unlink()
+        certificate = create_local_tls_material(folder)
+        with (data / "postgresql.conf").open("a", encoding="utf-8") as configuration:
+            configuration.write("\nssl = on\nssl_cert_file = '" + certificate.as_posix().replace("'", "''")
+                + "'\nssl_key_file = '" + (folder / "server.key").as_posix().replace("'", "''") + "'\n")
         started = True  # Always attempt cleanup if startup partly succeeds.
         command([pgctl, "-D", data, "-l", logfile, "-w", "-t", "15", "-o", f"-h 127.0.0.1 -p {port}", "start"])
         print("Temporary PostgreSQL listening on localhost only.", flush=True)
-        asyncio.run(run_database_checks(port, password))
+        asyncio.run(run_database_checks(port, password, certificate))
         return 0
     except Exception as error:
         import traceback
@@ -310,6 +371,9 @@ def main() -> int:
         if started:
             command([pgctl, "-D", data, "-w", "-t", "15", "stop", "-m", "fast"])
             print("Temporary localhost PostgreSQL stopped.", flush=True)
+        private_key = folder / "server.key"
+        if private_key.exists():
+            private_key.unlink()
 
 
 if __name__ == "__main__":
