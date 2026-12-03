@@ -1,3 +1,5 @@
+import { useNavigation } from '@react-navigation/native'
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { useState } from 'react'
 import { StyleSheet, Text, View } from 'react-native'
 
@@ -6,6 +8,7 @@ import { AppCard } from '../../components/AppCard'
 import { AppScreen } from '../../components/AppScreen'
 import { SkeletonCard } from '../../components/SkeletonCard'
 import { StatusView } from '../../components/StatusView'
+import type { RootStackParamList } from '../../navigation/types'
 import { colors, spacing } from '../../styles/theme'
 
 const states = ['loading', 'network', 'server', 'empty', 'not-found', 'permission', 'saving', 'saved', 'failed'] as const
@@ -23,11 +26,13 @@ const copy: Record<Exclude<DemoState, 'loading'>, { title: string; description: 
 }
 
 export function UIStateGalleryScreen() {
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
   const [state, setState] = useState<DemoState>('loading')
   return <AppScreen eyebrow="DEVELOPMENT ONLY" title="공통 상태 UI" subtitle="실제 오류를 발생시키지 않고 모든 세부 상태를 확인합니다.">
+    {__DEV__ ? <AppCard><Text style={styles.label}>공개 조회 후보 UI</Text><Text style={styles.description}>실제 API를 호출하지 않고 목록·상세·메뉴와 오류·pagination 상태를 확인합니다.</Text><AppButton label="공개 매장 조회 미리보기" variant="secondary" onPress={() => navigation.navigate('PublicReadPreview')} /></AppCard> : null}
     <View style={styles.buttons}>{states.map((item) => <AppButton key={item} style={styles.button} variant={state === item ? 'primary' : 'ghost'} label={item} onPress={() => setState(item)} />)}</View>
     {state === 'loading' ? <AppCard><Text style={styles.label}>Skeleton loading</Text><SkeletonCard /><SkeletonCard /></AppCard> : <StatusView {...copy[state]} actionLabel={['network', 'server', 'failed'].includes(state) ? '다시 시도' : undefined} onAction={['network', 'server', 'failed'].includes(state) ? () => setState('loading') : undefined} />}
   </AppScreen>
 }
 
-const styles = StyleSheet.create({ buttons: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }, button: { minHeight: 42, paddingHorizontal: spacing.md }, label: { color: colors.brown, marginBottom: spacing.md, fontWeight: '900' } })
+const styles = StyleSheet.create({ buttons: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }, button: { minHeight: 42, paddingHorizontal: spacing.md }, label: { color: colors.brown, marginBottom: spacing.sm, fontWeight: '900' }, description: { color: colors.brownSoft, marginBottom: spacing.md, fontSize: 12, lineHeight: 18 } })
