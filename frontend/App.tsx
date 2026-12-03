@@ -47,7 +47,7 @@ const RootStack = createNativeStackNavigator<RootStackParamList>()
 const CustomerTabs = createBottomTabNavigator<CustomerTabParamList>()
 const OwnerTabs = createBottomTabNavigator<OwnerTabParamList>()
 
-const tabScreenOptions = ({ route }: { route: { name: string } }) => ({
+const ownerTabScreenOptions = ({ route }: { route: { name: string } }) => ({
   headerShown: false,
   tabBarActiveTintColor: colors.orange,
   tabBarInactiveTintColor: colors.brownSoft,
@@ -62,9 +62,36 @@ const tabScreenOptions = ({ route }: { route: { name: string } }) => ({
   },
 })
 
+const customerTabScreenOptions = ({ route }: { route: { name: string } }) => ({
+  headerShown: false,
+  tabBarActiveTintColor: colors.brown,
+  tabBarInactiveTintColor: colors.inkMuted,
+  tabBarHideOnKeyboard: true,
+  tabBarStyle: {
+    height: 72,
+    paddingTop: 8,
+    paddingBottom: 9,
+    borderTopWidth: 1,
+    borderTopColor: colors.line,
+    backgroundColor: colors.paper,
+  },
+  tabBarItemStyle: { minHeight: 52 },
+  tabBarLabelStyle: { fontSize: 10, fontWeight: '700' as const, letterSpacing: -0.1 },
+  tabBarIcon: ({ color, size, focused }: { color: string; size: number; focused: boolean }) => {
+    const icons: Record<string, [keyof typeof MaterialCommunityIcons.glyphMap, keyof typeof MaterialCommunityIcons.glyphMap]> = {
+      CustomerHome: ['home-outline', 'home'],
+      CustomerMap: ['map-marker-outline', 'map-marker'],
+      CustomerFavorites: ['heart-outline', 'heart'],
+      CustomerProfile: ['account-outline', 'account'],
+    }
+    const pair = icons[route.name] ?? ['circle-outline', 'circle']
+    return <MaterialCommunityIcons name={focused ? pair[1] : pair[0]} size={Math.min(size, 23)} color={color} />
+  },
+})
+
 function CustomerTabNavigator() {
   return (
-    <CustomerTabs.Navigator screenOptions={tabScreenOptions}>
+    <CustomerTabs.Navigator screenOptions={customerTabScreenOptions}>
       <CustomerTabs.Screen name="CustomerHome" component={CustomerHomeScreen} options={{ title: '홈' }} />
       <CustomerTabs.Screen name="CustomerMap" component={CustomerMapScreen} options={{ title: '지도' }} />
       <CustomerTabs.Screen name="CustomerFavorites" component={CustomerFavoritesScreen} options={{ title: '찜' }} />
@@ -77,7 +104,7 @@ function OwnerTabNavigator() {
   const { ownerApplicationStatus } = useAppState()
   if (!isOwnerApproved(ownerApplicationStatus)) return <OwnerAccessRequiredScreen />
   return (
-    <OwnerTabs.Navigator screenOptions={tabScreenOptions}>
+    <OwnerTabs.Navigator screenOptions={ownerTabScreenOptions}>
       <OwnerTabs.Screen name="OwnerDashboard" component={OwnerDashboardScreen} options={{ title: '홈' }} />
       <OwnerTabs.Screen name="OwnerTruck" component={TruckManagementScreen} options={{ title: '매장' }} />
       <OwnerTabs.Screen name="OwnerMenu" component={MenuManagementScreen} options={{ title: '메뉴' }} />
