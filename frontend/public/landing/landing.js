@@ -65,9 +65,6 @@ if (!data) {
     list.append(message)
   }
 
-  const reservationLink = document.querySelector('#reservation-link')
-  reservationLink.href = `quokkafoodtruck://pickup/${encodeURIComponent(data.id)}`
-
   document.querySelector('#map-button').addEventListener('click', () => {
     window.location.href = `geo:0,0?q=${encodeURIComponent(data.area)}`
   })

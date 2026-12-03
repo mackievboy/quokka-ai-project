@@ -30,7 +30,6 @@ import { OnboardingScreen } from './src/pages/customer/OnboardingScreen'
 import { PublicReadPreviewScreen } from './src/pages/customer/PublicReadPreviewScreen'
 import { SplashScreen } from './src/pages/customer/SplashScreen'
 import { TruckDetailScreen } from './src/pages/customer/TruckDetailScreen'
-import { PickupReservationScreen } from './src/pages/customer/PickupReservationScreen'
 import { AdCreatorScreen } from './src/pages/owner/AdCreatorScreen'
 import { AdDetailScreen } from './src/pages/owner/AdDetailScreen'
 import { AdGeneratingScreen } from './src/pages/owner/AdGeneratingScreen'
@@ -111,7 +110,7 @@ function AdminAdReviewDetailRoute(props: ComponentProps<typeof AdminAdReviewDeta
 
 const linking = {
   prefixes: [Linking.createURL('/'), 'quokkafoodtruck://'],
-  config: { screens: { PublicLanding: 'share/truck/:truckId', TruckDetail: 'trucks/:truckId', PickupReservation: 'pickup/:truckId', OwnerAdDetail: 'ads/:adId' } },
+  config: { screens: { PublicLanding: 'share/truck/:truckId', TruckDetail: 'trucks/:truckId', OwnerAdDetail: 'ads/:adId' } },
 }
 
 const navigationTheme = {
@@ -136,7 +135,6 @@ export default function App() {
             <RootStack.Screen name="CustomerInfo" component={CustomerInfoScreen} options={{ title: '' }} />
             <RootStack.Screen name="AccountSettings" component={AccountSettingsScreen} options={{ title: '' }} />
             <RootStack.Screen name="PublicLanding" component={PublicLandingScreen} options={{ title: '' }} />
-            <RootStack.Screen name="PickupReservation" component={PickupReservationScreen} options={{ title: '' }} />
             <RootStack.Screen name="OwnerLogin" component={OwnerLoginScreen} options={{ headerShown: false }} />
             <RootStack.Screen name="OwnerRegistration" component={OwnerRegistrationScreen} options={{ title: '' }} />
             <RootStack.Screen name="OwnerApplicationStatus" component={OwnerApplicationStatusScreen} options={{ title: '' }} />

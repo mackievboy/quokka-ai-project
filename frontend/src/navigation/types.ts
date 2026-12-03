@@ -25,7 +25,6 @@ export type RootStackParamList = {
   CustomerInfo: { page: 'notifications' | 'notification-settings' | 'guide' | 'support' | 'app-info' | 'privacy' | 'terms' }
   AccountSettings: undefined
   PublicLanding: { truckId?: string; adId?: string; invalid?: boolean } | undefined
-  PickupReservation: { truckId: string }
   OwnerLogin: { intent?: 'profile' | 'owner-application' } | undefined
   OwnerRegistration: undefined
   OwnerApplicationStatus: undefined
