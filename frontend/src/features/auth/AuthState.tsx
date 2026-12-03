@@ -1,8 +1,9 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
-import { createContext, type PropsWithChildren, useContext, useEffect, useMemo, useState } from 'react'
+import { createContext, type PropsWithChildren, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   AuthProviderError,
+  createAuthRunCoordinator,
   createMockAuthProvider,
   createUnavailableSupabaseAuthProvider,
   type AuthSession,
@@ -35,14 +36,18 @@ export function AuthStateProvider({ children }: PropsWithChildren) {
   const [authReady, setAuthReady] = useState(false)
   const [authPhase, setAuthPhase] = useState<AuthPhase>('restoring')
   const [authError, setAuthError] = useState<string | null>(null)
+  const authRunsRef = useRef(createAuthRunCoordinator())
 
   useEffect(() => {
+    const run = authRunsRef.current.begin()
     const restore = async () => {
       try {
         const stored = await configuredProvider.restoreSession()
+        if (!authRunsRef.current.accepts(run)) return
         setAccount(stored)
         setAuthPhase(stored ? 'authenticated' : 'anonymous')
       } catch {
+        if (!authRunsRef.current.accepts(run)) return
         // Mock 세션 복원 실패가 비로그인 소비자 탐색을 막지 않게 합니다.
         setAccount(null)
         setAuthPhase('error')
@@ -60,15 +65,17 @@ export function AuthStateProvider({ children }: PropsWithChildren) {
     authPhase,
     authError,
     signIn: async (provider, testAccount = 'primary', signal) => {
+      const run = authRunsRef.current.begin()
       setAuthPhase('signing-in')
       setAuthError(null)
       try {
         const nextAccount = await configuredProvider.signIn(provider, testAccount, signal)
-        if (signal?.aborted) return false
+        if (signal?.aborted || !authRunsRef.current.accepts(run)) return false
         setAccount(nextAccount)
         setAuthPhase('authenticated')
         return true
       } catch (error) {
+        if (!authRunsRef.current.accepts(run)) return false
         if (error instanceof AuthProviderError && error.code === 'cancelled') {
           setAuthPhase('anonymous')
           return false
@@ -82,12 +89,14 @@ export function AuthStateProvider({ children }: PropsWithChildren) {
       }
     },
     signOut: async () => {
+      authRunsRef.current.invalidate()
       setAccount(null)
       setAuthPhase('anonymous')
       setAuthError(null)
       await configuredProvider.signOut().catch(() => undefined)
     },
     expireSession: async () => {
+      authRunsRef.current.invalidate()
       setAccount(null)
       setAuthPhase('expired')
       setAuthError('세션이 만료되었습니다. 다시 로그인해 주세요.')

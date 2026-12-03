@@ -33,6 +33,21 @@ export class AuthProviderError extends Error {
 
 export const MOCK_ACCOUNT_KEY = 'quokka:mock-account'
 
+export interface AuthRunCoordinator {
+  begin: () => number
+  accepts: (run: number) => boolean
+  invalidate: () => void
+}
+
+export function createAuthRunCoordinator(): AuthRunCoordinator {
+  let generation = 0
+  return {
+    begin: () => ++generation,
+    accepts: (run) => run === generation,
+    invalidate: () => { generation += 1 },
+  }
+}
+
 function isAuthSession(value: unknown): value is AuthSession {
   if (!value || typeof value !== 'object') return false
   const candidate = value as Partial<AuthSession>
@@ -42,6 +57,15 @@ function isAuthSession(value: unknown): value is AuthSession {
 }
 
 export function createMockAuthProvider(storage: AuthStorage): AuthProvider {
+  let signInGeneration = 0
+  let committedSession: { generation: number; value: string } | null = null
+  let reconciliation: Promise<void> = Promise.resolve()
+  const reconcile = <T>(operation: () => Promise<T>) => {
+    const result = reconciliation.then(operation, operation)
+    reconciliation = result.then(() => undefined, () => undefined)
+    return result
+  }
+
   return {
     kind: 'mock',
     async restoreSession() {
@@ -60,6 +84,7 @@ export function createMockAuthProvider(storage: AuthStorage): AuthProvider {
       }
     },
     async signIn(provider, testAccount, signal) {
+      const generation = ++signInGeneration
       if (signal?.aborted) throw new AuthProviderError('cancelled')
       const suffix = testAccount === 'secondary' ? 'b' : 'a'
       const session: AuthSession = {
@@ -70,15 +95,28 @@ export function createMockAuthProvider(storage: AuthStorage): AuthProvider {
         provider,
       }
       if (signal?.aborted) throw new AuthProviderError('cancelled')
-      await storage.setItem(MOCK_ACCOUNT_KEY, JSON.stringify(session))
-      if (signal?.aborted) {
-        await storage.removeItem(MOCK_ACCOUNT_KEY)
+      const serialized = JSON.stringify(session)
+      await storage.setItem(MOCK_ACCOUNT_KEY, serialized)
+      return reconcile(async () => {
+        if (generation === signInGeneration && !signal?.aborted) {
+          // 지연된 이전 쓰기가 뒤늦게 완료돼도 최신 세션이 최종 저장값이 되게 합니다.
+          await storage.setItem(MOCK_ACCOUNT_KEY, serialized)
+          committedSession = { generation, value: serialized }
+          return session
+        }
+
+        if (committedSession && committedSession.generation > generation) {
+          await storage.setItem(MOCK_ACCOUNT_KEY, committedSession.value)
+        } else if (await storage.getItem(MOCK_ACCOUNT_KEY) === serialized) {
+          await storage.removeItem(MOCK_ACCOUNT_KEY)
+        }
         throw new AuthProviderError('cancelled')
-      }
-      return session
+      })
     },
     async signOut() {
-      await storage.removeItem(MOCK_ACCOUNT_KEY)
+      signInGeneration += 1
+      committedSession = null
+      await reconcile(() => storage.removeItem(MOCK_ACCOUNT_KEY))
     },
   }
 }

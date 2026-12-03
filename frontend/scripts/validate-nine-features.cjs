@@ -5,6 +5,7 @@ const path = require('node:path')
 const {
   AuthProviderError,
   MOCK_ACCOUNT_KEY,
+  createAuthRunCoordinator,
   createMockAuthProvider,
   createUnavailableSupabaseAuthProvider,
 } = require('../src/features/auth/provider.ts')
@@ -48,6 +49,48 @@ async function main() {
   cancelled.abort()
   await assert.rejects(() => auth.signIn('kakao', 'primary', cancelled.signal), (error) => error instanceof AuthProviderError && error.code === 'cancelled')
   await assert.rejects(() => createUnavailableSupabaseAuthProvider().signIn('kakao', 'primary'), (error) => error instanceof AuthProviderError && error.code === 'configuration')
+
+  let releaseDelayedWrite
+  let delayedWriteStarted
+  const delayedWriteGate = new Promise((resolve) => { releaseDelayedWrite = resolve })
+  const delayedWriteStartedGate = new Promise((resolve) => { delayedWriteStarted = resolve })
+  const racedValues = new Map()
+  const racedStorage = {
+    async getItem(key) { return racedValues.get(key) ?? null },
+    async setItem(key, value) {
+      if (value.includes('account-a') && !racedValues.has('delayed-a-started')) {
+        racedValues.set('delayed-a-started', 'true')
+        delayedWriteStarted()
+        await delayedWriteGate
+      }
+      racedValues.set(key, value)
+    },
+    async removeItem(key) { racedValues.delete(key) },
+  }
+  const racedAuth = createMockAuthProvider(racedStorage)
+  const authRuns = createAuthRunCoordinator()
+  let racedPhase = 'anonymous'
+  let racedAccount = null
+  const firstRun = authRuns.begin()
+  const firstAbort = new AbortController()
+  const firstLogin = racedAuth.signIn('kakao', 'primary', firstAbort.signal).then((next) => {
+    if (authRuns.accepts(firstRun)) { racedAccount = next; racedPhase = 'authenticated' }
+    return true
+  }).catch((error) => {
+    if (authRuns.accepts(firstRun)) racedPhase = 'anonymous'
+    if (!(error instanceof AuthProviderError && error.code === 'cancelled')) throw error
+    return false
+  })
+  await delayedWriteStartedGate
+  firstAbort.abort()
+  const secondRun = authRuns.begin()
+  const secondLogin = await racedAuth.signIn('kakao', 'secondary')
+  if (authRuns.accepts(secondRun)) { racedAccount = secondLogin; racedPhase = 'authenticated' }
+  releaseDelayedWrite()
+  assert.equal(await firstLogin, false, '취소된 A 로그인은 성공 상태를 만들지 않음')
+  assert.equal(racedAccount.id, 'mock-kakao-account-b', '최신 B 계정 유지')
+  assert.equal(racedPhase, 'authenticated', '지연된 A 정리가 B 인증 상태를 변경하지 않음')
+  assert.deepEqual(JSON.parse(racedValues.get(MOCK_ACCOUNT_KEY)), secondLogin, '지연된 A 저장·정리가 B 세션을 삭제하지 않음')
 
   assert.equal(resolveMapProvider(undefined).capability.kind, 'mock')
   const unconfiguredMap = resolveMapProvider('kakao', false)
