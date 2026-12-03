@@ -102,6 +102,13 @@ export interface PublicReadMenuRequestCoordinator {
   currentCursor(): string | null
 }
 
+export interface PublicReadRecoveredSelectionResetActions {
+  abortRequests(): void
+  clearState(): void
+  detailCoordinator: Pick<PublicReadDetailRequestCoordinator, 'invalidate'>
+  menuCoordinator: Pick<PublicReadMenuRequestCoordinator, 'invalidate'>
+}
+
 export function createPublicReadDetailRequestCoordinator(): PublicReadDetailRequestCoordinator {
   let generation = 0
 
@@ -162,6 +169,20 @@ export function createPublicReadMenuRequestCoordinator(): PublicReadMenuRequestC
       return nextCursor
     },
   }
+}
+
+export function resetPublicReadSelectionAfterCursorRecovery({
+  abortRequests,
+  clearState,
+  detailCoordinator,
+  menuCoordinator,
+}: PublicReadRecoveredSelectionResetActions) {
+  // Abort first so an in-flight response cannot complete between state cleanup
+  // and generation invalidation. Tokens still provide the final stale-write guard.
+  abortRequests()
+  detailCoordinator.invalidate()
+  menuCoordinator.invalidate()
+  clearState()
 }
 
 export function reconcileRecoveredSelection(

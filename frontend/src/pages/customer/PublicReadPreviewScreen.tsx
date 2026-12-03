@@ -32,6 +32,7 @@ import {
   createPublicReadMenuRequestCoordinator,
   createPublicReadRequestCoordinator,
   reconcileRecoveredSelection,
+  resetPublicReadSelectionAfterCursorRecovery,
 } from '../../features/publicReadPreview/state'
 import { colors, radius, spacing } from '../../styles/theme'
 
@@ -283,19 +284,27 @@ export function PublicReadPreviewScreen() {
       if (!coordinator.acceptPage(request.token, result.page.nextCursor)) return
       if (result.restartedFromFirstPage) {
         setStores(result.page.items)
+        setState(result.page.items.length === 0 ? 'empty' : 'success')
         setNotice(`${mode === 'fixture' ? 'Fixture cursor' : '페이지 정보'}가 만료되어 동일한 검색 조건의 첫 페이지를 한 번만 다시 불러왔습니다.`)
         const recovered = reconcileRecoveredSelection(selectedIdRef.current, result.page.items)
         if (recovered.shouldClearDetail) {
-          detailCoordinator.invalidate()
-          selectedIdRef.current = null
-          setSelectedId(null)
-          setDetail(null)
-          setMenus([])
-          setDetailError(null)
-          setMenuError(null)
-          setMenuNextCursor(null)
-          setDetailLoading(false)
-          setMenusLoading(false)
+          resetPublicReadSelectionAfterCursorRecovery({
+            abortRequests: abortSelectionRequests,
+            detailCoordinator,
+            menuCoordinator,
+            clearState: () => {
+              selectedIdRef.current = null
+              setSelectedId(null)
+              setDetail(null)
+              setMenus([])
+              setDetailError(null)
+              setMenuError(null)
+              setMenuNextCursor(null)
+              setDetailLoading(false)
+              setMenusLoading(false)
+              setMenusLoadingMore(false)
+            },
+          })
           if (recovered.shouldReloadDetail && recovered.selectedId !== null) void loadDetail(recovered.selectedId, mode, nextScenario)
         }
       } else {
