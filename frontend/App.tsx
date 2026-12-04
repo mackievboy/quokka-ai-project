@@ -26,6 +26,7 @@ import { CustomerInfoScreen } from './src/pages/customer/CustomerInfoScreen'
 import { CustomerMapScreen } from './src/pages/customer/CustomerMapScreen'
 import { CustomerProfileScreen } from './src/pages/customer/CustomerProfileScreen'
 import { CustomerSearchScreen } from './src/pages/customer/CustomerSearchScreen'
+import { TrukuGalleryScreen } from './src/pages/dev/TrukuGalleryScreen'
 import { OnboardingScreen } from './src/pages/customer/OnboardingScreen'
 import { PublicReadPreviewScreen } from './src/pages/customer/PublicReadPreviewScreen'
 import { SplashScreen } from './src/pages/customer/SplashScreen'
@@ -129,7 +130,7 @@ function AdminAdReviewDetailRoute(props: ComponentProps<typeof AdminAdReviewDeta
 
 const linking = {
   prefixes: [Linking.createURL('/'), 'quokkafoodtruck://'],
-  config: { screens: { PublicLanding: 'share/truck/:truckId', TruckDetail: 'trucks/:truckId', OwnerAdDetail: 'ads/:adId' } },
+  config: { screens: { PublicLanding: 'share/truck/:truckId', TruckDetail: 'trucks/:truckId', OwnerAdDetail: 'ads/:adId', ...(__DEV__ ? { TrukuGallery: 'dev/truku-gallery' } : {}) } },
 }
 
 const navigationTheme = {
@@ -166,6 +167,7 @@ export default function App() {
             <RootStack.Screen name="OwnerAdDetail" component={ApprovedAdDetail} options={{ title: '' }} />
             <RootStack.Screen name="OwnerProfileSettings" component={ApprovedOwnerProfile} options={{ title: '' }} />
             <RootStack.Screen name="UIStateGallery" component={UIStateGalleryScreen} options={{ title: '' }} />
+            {__DEV__ ? <RootStack.Screen name="TrukuGallery" component={TrukuGalleryScreen} options={{ headerShown: false }} /> : null}
             <RootStack.Screen name="AdminDashboard" component={AdminDashboardRoute} options={{ title: '' }} />
             <RootStack.Screen name="AdminApplications" component={AdminApplicationsRoute} options={{ title: '' }} />
             <RootStack.Screen name="AdminApplicationDetail" component={AdminApplicationDetailRoute} options={{ title: '' }} />

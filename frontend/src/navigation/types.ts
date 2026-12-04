@@ -38,6 +38,7 @@ export type RootStackParamList = {
   OwnerAdDetail: { adId: string }
   OwnerProfileSettings: undefined
   UIStateGallery: undefined
+  TrukuGallery: undefined
   AdminDashboard: undefined
   AdminApplications: undefined
   AdminApplicationDetail: { applicationId: string }
