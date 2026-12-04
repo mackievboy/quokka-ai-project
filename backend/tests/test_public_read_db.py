@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import io
+import json
 import runpy
 import unittest
 from pathlib import Path
@@ -11,8 +12,8 @@ from unittest.mock import AsyncMock, patch
 
 import asyncpg
 
-from app.security.public_read_db import (ALLOWED_COLUMNS, COLUMNS_SQL, GROUP, IDENTITY_SQL,
-    OWNERSHIP_SQL, READER, ROLES_SQL, SCHEMAS_SQL, TABLES_SQL, audit_public_reader,
+from app.security.public_read_db import (ALLOWED_COLUMNS, GROUP, IDENTITY_SQL,
+    METADATA_SQL, READER, ROLES_SQL, audit_public_reader,
     matches_development_project, verify_fixture_visibility)
 
 
@@ -40,23 +41,23 @@ class MetadataConnection:
 
     async def fetchrow(self, query):
         self.calls.append(query)
-        assert query == IDENTITY_SQL
-        return self.identity
+        if query == IDENTITY_SQL:
+            return self.identity
+        assert query == METADATA_SQL
+        return dict(schema_create_allowed=bool(self.schemas), owns_objects=self.owns,
+                    columns=json.dumps(self.columns), tables=json.dumps(self.tables))
 
     async def fetch(self, query):
         self.calls.append(query)
-        return {ROLES_SQL: self.roles, SCHEMAS_SQL: self.schemas,
-                COLUMNS_SQL: self.columns, TABLES_SQL: self.tables}[query]
-
-    async def fetchval(self, query):
-        self.calls.append(query)
-        assert query == OWNERSHIP_SQL
-        return self.owns
+        assert query == ROLES_SQL
+        return self.roles
 
 
 class PublicReadRoleAuditTests(unittest.IsolatedAsyncioTestCase):
     async def test_restricted_role_with_exact_column_grants_passes_preflight(self):
-        self.assertTrue((await audit_public_reader(MetadataConnection())).passed)
+        connection = MetadataConnection()
+        self.assertTrue((await audit_public_reader(connection)).passed)
+        self.assertEqual(connection.calls, [IDENTITY_SQL, ROLES_SQL, METADATA_SQL])
 
     async def test_admin_or_set_role_session_is_rejected_before_object_inspection(self):
         for current, session in (("postgres", "postgres"), (READER, "postgres"), (GROUP, READER)):
@@ -79,18 +80,20 @@ class PublicReadRoleAuditTests(unittest.IsolatedAsyncioTestCase):
                 connection = MetadataConnection()
                 connection.roles[index][flag] = True
                 self.assertIn("PRIVILEGED_ROLE", (await audit_public_reader(connection)).findings)
-                self.assertNotIn(COLUMNS_SQL, connection.calls)
+                self.assertEqual(connection.calls, [IDENTITY_SQL, ROLES_SQL])
 
     async def test_membership_allows_no_other_set_role_path(self):
         connection = MetadataConnection()
         connection.roles.append({**connection.roles[1], "rolname": "pg_read_all_data"})
         result = await audit_public_reader(connection)
         self.assertIn("UNEXPECTED_ROLE_MEMBERSHIP", result.findings)
+        self.assertEqual(connection.calls, [IDENTITY_SQL, ROLES_SQL])
 
     async def test_group_cannot_be_a_login_role(self):
         connection = MetadataConnection()
         connection.roles[1]["rolcanlogin"] = True
         self.assertIn("UNEXPECTED_LOGIN_ATTRIBUTE", (await audit_public_reader(connection)).findings)
+        self.assertEqual(connection.calls, [IDENTITY_SQL, ROLES_SQL])
 
     async def test_effective_public_schema_create_or_ownership_is_rejected(self):
         for attribute, value, finding in (("schemas", [{"nspname": "public"}], "SCHEMA_CREATE_ALLOWED"),
@@ -133,9 +136,25 @@ class PublicReadRoleAuditTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("TABLE_RLS_REQUIRED", (await audit_public_reader(connection)).findings)
 
     async def test_metadata_scan_is_bounded(self):
+        for collection in ("roles", "columns", "tables"):
+            with self.subTest(collection=collection):
+                connection = MetadataConnection()
+                rows = getattr(connection, collection)
+                setattr(connection, collection, [rows[0]] * 10001)
+                self.assertEqual((await audit_public_reader(connection)).findings, ("METADATA_LIMIT_EXCEEDED",))
+                expected = [IDENTITY_SQL, ROLES_SQL]
+                if collection != "roles":
+                    expected.append(METADATA_SQL)
+                self.assertEqual(connection.calls, expected)
+
+    async def test_combined_findings_keep_sorted_codes_and_empty_metadata_fails_closed(self):
         connection = MetadataConnection()
-        connection.columns *= 10001
-        self.assertEqual((await audit_public_reader(connection)).findings, ("METADATA_LIMIT_EXCEEDED",))
+        connection.schemas = [{"nspname": "public"}]
+        connection.owns = True
+        connection.columns = []
+        connection.tables = []
+        self.assertEqual((await audit_public_reader(connection)).findings,
+            ("OBJECT_OWNERSHIP", "REQUIRED_COLUMN_READ_MISSING", "REQUIRED_TABLE_MISSING", "SCHEMA_CREATE_ALLOWED"))
 
 
 class FixtureConnection:

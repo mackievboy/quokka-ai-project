@@ -5,6 +5,7 @@ use fixed codes; database object names and raw exceptions are not public output.
 """
 
 from dataclasses import dataclass
+import json
 from uuid import UUID
 
 import asyncpg
@@ -79,6 +80,16 @@ WHERE n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
   AND c.relkind IN ('r','p','v','m','f') LIMIT 10001
 """
 
+# Run only after the identity/context and role gates pass. Each subquery keeps
+# its existing scan bound; the caller's repeatable-read transaction is unchanged.
+# asyncpg's default JSONB codec returns text, decoded below without another query.
+METADATA_SQL = f"""
+SELECT EXISTS (SELECT 1 FROM ({SCHEMAS_SQL}) AS schemas) AS schema_create_allowed,
+       ({OWNERSHIP_SQL}) AS owns_objects,
+       COALESCE((SELECT jsonb_agg(to_jsonb(c)) FROM ({COLUMNS_SQL}) AS c), '[]'::jsonb) AS columns,
+       COALESCE((SELECT jsonb_agg(to_jsonb(t)) FROM ({TABLES_SQL}) AS t), '[]'::jsonb) AS tables
+"""
+
 
 @dataclass(frozen=True)
 class RoleAudit:
@@ -118,12 +129,13 @@ async def audit_public_reader(connection) -> RoleAudit:
             findings.add("UNEXPECTED_LOGIN_ATTRIBUTE")
     if findings:
         return RoleAudit(tuple(sorted(findings)))
-    if await connection.fetch(SCHEMAS_SQL):
+    metadata = await connection.fetchrow(METADATA_SQL)
+    if metadata["schema_create_allowed"]:
         findings.add("SCHEMA_CREATE_ALLOWED")
-    if await connection.fetchval(OWNERSHIP_SQL):
+    if metadata["owns_objects"]:
         findings.add("OBJECT_OWNERSHIP")
-    columns = await connection.fetch(COLUMNS_SQL)
-    tables = await connection.fetch(TABLES_SQL)
+    columns = json.loads(metadata["columns"])
+    tables = json.loads(metadata["tables"])
     if len(columns) > MAX_METADATA_ROWS or len(tables) > MAX_METADATA_ROWS:
         return RoleAudit(("METADATA_LIMIT_EXCEEDED",))
     found = set()
