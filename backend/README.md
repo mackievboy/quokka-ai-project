@@ -1,5 +1,82 @@
 # Backend baseline
 
+## 국세청 외부 API 연동 (2026-12-03)
+
+`app/services/nts.py`는 국세청 상태조회·진위확인 **외부 호출부**다. Backend 내부에서 명시적으로
+사용하며 Frontend HTTP endpoint·DB 저장·사업주 확인·매장 권한 부여를 구현하거나 활성화하지 않는다.
+`api/verification.py`와 기본 앱 Router는 그대로다. 해당 연결에는 Frontend 입력/응답·인증·호출 제한과
+사업자번호 암호화/키 관리·보관·DB/RLS 계약을 먼저 합의해야 한다.
+
+기준 명세는 사용자 제공 [국세청 Swagger 1.1.0](https://infuser.odcloud.kr/api/stages/28493/api-docs?1728017570963)다.
+호출 주소는 검증된 HTTPS `https://api.odcloud.kr/api/nts-businessman/v1`로 고정하며,
+상태조회는 `POST /status`, 진위확인은 `POST /validate`, 본문은 JSON, 응답은 `returnType=JSON`이다.
+URL·프록시·redirect를 통해 다른 대상에 인증정보가 전달되지 않도록 임의 base URL·redirect·환경 프록시를 사용하지 않는다.
+
+`load_nts_settings()`를 명시적으로 호출할 때만 기존 규칙대로 루트 `.env`와 프로세스의
+`NTS_API_KEY`를 읽는다. 프로세스가 우선하고 `${...}` 치환을 하지 않는다.
+프로세스 환경만 사용하려면 `load_nts_settings(env_file=None)`을 호출한다.
+키 누락·공백·제어문자·비 ASCII·과도한 길이는 비밀값 없는 설정 오류로 거부한다.
+설정 repr에는 키가 없으며 기존 앱 시작에 국세청 키를 필수로 추가하지 않았다.
+사용자가 준비한 `.env`는 읽기만 했고 값·계정·파일을 수정하지 않았다.
+
+명세의 헤더 인증 대안과 공공데이터포털 [인증 안내](https://www.data.go.kr/images/biz/swagger-guide/multi_swagger_guide.pdf)에 따라
+`Authorization: Infuser <NTS_API_KEY>`를 사용한다. 가상 번호 호출로 이 서비스의 헤더 인증을 직접 확인했다.
+키를 query에 넣지 않으므로 일반 HTTPX 요청 로그의 URL에도 키가 들어가지 않는다.
+헤더/본문을 임의로 덤프하는 외부 진단 도구까지 마스킹하는 구현은 아니므로 그런 로그를 추가하지 않는다.
+
+내부 사용 예(비밀값·실제 사업자 정보 없이 표기):
+
+```python
+from app.core.config import load_nts_settings
+from app.services.nts import NtsClient
+
+async with NtsClient(load_nts_settings()) as client:
+    status = await client.status("0000000000")
+    result = await client.validate("0000000000", "20000101", "SYNTHETIC TEST")
+```
+
+- 한 호출에서 사업자 1건만 처리한다. 번호는 10자리 ASCII 문자열 또는 `000-00-00000` 형태를 받아
+  하이픈을 제거하고 선행 0을 보존한다. 개업일자는 실제 달력 날짜의 `YYYYMMDD`/`YYYY-MM-DD`를 받아 정규화한다.
+- 대표자명은 NFC·앞뒤 공백 정규화 후 비어 있지 않은 최대 100 Unicode code point로 제한하고
+  제어문자·surrogate를 거부한다. 이는 호출부의 내부 입력 한도이며 공통 API/UI 계약을 확정하지 않는다.
+- 결과는 `BusinessStatus`의 계속사업/휴업/폐업/미등록 또는 `BusinessValidation`의 일치 여부와
+  최소 상태 정보다. `matched=True`는 입력 일치이며, 실제 사업주·영업 허용·매장 권한을 뜻하지 않는다.
+- 결과의 사업자번호는 repr에서 숨기고, 대표자명·공급자 메시지·응답의 `request_param`은 반환/보관하지 않는다.
+  원문 응답·요청·토큰·키를 앱 로그에 기록하지 않는다. 이 클라이언트에는 DB·캐시·파일 저장이 없다.
+- HTTP client는 `async with`로 소유·종료한다. 기존 HTTPX 0.28.1을 사용하고 신규 패키지는 추가하지 않았다.
+  전체 호출/본문 수신 제한 시간은 기본 5초이며 Python에서 `NtsSettings(..., request_timeout=...)`로
+  0초 초과 30초 이하를 설정할 수 있다. 응답은 identity encoding·JSON·64KiB 상한으로 제한한다.
+- 빈/잘못된 JSON·중복 JSON key·잘못된 타입/개수·다른 사업자번호·누락 상태·모순된 집계는 실패다.
+  선택적인 `match_cnt`/`valid_cnt`는 없는 경우 개별 항목을 검증하고, 있으면 결과와의 일치를 검사한다.
+  실제 API는 가상 미등록/불일치 결과에서 해당 집계를 생략했으므로 이 경우를 회귀에 포함했다.
+- 입력 오류는 `NtsInputError`, 인증 실패·제한 초과·timeout·외부 장애·거절·비정상 응답은
+  고정 코드의 `NtsServiceError`로 구분한다. 외부 오류를 미등록/진위 불일치로 바꾸지 않는다.
+  자동 재시도는 하지 않으며 취소를 호출자에게 전파하고 응답 스트림을 닫는다.
+
+### 검증과 실행
+
+공식 단위 검사에 실제 국세청 호출을 포함하지 않는다. `tests/test_nts_config.py`와
+`tests/test_nts.py`는 가상 키·입력 및 HTTPX MockTransport로 정상/불일치/휴폐업·미등록,
+입력 검증·설정 우선순위·키/개인정보 비노출·HTTP 오류·redirect 차단·timeout/취소·자원 해제를 확인한다.
+
+실제 연결은 저장소 루트에서 아래 명령을 **명시적으로** 실행할 때만 수행한다.
+기본으로 상태조회 1건, `--check-validation`을 붙이면 진위확인 1건을 추가하며 모두 고정된 가상 입력이다.
+실제 사업자번호·대표자명을 인자로 받거나 원문 결과를 출력하지 않는다.
+
+```powershell
+backend/.venv/python312-env/Scripts/python.exe backend/scripts/check_nts.py --check-validation
+```
+
+`--env-file <Git 제외 설정 파일>` 또는 `--process-env-only`도 지원한다. 성공/실패와 고정 오류 코드만 출력한다.
+2026-12-03 실제 키로 가상 미등록 번호의 상태조회와 가상 입력의 진위 불일치 응답을 확인했다.
+정상 등록 사업자의 실제 일치 결과는 개인정보를 사용하지 않았으므로 Mock 검증과 구분한다.
+공식 `backend/scripts/check.py`에서 Backend 236개(기존 213 + 신규 23), ComfyUI Mock 7개와
+`pip check`가 통과했다. 기존 TestClient deprecation 경고는 남아 있다.
+
+목적·영향은 Backend의 국세청 외부 호출·설정·검증 도구다. Frontend/LLM/이미지/Infra·공통 계약·
+DB/RLS·Migration·사용자 환경 파일은 수정하지 않았다. 사업자 검증 HTTP endpoint·저장·권한 연결은
+공통 계약 변경 전 중단 지침에 따라 이 단계에서 진행하지 않는다.
+
 ## 개발 설정 공급과 실제 DB 검증 (2026-12-03)
 
 이 PC에서 기존 Git 제외 `backend/.env.public-read`의 지정 개발 프로젝트·제한 LOGIN·CA 경로와

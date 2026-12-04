@@ -366,14 +366,17 @@ def main() -> int:
               [(Path(frame.filename).name, frame.lineno) for frame in frames[-3:]], flush=True)
         return 1
     finally:
-        if pwfile.exists():
-            pwfile.unlink()
-        if started:
-            command([pgctl, "-D", data, "-w", "-t", "15", "stop", "-m", "fast"])
-            print("Temporary localhost PostgreSQL stopped.", flush=True)
-        private_key = folder / "server.key"
-        if private_key.exists():
-            private_key.unlink()
+        try:
+            if pwfile.exists():
+                pwfile.unlink()
+            if started:
+                command([pgctl, "-D", data, "-w", "-t", "15", "stop", "-m", "fast"])
+                print("Temporary localhost PostgreSQL stopped.", flush=True)
+        finally:
+            # Even a failed stop must not skip temporary TLS key cleanup.
+            private_key = folder / "server.key"
+            if private_key.exists():
+                private_key.unlink()
 
 
 if __name__ == "__main__":
