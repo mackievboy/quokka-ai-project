@@ -3,6 +3,7 @@ import type { NavigatorScreenParams } from '@react-navigation/native'
 export type CustomerTabParamList = {
   CustomerHome: undefined
   CustomerMap: undefined
+  CustomerSearchTab: undefined
   CustomerFavorites: undefined
   CustomerProfile: undefined
 }

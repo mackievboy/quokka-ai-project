@@ -1,14 +1,15 @@
+import { MaterialCommunityIcons } from '@expo/vector-icons'
 import { useNavigation } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
-import { StyleSheet, Text, View } from 'react-native'
+import { StatusBar } from 'expo-status-bar'
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { foodTrucks } from '../../api/mockData'
-import { AppScreen } from '../../components/AppScreen'
-import { TruckCard } from '../../components/TruckCard'
-import { StatusView } from '../../components/StatusView'
+import { PremiumTruckCard } from '../../components/customer/PremiumTruckCard'
 import { useAppState } from '../../hooks/useAppState'
 import type { RootStackParamList } from '../../navigation/types'
-import { colors, spacing } from '../../styles/theme'
+import { premiumColors, premiumRadius, premiumSpacing } from '../../styles/theme'
 
 export function CustomerFavoritesScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
@@ -16,13 +17,52 @@ export function CustomerFavoritesScreen() {
   const favorites = foodTrucks.filter((truck) => favoriteIds.has(truck.id))
 
   return (
-    <AppScreen title="찜한 푸드트럭" subtitle="다시 찾고 싶은 푸드트럭을 모아봤어요.">
-      <Text style={styles.demoNotice}>찜 상태는 현재 앱 실행 중에만 유지되는 데모입니다.</Text>
-      <View style={styles.list}>
-        {favorites.length ? favorites.map((truck) => <TruckCard compact key={truck.id} truck={truck} onPress={() => navigation.navigate('TruckDetail', { truckId: truck.id })} />) : <StatusView tone="empty" title="아직 찜한 푸드트럭이 없어요" description="관심 있는 푸드트럭의 하트를 눌러 모아보세요." actionLabel="푸드트럭 찾기" onAction={() => navigation.navigate('CustomerSearch')} />}
-      </View>
-    </AppScreen>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
+      <StatusBar style="dark" />
+      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.content}>
+        <View style={styles.header}>
+          <Text style={styles.eyebrow}>SAVED PLACES</Text>
+          <Text style={styles.title}>찜한 푸드트럭</Text>
+          <Text style={styles.subtitle}>다시 찾고 싶은 거리의 맛을 한곳에 모았어요.</Text>
+        </View>
+        <View style={styles.summaryRow}>
+          <Text style={styles.summary}>{favorites.length}개의 저장된 매장</Text>
+          <Text style={styles.mock}>MOCK STATE</Text>
+        </View>
+        {favorites.length ? (
+          <View style={styles.list}>
+            {favorites.map((truck) => <PremiumTruckCard compact key={truck.id} truck={truck} onPress={() => navigation.navigate('TruckDetail', { truckId: truck.id })} />)}
+          </View>
+        ) : (
+          <View style={styles.empty}>
+            <View style={styles.emptyIcon}><MaterialCommunityIcons name="heart-outline" size={32} color={premiumColors.ink} /></View>
+            <Text style={styles.emptyTitle}>아직 찜한 푸드트럭이 없어요</Text>
+            <Text style={styles.emptyText}>관심 있는 푸드트럭의 하트를 눌러{`\n`}나만의 거리 맛집 목록을 만들어 보세요.</Text>
+            <Pressable accessibilityRole="button" onPress={() => navigation.navigate('CustomerSearch')} style={styles.searchButton}><Text style={styles.searchButtonText}>푸드트럭 찾기</Text><MaterialCommunityIcons name="arrow-right" size={18} color={premiumColors.white} /></Pressable>
+          </View>
+        )}
+        <Text style={styles.demoNotice}>찜 상태와 매장 정보는 현재 데모 환경에서만 제공됩니다.</Text>
+      </ScrollView>
+    </SafeAreaView>
   )
 }
 
-const styles = StyleSheet.create({ demoNotice: { color: colors.brownSoft, fontSize: 10, textAlign: 'center' }, list: { gap: spacing.md } })
+const styles = StyleSheet.create({
+  safeArea: { flex: 1, backgroundColor: premiumColors.canvas },
+  content: { minHeight: '100%', paddingHorizontal: premiumSpacing.lg, paddingBottom: premiumSpacing.xxl, gap: premiumSpacing.lg },
+  header: { paddingTop: premiumSpacing.sm },
+  eyebrow: { color: premiumColors.accent, fontSize: 9, fontWeight: '900', letterSpacing: 1.4 },
+  title: { color: premiumColors.ink, marginTop: 3, fontSize: 28, fontWeight: '900', letterSpacing: -1 },
+  subtitle: { color: premiumColors.inkMuted, marginTop: premiumSpacing.xs, fontSize: 12, lineHeight: 18 },
+  summaryRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: premiumSpacing.sm, borderTopWidth: 1, borderTopColor: premiumColors.borderSoft },
+  summary: { color: premiumColors.ink, fontSize: 13, fontWeight: '800' },
+  mock: { color: premiumColors.inkMuted, fontSize: 8, fontWeight: '900', letterSpacing: 1 },
+  list: { gap: premiumSpacing.md },
+  empty: { alignItems: 'center', paddingHorizontal: premiumSpacing.xl, paddingVertical: premiumSpacing.xxl, borderWidth: 1, borderColor: premiumColors.borderSoft, borderRadius: premiumRadius.card, backgroundColor: premiumColors.paper },
+  emptyIcon: { width: 66, height: 66, alignItems: 'center', justifyContent: 'center', borderRadius: 33, backgroundColor: premiumColors.sageSoft },
+  emptyTitle: { color: premiumColors.ink, marginTop: premiumSpacing.lg, fontSize: 17, fontWeight: '900', letterSpacing: -0.5 },
+  emptyText: { color: premiumColors.inkMuted, marginTop: premiumSpacing.sm, fontSize: 12, lineHeight: 19, textAlign: 'center' },
+  searchButton: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: premiumSpacing.xs, alignSelf: 'stretch', marginTop: premiumSpacing.lg, borderRadius: premiumRadius.control, backgroundColor: premiumColors.ink },
+  searchButtonText: { color: premiumColors.white, fontSize: 12, fontWeight: '900' },
+  demoNotice: { color: premiumColors.inkMuted, fontSize: 10, lineHeight: 15, textAlign: 'center' },
+})

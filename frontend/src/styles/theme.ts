@@ -43,3 +43,48 @@ export const shadow: ViewStyle = {
   shadowRadius: 14,
   elevation: 3,
 }
+
+// Consumer premium refresh tokens. Legacy tokens above remain intact so owner,
+// admin, and in-review flows do not change as part of this focused redesign.
+export const premiumColors = {
+  canvas: '#F7F5F0',
+  paper: '#FFFEFB',
+  ink: '#211F1C',
+  inkMuted: '#6D6962',
+  accent: '#D56C45',
+  accentDark: '#A94C2E',
+  sage: '#637464',
+  sageSoft: '#E7ECE6',
+  border: '#D9D5CB',
+  borderSoft: '#E9E5DC',
+  night: '#121416',
+  white: '#FFFFFF',
+  overlay: 'rgba(15, 15, 13, 0.44)',
+  warning: '#B8563C',
+} as const
+
+export const premiumSpacing = {
+  xxs: 3,
+  xs: 6,
+  sm: 10,
+  md: 14,
+  lg: 20,
+  xl: 28,
+  xxl: 40,
+} as const
+
+export const premiumRadius = {
+  control: 14,
+  card: 18,
+  media: 14,
+  sheet: 28,
+  pill: 999,
+} as const
+
+export const premiumShadow: ViewStyle = {
+  shadowColor: '#191612',
+  shadowOffset: { width: 0, height: 8 },
+  shadowOpacity: 0.1,
+  shadowRadius: 20,
+  elevation: 4,
+}

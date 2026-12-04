@@ -46,13 +46,13 @@ import { UIStateGalleryScreen } from './src/pages/owner/UIStateGalleryScreen'
 import { PublicLandingScreen } from './src/pages/landing/PublicLandingScreen'
 import { AppScreen } from './src/components/AppScreen'
 import { StatusView } from './src/components/StatusView'
-import { colors } from './src/styles/theme'
+import { colors, premiumColors } from './src/styles/theme'
 
 const RootStack = createNativeStackNavigator<RootStackParamList>()
 const CustomerTabs = createBottomTabNavigator<CustomerTabParamList>()
 const OwnerTabs = createBottomTabNavigator<OwnerTabParamList>()
 
-const tabScreenOptions = ({ route }: { route: { name: string } }) => ({
+const ownerTabScreenOptions = ({ route }: { route: { name: string } }) => ({
   headerShown: false,
   tabBarActiveTintColor: colors.orange,
   tabBarInactiveTintColor: colors.brownSoft,
@@ -67,11 +67,30 @@ const tabScreenOptions = ({ route }: { route: { name: string } }) => ({
   },
 })
 
+const customerTabScreenOptions = ({ route }: { route: { name: string } }) => ({
+  headerShown: false,
+  tabBarActiveTintColor: premiumColors.accent,
+  tabBarInactiveTintColor: premiumColors.inkMuted,
+  tabBarStyle: { height: 72, paddingTop: 8, paddingBottom: 9, borderTopWidth: 1, borderTopColor: premiumColors.borderSoft, backgroundColor: premiumColors.paper },
+  tabBarLabelStyle: { fontSize: 9, fontWeight: '800' as const },
+  tabBarIcon: ({ color, size }: { color: string; size: number }) => {
+    const icons: Record<string, keyof typeof MaterialCommunityIcons.glyphMap> = {
+      CustomerHome: 'home-outline',
+      CustomerMap: 'map-marker-outline',
+      CustomerSearchTab: 'magnify',
+      CustomerFavorites: 'heart-outline',
+      CustomerProfile: 'account-outline',
+    }
+    return <MaterialCommunityIcons name={icons[route.name] ?? 'circle-outline'} size={size} color={color} />
+  },
+})
+
 function CustomerTabNavigator() {
   return (
-    <CustomerTabs.Navigator screenOptions={tabScreenOptions}>
+    <CustomerTabs.Navigator screenOptions={customerTabScreenOptions}>
       <CustomerTabs.Screen name="CustomerHome" component={CustomerHomeScreen} options={{ title: '홈' }} />
       <CustomerTabs.Screen name="CustomerMap" component={CustomerMapScreen} options={{ title: '지도' }} />
+      <CustomerTabs.Screen name="CustomerSearchTab" component={CustomerSearchScreen} options={{ title: '검색' }} />
       <CustomerTabs.Screen name="CustomerFavorites" component={CustomerFavoritesScreen} options={{ title: '찜' }} />
       <CustomerTabs.Screen name="CustomerProfile" component={CustomerProfileScreen} options={{ title: '내 정보' }} />
     </CustomerTabs.Navigator>
@@ -82,7 +101,7 @@ function OwnerTabNavigator() {
   const { ownerApplicationStatus } = useAppState()
   if (!isOwnerApproved(ownerApplicationStatus)) return <OwnerAccessRequiredScreen />
   return (
-    <OwnerTabs.Navigator screenOptions={tabScreenOptions}>
+    <OwnerTabs.Navigator screenOptions={ownerTabScreenOptions}>
       <OwnerTabs.Screen name="OwnerDashboard" component={OwnerDashboardScreen} options={{ title: '홈' }} />
       <OwnerTabs.Screen name="OwnerTruck" component={TruckManagementScreen} options={{ title: '매장' }} />
       <OwnerTabs.Screen name="OwnerMenu" component={MenuManagementScreen} options={{ title: '메뉴' }} />
@@ -129,9 +148,9 @@ export default function App() {
             <RootStack.Screen name="Splash" component={SplashScreen} options={{ headerShown: false }} />
             <RootStack.Screen name="Onboarding" component={OnboardingScreen} options={{ headerShown: false }} />
             <RootStack.Screen name="CustomerTabs" component={CustomerTabNavigator} options={{ headerShown: false }} />
-            <RootStack.Screen name="CustomerSearch" component={CustomerSearchScreen} options={{ title: '' }} />
+            <RootStack.Screen name="CustomerSearch" component={CustomerSearchScreen} options={{ headerShown: false }} />
             {__DEV__ ? <RootStack.Screen name="PublicReadPreview" component={PublicReadPreviewScreen} options={{ title: '' }} /> : null}
-            <RootStack.Screen name="TruckDetail" component={TruckDetailScreen} options={{ title: '' }} />
+            <RootStack.Screen name="TruckDetail" component={TruckDetailScreen} options={{ headerShown: false }} />
             <RootStack.Screen name="CustomerInfo" component={CustomerInfoScreen} options={{ title: '' }} />
             <RootStack.Screen name="AccountSettings" component={AccountSettingsScreen} options={{ title: '' }} />
             <RootStack.Screen name="PublicLanding" component={PublicLandingScreen} options={{ title: '' }} />

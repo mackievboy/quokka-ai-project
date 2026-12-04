@@ -1,19 +1,23 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import { useNavigation } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
-import { Pressable, StyleSheet, Text, View } from 'react-native'
+import { StatusBar } from 'expo-status-bar'
+import { ImageBackground, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { SafeAreaView } from 'react-native-safe-area-context'
 
-import { AppButton } from '../../components/AppButton'
-import { AppCard } from '../../components/AppCard'
-import { AppScreen } from '../../components/AppScreen'
+import { premiumPhotography } from '../../assets/premium/mockPhotography'
 import { isOwnerApproved } from '../../features/ownerApplication/model'
 import { ownerStatusPresentation } from '../../features/ownerApplication/statusPresentation'
 import { useAppState } from '../../hooks/useAppState'
 import type { RootStackParamList } from '../../navigation/types'
-import { colors, spacing } from '../../styles/theme'
+import { premiumColors, premiumRadius, premiumSpacing } from '../../styles/theme'
 
 const items = [
-  ['heart-outline', '내가 찜한 푸드트럭'], ['bell-outline', '알림 설정'], ['book-open-outline', '이용 가이드'], ['headset', '고객센터'], ['information-outline', '앱 정보'],
+  ['heart-outline', '내가 찜한 푸드트럭'],
+  ['bell-outline', '알림 설정'],
+  ['book-open-page-variant-outline', '이용 가이드'],
+  ['headset', '고객센터'],
+  ['information-outline', '앱 정보'],
 ] as const
 
 export function CustomerProfileScreen() {
@@ -21,18 +25,9 @@ export function CustomerProfileScreen() {
   const { account, ownerApplicationStatus } = useAppState()
 
   const openOwnerFlow = () => {
-    if (!account) {
-      navigation.navigate('OwnerLogin', { intent: 'owner-application' })
-      return
-    }
-    if (ownerApplicationStatus === 'not-applied' || ownerApplicationStatus === 'resubmittable' || ownerApplicationStatus === 'supplement-requested' || ownerApplicationStatus === 'verification-failed') {
-      navigation.navigate('OwnerRegistration')
-      return
-    }
-    if (isOwnerApproved(ownerApplicationStatus)) {
-      navigation.navigate('OwnerTabs')
-      return
-    }
+    if (!account) { navigation.navigate('OwnerLogin', { intent: 'owner-application' }); return }
+    if (ownerApplicationStatus === 'not-applied' || ownerApplicationStatus === 'resubmittable' || ownerApplicationStatus === 'supplement-requested' || ownerApplicationStatus === 'verification-failed') { navigation.navigate('OwnerRegistration'); return }
+    if (isOwnerApproved(ownerApplicationStatus)) { navigation.navigate('OwnerTabs'); return }
     navigation.navigate('OwnerApplicationStatus')
   }
 
@@ -53,44 +48,77 @@ export function CustomerProfileScreen() {
         : '신청 상태 확인'
 
   return (
-    <AppScreen title="내 정보">
-      <View style={styles.profile}><View style={styles.avatar}><MaterialCommunityIcons name="account" size={42} color={colors.brownSoft} /></View><Text style={styles.name}>{account?.displayName ?? '소비자 님'}</Text><Text style={styles.caption}>{account ? `${account.provider === 'kakao' ? '카카오' : '네이버'} Mock 계정으로 로그인됨` : '로그인 없이 둘러보는 중이에요'}</Text></View>
-      <AppCard style={styles.menu}>
-        {items.map(([icon, label], index) => <Pressable accessibilityRole="button" onPress={() => openItem(label)} key={label} style={[styles.item, index < items.length - 1 && styles.itemLine]}><MaterialCommunityIcons name={icon} size={21} color={colors.brown} /><Text style={styles.itemText}>{label}</Text><MaterialCommunityIcons name="chevron-right" size={21} color={colors.brownSoft} /></Pressable>)}
-      </AppCard>
-      {account ? (
-        <View style={styles.ownerBox}>
-          <Text style={styles.ownerEyebrow}>점주 권한 상태</Text>
-          <Text style={styles.ownerTitle}>{ownerStatusPresentation[ownerApplicationStatus].label}</Text>
-          <Text style={styles.ownerText}>{ownerStatusPresentation[ownerApplicationStatus].description}</Text>
-          <AppButton label={ownerButtonLabel} variant="green" onPress={openOwnerFlow} />
-          <Pressable accessibilityRole="button" onPress={() => navigation.navigate('AccountSettings')}><Text style={styles.logout}>계정 설정·로그아웃</Text></Pressable>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
+      <StatusBar style="dark" />
+      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.content}>
+        <View style={styles.header}>
+          <View><Text style={styles.eyebrow}>MY TRUCKSEKWON</Text><Text style={styles.title}>내 정보</Text></View>
+          <Pressable accessibilityRole="button" accessibilityLabel="계정 설정" onPress={() => account ? navigation.navigate('AccountSettings') : navigation.navigate('CustomerInfo', { page: 'app-info' })} style={styles.settingsButton}>
+            <MaterialCommunityIcons name="cog-outline" size={23} color={premiumColors.ink} />
+          </Pressable>
         </View>
-      ) : (
-        <View style={styles.ownerBox}>
-          <Text style={styles.ownerTitle}>계정으로 더 편리하게 이용하세요</Text>
-          <Text style={styles.ownerText}>1차 지원 대상인 카카오 Mock 계정으로 로그인할 수 있습니다. 소비자 공개 조회는 로그인 없이 계속 이용할 수 있습니다.</Text>
-          <AppButton label="카카오 로그인" variant="green" onPress={() => navigation.navigate('OwnerLogin', { intent: 'profile' })} />
-          <Pressable accessibilityRole="button" onPress={openOwnerFlow}><Text style={styles.ownerApply}>로그인하고 점주 등록 신청 →</Text></Pressable>
+
+        <View style={styles.profile}>
+          <View style={styles.avatar}><MaterialCommunityIcons name="account-outline" size={42} color={premiumColors.inkMuted} /></View>
+          <Text style={styles.name}>{account?.displayName ?? '소비자 님'}</Text>
+          <Text style={styles.caption}>{account ? `${account.provider === 'kakao' ? '카카오' : '네이버'} Mock 계정으로 로그인됨` : '로그인 없이 둘러보는 중이에요'}</Text>
         </View>
-      )}
-    </AppScreen>
+
+        <View style={styles.menu}>
+          {items.map(([icon, label], index) => (
+            <Pressable accessibilityRole="button" onPress={() => openItem(label)} key={label} style={[styles.item, index < items.length - 1 && styles.itemLine]}>
+              <MaterialCommunityIcons name={icon} size={20} color={premiumColors.ink} />
+              <Text style={styles.itemText}>{label}</Text>
+              <MaterialCommunityIcons name="chevron-right" size={21} color={premiumColors.inkMuted} />
+            </Pressable>
+          ))}
+        </View>
+
+        <ImageBackground source={premiumPhotography.guide} resizeMode="cover" style={styles.guide} imageStyle={styles.guideImage}>
+          <View style={styles.guideShade} />
+          <Text style={styles.guideEyebrow}>TRUCKSEKWON GUIDE</Text>
+          <Text style={styles.guideTitle}>푸드트럭을{`\n`}더 가깝게 즐기는 방법</Text>
+          <Pressable accessibilityRole="button" onPress={() => navigation.navigate('CustomerInfo', { page: 'guide' })} style={styles.guideButton}><MaterialCommunityIcons name="arrow-right" size={20} color={premiumColors.ink} /></Pressable>
+        </ImageBackground>
+
+        <View style={styles.ownerBox}>
+          <Text style={styles.ownerEyebrow}>OWNER ACCESS · MOCK</Text>
+          <Text style={styles.ownerTitle}>{account ? ownerStatusPresentation[ownerApplicationStatus].label : '푸드트럭을 운영하고 계신가요?'}</Text>
+          <Text style={styles.ownerText}>{account ? ownerStatusPresentation[ownerApplicationStatus].description : '카카오 Mock 로그인 후 점주 등록 흐름을 확인할 수 있습니다. 실제 권한은 Backend가 검증합니다.'}</Text>
+          <Pressable accessibilityRole="button" onPress={openOwnerFlow} style={styles.ownerButton}><Text style={styles.ownerButtonText}>{account ? ownerButtonLabel : '카카오 로그인 후 시작'}</Text><MaterialCommunityIcons name="arrow-right" size={18} color={premiumColors.white} /></Pressable>
+          {account ? <Pressable accessibilityRole="button" onPress={() => navigation.navigate('AccountSettings')}><Text style={styles.accountLink}>계정 설정·로그아웃</Text></Pressable> : null}
+        </View>
+      </ScrollView>
+    </SafeAreaView>
   )
 }
 
 const styles = StyleSheet.create({
-  profile: { alignItems: 'center', paddingVertical: spacing.lg },
-  avatar: { width: 82, height: 82, alignItems: 'center', justifyContent: 'center', borderRadius: 41, backgroundColor: colors.orangeSoft },
-  name: { color: colors.brown, marginTop: spacing.md, fontSize: 20, fontWeight: '900' },
-  caption: { color: colors.brownSoft, marginTop: 4, fontSize: 12 },
-  menu: { paddingVertical: 4 },
-  item: { minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: spacing.md },
-  itemLine: { borderBottomWidth: 1, borderBottomColor: colors.line },
-  itemText: { flex: 1, color: colors.brown, fontSize: 14, fontWeight: '700' },
-  ownerBox: { gap: spacing.sm, padding: spacing.lg, borderRadius: 20, backgroundColor: colors.greenSoft },
-  ownerEyebrow: { color: colors.green, fontSize: 11, fontWeight: '900' },
-  ownerTitle: { color: colors.brown, fontSize: 17, fontWeight: '900' },
-  ownerText: { color: colors.brownSoft, marginBottom: spacing.sm, fontSize: 13, lineHeight: 20 },
-  ownerApply: { color: colors.orange, marginTop: spacing.xs, fontSize: 12, fontWeight: '900', textAlign: 'center' },
-  logout: { color: colors.brownSoft, marginTop: spacing.xs, fontSize: 12, fontWeight: '800', textAlign: 'center', textDecorationLine: 'underline' },
+  safeArea: { flex: 1, backgroundColor: premiumColors.canvas },
+  content: { paddingHorizontal: premiumSpacing.lg, paddingBottom: premiumSpacing.xxl, gap: premiumSpacing.xl },
+  header: { minHeight: 58, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  eyebrow: { color: premiumColors.accent, fontSize: 9, fontWeight: '900', letterSpacing: 1.4 },
+  title: { color: premiumColors.ink, marginTop: 2, fontSize: 28, fontWeight: '900', letterSpacing: -1 },
+  settingsButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: premiumColors.border, borderRadius: 22, backgroundColor: premiumColors.paper },
+  profile: { alignItems: 'center', paddingVertical: premiumSpacing.sm },
+  avatar: { width: 78, height: 78, alignItems: 'center', justifyContent: 'center', borderRadius: 39, backgroundColor: '#E9DDD4' },
+  name: { color: premiumColors.ink, marginTop: premiumSpacing.md, fontSize: 20, fontWeight: '900', letterSpacing: -0.5 },
+  caption: { color: premiumColors.inkMuted, marginTop: 4, fontSize: 11 },
+  menu: { paddingHorizontal: premiumSpacing.md, borderWidth: 1, borderColor: premiumColors.borderSoft, borderRadius: premiumRadius.control, backgroundColor: premiumColors.paper },
+  item: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: premiumSpacing.md },
+  itemLine: { borderBottomWidth: 1, borderBottomColor: premiumColors.borderSoft },
+  itemText: { flex: 1, color: premiumColors.ink, fontSize: 13, fontWeight: '700' },
+  guide: { minHeight: 190, justifyContent: 'flex-end', overflow: 'hidden', padding: premiumSpacing.lg, borderRadius: premiumRadius.card },
+  guideImage: { width: '100%', height: '100%', borderRadius: premiumRadius.card },
+  guideShade: { ...StyleSheet.absoluteFill, borderRadius: premiumRadius.card, backgroundColor: 'rgba(18,16,13,0.28)' },
+  guideEyebrow: { color: '#F3B392', fontSize: 8, fontWeight: '900', letterSpacing: 1.3 },
+  guideTitle: { color: premiumColors.white, marginTop: premiumSpacing.xs, fontSize: 21, lineHeight: 28, fontWeight: '900', letterSpacing: -0.7 },
+  guideButton: { position: 'absolute', right: premiumSpacing.lg, bottom: premiumSpacing.lg, width: 40, height: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 20, backgroundColor: premiumColors.white },
+  ownerBox: { gap: premiumSpacing.sm, padding: premiumSpacing.lg, borderLeftWidth: 3, borderLeftColor: premiumColors.sage, backgroundColor: premiumColors.sageSoft },
+  ownerEyebrow: { color: premiumColors.sage, fontSize: 8, fontWeight: '900', letterSpacing: 1.2 },
+  ownerTitle: { color: premiumColors.ink, fontSize: 17, fontWeight: '900', letterSpacing: -0.45 },
+  ownerText: { color: premiumColors.inkMuted, fontSize: 12, lineHeight: 19 },
+  ownerButton: { minHeight: 50, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: premiumSpacing.xs, marginTop: premiumSpacing.xs, borderRadius: premiumRadius.control, backgroundColor: premiumColors.ink },
+  ownerButtonText: { color: premiumColors.white, fontSize: 12, fontWeight: '900' },
+  accountLink: { color: premiumColors.inkMuted, paddingVertical: premiumSpacing.xs, fontSize: 11, fontWeight: '700', textAlign: 'center', textDecorationLine: 'underline' },
 })

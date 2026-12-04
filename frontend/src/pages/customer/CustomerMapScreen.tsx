@@ -1,43 +1,124 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import { useNavigation } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
+import { StatusBar } from 'expo-status-bar'
 import * as Location from 'expo-location'
-import { useState } from 'react'
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { useMemo, useState } from 'react'
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { foodTrucks } from '../../api/mockData'
-import { AppButton } from '../../components/AppButton'
-import { StatusView } from '../../components/StatusView'
-import { TruckCard } from '../../components/TruckCard'
+import { PremiumTruckCard } from '../../components/customer/PremiumTruckCard'
 import { resolveMapProvider } from '../../features/map/provider'
 import type { RootStackParamList } from '../../navigation/types'
-import { colors, radius, spacing } from '../../styles/theme'
+import { premiumColors, premiumRadius, premiumShadow, premiumSpacing } from '../../styles/theme'
 
 type LocationState = 'idle' | 'granted' | 'denied' | 'gps-off'
+
+const pinPositions = [
+  { top: '27%', left: '21%' },
+  { top: '43%', right: '17%' },
+  { top: '57%', left: '44%' },
+] as const
+
 export function CustomerMapScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
   const [locationState, setLocationState] = useState<LocationState>('idle')
   const [region, setRegion] = useState('성수동')
   const [layers, setLayers] = useState(false)
+  const [selectedId, setSelectedId] = useState(foodTrucks[0]?.id)
   const mapProvider = resolveMapProvider(process.env.EXPO_PUBLIC_MAP_MODE, false)
+  const selectedTruck = useMemo(() => foodTrucks.find((truck) => truck.id === selectedId) ?? foodTrucks[0], [selectedId])
+
   const requestLocation = async () => {
     const enabled = await Location.hasServicesEnabledAsync()
     if (!enabled) { setLocationState('gps-off'); return }
     const permission = await Location.requestForegroundPermissionsAsync()
     setLocationState(permission.granted ? 'granted' : 'denied')
   }
-  const status = locationState === 'denied' ? { title: '위치 권한이 거부됐어요', description: '권한 없이도 아래 지역 검색으로 푸드트럭을 찾을 수 있습니다.' } : { title: 'GPS가 꺼져 있어요', description: '기기 위치 서비스를 켜거나 지역을 직접 검색해 주세요.' }
-  return <SafeAreaView style={styles.screen} edges={['top', 'left', 'right']}>
-    <View style={styles.header}><View style={styles.search}><MaterialCommunityIcons name="magnify" size={20} color={colors.brownSoft} /><TextInput accessibilityLabel="지역 직접 검색" value={region} onChangeText={setRegion} placeholder="동네·지역 직접 검색" style={styles.input} /></View><Pressable accessibilityRole="button" accessibilityLabel="지도 레이어 전환" onPress={() => setLayers((value) => !value)} style={[styles.layer, layers && styles.layerActive]}><MaterialCommunityIcons name="layers-outline" size={22} color={colors.brown} /></Pressable></View>
-    <View style={[styles.map, layers && styles.mapLayer]} accessibilityLabel="실제 지도가 아닌 위치 탐색 데모">
-      {[0, 1, 2, 3, 4].map((row) => <View key={row} style={[styles.road, { top: 70 + row * 88, transform: [{ rotate: row % 2 ? '-7deg' : '5deg' }] }]} />)}
-      {[{ top: 120, left: 54 }, { top: 210, right: 58 }, { top: 310, left: 148 }].map((position, index) => <Pressable accessibilityRole="button" accessibilityLabel={`${foodTrucks[index]?.name} 상세 보기`} key={index} style={[styles.pin, position]} onPress={() => navigation.navigate('TruckDetail', { truckId: foodTrucks[index]!.id })}><MaterialCommunityIcons name="truck" size={22} color={colors.white} /></Pressable>)}
-      {locationState === 'granted' ? <View style={styles.me}><View style={styles.meDot} /></View> : null}<View style={styles.mockBadge}><Text style={styles.mockText}>MOCK MAP · {region || '지역 미지정'}</Text></View>
-      {locationState === 'denied' || locationState === 'gps-off' ? <View style={styles.permission}><StatusView tone="info" title={status.title} description={status.description} actionLabel="다시 확인" onAction={() => void requestLocation()} /></View> : null}
-      {locationState === 'idle' ? <View style={styles.locate}><AppButton label="내 위치 사용" onPress={() => void requestLocation()} /><Text style={styles.locateHint}>거부해도 직접 검색할 수 있어요.</Text></View> : null}
+
+  const locationMessage = locationState === 'denied'
+    ? '위치 권한 없이도 지역을 직접 검색할 수 있어요.'
+    : locationState === 'gps-off'
+      ? 'GPS가 꺼져 있어요. 지역 검색은 계속 사용할 수 있습니다.'
+      : mapProvider.capability.reason
+
+  return (
+    <View style={styles.screen}>
+      <StatusBar style="dark" />
+      <View style={[styles.map, layers && styles.mapAlternate]} accessibilityLabel="실제 지도가 아닌 위치 탐색 데모">
+        <View style={styles.parkOne} /><View style={styles.parkTwo} /><View style={styles.water} />
+        {[0, 1, 2, 3, 4, 5].map((row) => <View key={`h-${row}`} style={[styles.roadHorizontal, { top: 62 + row * 69, transform: [{ rotate: row % 2 ? '-5deg' : '3deg' }] }]} />)}
+        {[0, 1, 2, 3].map((column) => <View key={`v-${column}`} style={[styles.roadVertical, { left: 36 + column * 98, transform: [{ rotate: column % 2 ? '9deg' : '-7deg' }] }]} />)}
+
+        {foodTrucks.map((truck, index) => {
+          const selected = truck.id === selectedTruck?.id
+          return (
+            <Pressable accessibilityRole="button" accessibilityLabel={`${truck.name} 지도 핀 선택`} key={truck.id} style={[styles.pin, pinPositions[index], selected && styles.pinSelected]} onPress={() => setSelectedId(truck.id)}>
+              <MaterialCommunityIcons name="truck-outline" size={selected ? 23 : 19} color={premiumColors.white} />
+            </Pressable>
+          )
+        })}
+        {locationState === 'granted' ? <View style={styles.me}><View style={styles.meDot} /></View> : null}
+
+        <SafeAreaView edges={['top', 'left', 'right']} style={styles.headerSafe} pointerEvents="box-none">
+          <View style={styles.header}>
+            <View style={styles.search}>
+              <MaterialCommunityIcons name="magnify" size={21} color={premiumColors.ink} />
+              <TextInput accessibilityLabel="지역 직접 검색" value={region} onChangeText={setRegion} placeholder="이 지역에서 다시 검색" placeholderTextColor={premiumColors.inkMuted} style={styles.input} />
+            </View>
+            <Pressable accessibilityRole="button" accessibilityLabel="지도 레이어 전환" onPress={() => setLayers((value) => !value)} style={[styles.circleButton, layers && styles.circleButtonActive]}>
+              <MaterialCommunityIcons name="tune-variant" size={21} color={premiumColors.ink} />
+            </Pressable>
+          </View>
+          <View style={styles.mockBadge}><Text style={styles.mockBadgeText}>MOCK MAP · 실제 지도 미연결</Text></View>
+        </SafeAreaView>
+
+        <Pressable accessibilityRole="button" accessibilityLabel="내 위치 사용" onPress={() => void requestLocation()} style={styles.locateButton}>
+          <MaterialCommunityIcons name="crosshairs-gps" size={22} color={locationState === 'granted' ? premiumColors.accent : premiumColors.ink} />
+        </Pressable>
+
+        <View style={styles.bottomPanel}>
+          <View style={styles.handle} />
+          <View style={styles.panelHeader}>
+            <View><Text style={styles.panelEyebrow}>NEAR {region || '지역 미지정'}</Text><Text style={styles.panelTitle}>주변 푸드트럭 {foodTrucks.length}곳</Text></View>
+            <Text style={styles.demoText}>DEMO</Text>
+          </View>
+          <Text accessibilityLiveRegion="polite" style={styles.providerNotice}>{locationMessage}</Text>
+          {selectedTruck ? <PremiumTruckCard compact truck={selectedTruck} onPress={() => navigation.navigate('TruckDetail', { truckId: selectedTruck.id })} /> : null}
+        </View>
+      </View>
     </View>
-    <View style={styles.sheet}><Text style={styles.sheetTitle}>{region || '주변'} 푸드트럭 {foodTrucks.length}곳</Text><Text accessibilityLiveRegion="polite" style={[styles.providerNotice, !mapProvider.capability.configured && styles.providerError]}>{mapProvider.capability.reason}</Text><ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.trucks}>{foodTrucks.map((truck) => <TruckCard key={truck.id} truck={truck} onPress={() => navigation.navigate('TruckDetail', { truckId: truck.id })} />)}</ScrollView></View>
-  </SafeAreaView>
+  )
 }
-const styles = StyleSheet.create({ screen: { flex: 1, backgroundColor: colors.background }, header: { position: 'absolute', zIndex: 6, top: 52, left: 16, right: 16, flexDirection: 'row', gap: spacing.sm }, search: { flex: 1, minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.lg, borderRadius: radius.pill, backgroundColor: colors.white }, input: { flex: 1, color: colors.brown, fontSize: 13 }, layer: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 24, backgroundColor: colors.white }, layerActive: { backgroundColor: colors.greenSoft }, map: { flex: 1, overflow: 'hidden', backgroundColor: '#F3EEDC' }, mapLayer: { backgroundColor: '#E8F3F8' }, road: { position: 'absolute', left: -60, right: -60, height: 34, backgroundColor: colors.white }, pin: { position: 'absolute', width: 48, height: 48, alignItems: 'center', justifyContent: 'center', borderWidth: 4, borderColor: colors.white, borderRadius: 24, backgroundColor: colors.orange }, me: { position: 'absolute', top: '45%', left: '46%', width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: 20, backgroundColor: '#76B6FF55' }, meDot: { width: 14, height: 14, borderWidth: 3, borderColor: colors.white, borderRadius: 8, backgroundColor: '#2A8FFF' }, mockBadge: { position: 'absolute', top: 112, right: 18, paddingHorizontal: 8, paddingVertical: 4, borderRadius: radius.pill, backgroundColor: colors.brown }, mockText: { color: colors.white, fontSize: 9, fontWeight: '900' }, permission: { position: 'absolute', top: 165, left: 16, right: 16 }, locate: { position: 'absolute', top: 165, left: 44, right: 44 }, locateHint: { color: colors.brownSoft, marginTop: 5, fontSize: 10, textAlign: 'center' }, sheet: { paddingTop: spacing.lg, paddingBottom: spacing.sm, backgroundColor: colors.background }, sheetTitle: { color: colors.brown, paddingHorizontal: spacing.lg, marginBottom: spacing.xs, fontSize: 17, fontWeight: '900' }, providerNotice: { color: colors.brownSoft, paddingHorizontal: spacing.lg, marginBottom: spacing.md, fontSize: 10 }, providerError: { color: colors.danger }, trucks: { paddingHorizontal: spacing.lg, gap: spacing.md } })
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: premiumColors.canvas },
+  map: { flex: 1, overflow: 'hidden', backgroundColor: '#ECE9E1' },
+  mapAlternate: { backgroundColor: '#E8ECE7' },
+  roadHorizontal: { position: 'absolute', left: -80, right: -80, height: 20, borderWidth: 1, borderColor: '#DED9CE', backgroundColor: '#FAF9F5' },
+  roadVertical: { position: 'absolute', top: -60, bottom: 190, width: 18, borderWidth: 1, borderColor: '#DED9CE', backgroundColor: '#FAF9F5' },
+  parkOne: { position: 'absolute', top: 145, right: -18, width: 135, height: 118, transform: [{ rotate: '-10deg' }], backgroundColor: '#DCE6D5' },
+  parkTwo: { position: 'absolute', top: 330, left: -22, width: 132, height: 92, transform: [{ rotate: '8deg' }], backgroundColor: '#D8E1D1' },
+  water: { position: 'absolute', left: -30, right: -40, top: '61%', height: 75, transform: [{ rotate: '-8deg' }], backgroundColor: '#D7E6E8' },
+  headerSafe: { position: 'absolute', top: 0, left: 0, right: 0, paddingHorizontal: premiumSpacing.lg },
+  header: { flexDirection: 'row', gap: premiumSpacing.sm },
+  search: { flex: 1, minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: premiumSpacing.sm, paddingHorizontal: premiumSpacing.md, borderWidth: 1, borderColor: premiumColors.borderSoft, borderRadius: premiumRadius.control, backgroundColor: 'rgba(255,255,255,0.96)', ...premiumShadow },
+  input: { flex: 1, color: premiumColors.ink, fontSize: 13, fontWeight: '600' },
+  circleButton: { width: 52, height: 52, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: premiumColors.borderSoft, borderRadius: 26, backgroundColor: 'rgba(255,255,255,0.96)', ...premiumShadow },
+  circleButtonActive: { backgroundColor: premiumColors.sageSoft },
+  mockBadge: { alignSelf: 'flex-start', marginTop: premiumSpacing.sm, paddingHorizontal: 9, paddingVertical: 5, borderRadius: premiumRadius.pill, backgroundColor: 'rgba(33,31,28,0.76)' },
+  mockBadgeText: { color: premiumColors.white, fontSize: 8, fontWeight: '900', letterSpacing: 0.8 },
+  pin: { position: 'absolute', width: 42, height: 42, alignItems: 'center', justifyContent: 'center', borderWidth: 3, borderColor: premiumColors.white, borderRadius: 21, backgroundColor: premiumColors.accent, ...premiumShadow },
+  pinSelected: { width: 52, height: 52, marginLeft: -5, marginTop: -5, borderRadius: 26, backgroundColor: premiumColors.accentDark },
+  me: { position: 'absolute', top: '48%', left: '48%', width: 42, height: 42, alignItems: 'center', justifyContent: 'center', borderRadius: 21, backgroundColor: 'rgba(59,140,236,0.20)' },
+  meDot: { width: 14, height: 14, borderWidth: 3, borderColor: premiumColors.white, borderRadius: 7, backgroundColor: '#3B8CEC' },
+  locateButton: { position: 'absolute', right: premiumSpacing.lg, bottom: 298, width: 48, height: 48, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: premiumColors.borderSoft, borderRadius: 24, backgroundColor: premiumColors.paper, ...premiumShadow },
+  bottomPanel: { position: 'absolute', left: 0, right: 0, bottom: 0, minHeight: 278, paddingHorizontal: premiumSpacing.lg, paddingTop: premiumSpacing.sm, paddingBottom: premiumSpacing.lg, borderTopLeftRadius: premiumRadius.sheet, borderTopRightRadius: premiumRadius.sheet, backgroundColor: premiumColors.canvas },
+  handle: { alignSelf: 'center', width: 42, height: 4, marginBottom: premiumSpacing.md, borderRadius: 2, backgroundColor: premiumColors.border },
+  panelHeader: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' },
+  panelEyebrow: { color: premiumColors.accent, fontSize: 8, fontWeight: '900', letterSpacing: 1.2 },
+  panelTitle: { color: premiumColors.ink, marginTop: 3, fontSize: 18, fontWeight: '900', letterSpacing: -0.5 },
+  demoText: { color: premiumColors.inkMuted, fontSize: 9, fontWeight: '900', letterSpacing: 1 },
+  providerNotice: { color: premiumColors.inkMuted, marginTop: premiumSpacing.xs, marginBottom: premiumSpacing.md, fontSize: 9, lineHeight: 13 },
+})
