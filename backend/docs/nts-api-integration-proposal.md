@@ -32,12 +32,33 @@
 | 번호 | 10자리 ASCII 또는 `000-00-00000` 형태를 받아 하이픈 제거, 선행 0 보존 | 내부 정규화 규칙을 HTTP 입력 규칙으로 채택할지 확인 |
 | 개업일자 | 실제 달력 날짜의 `YYYYMMDD` 또는 `YYYY-MM-DD`를 받아 `YYYYMMDD`로 정규화 | 화면 입력·날짜 오류 처리 |
 | 대표자명 | NFC·앞뒤 공백 정규화, 빈값·제어문자·surrogate 거부, 기존 내부 상한 100 code point | UI와 요청 검증의 상한 정합성 |
-| 최소 결과 | `matched: boolean`, `business_state: active / suspended / closed / unregistered / null` | 필수·null 의미·envelope·문구·결과 유효기간 |
+| 최소 결과 | `matched: boolean`, `business_state: active / suspended / closed / null` | 진위확인 결과의 필수·null 의미·envelope·문구·결과 유효기간. 미등록은 별도 상태조회 결과와 구분 |
 | 상태조회 | 첫 화면 연결에서는 별도 사용자 endpoint를 열지 않고 내부 `status()` 유지 권장 | 별도 조회 화면·재검증 필요성이 확인될 때 보호 범위·추가 API 협의 |
 
 진위 불일치의 내부 결과는 `matched=false`, `status=None`이므로 응답 후보의 `business_state=null`로 매핑한다. 이를 미등록으로 추정하지 않는다. `unregistered`는 상태조회 결과의 구분이며 진위확인이 항상 이 값을 반환한다고 약속하지 않는다. 내부 결과의 사업자번호·과세 유형·폐업일·공급자 원문은 기본 응답에서 제외하는 안을 제안한다. 검증 결과는 권한 증명 토큰이나 이후 매장 생성 요청의 신뢰 근거로 쓰지 않는다.
 
 Front/Backend 전환 시 Mock과 실제 Provider를 명시적으로 구분한다. Backend 오류를 Mock 성공으로 대체하지 않으며, 이전 로그인·화면 요청의 늦은 응답이 현재 사용자 상태를 갱신하지 않게 한다. OAuth·Supabase 설정 변경과 Frontend 구현은 별도 담당 범위다.
+
+### Frontend 리뷰 후 입력·결과·상태 매핑 후보
+
+아래는 [Frontend 리뷰](https://github.com/mackievboy/quokka-ai-project/pull/44#pullrequestreview-6183624349)에 대한 **Backend 보완 제안**이다. Frontend의 현재 UI에 개업일자가 없다는 보고와 로컬 `OwnerRegistrationScreen`·`ownerApplication/model`을 참고했으며, 최신 PR #42 전체를 재검증한 것은 아니다. 이 후보에 대한 재확인 전 화면·API·공통 계약을 변경하지 않는다.
+
+- 3단계 중 1단계 **사업자 정보**의 사업자번호 다음에 필수 개업일자를 추가하는 안을 제안한다. 화면은 `YYYY-MM-DD`로 입력·표시하고 안내는 “사업자등록정보의 개업일자를 입력해 주세요”로 한다. 빈값·형식 오류·존재하지 않는 날짜를 제출 전에 표시하고, Backend는 기존처럼 두 날짜 형식을 검증·정규화한다. 실제 검증 요청은 3단계 입력 확인 후 명시적인 제출 시점에 한 번 수행한다.
+- UI `businessNumber → business_number`, 신규 `openingDate → opening_date`, `representativeName → representative_name`으로 adapter에서 매핑한다. API 오류 필드명도 이 snake_case 키로 한정하는 안을 제안한다.
+- 기존 `businessName`/`business_name`은 별도 등록 정보다. 국세청 진위확인 요청에 보내지 않으며 국세청이 확인한 상호명으로 표시하지 않는다. 이후 등록 신청·매장 정보에 연결하는 시점은 저장·신청 계약과 함께 결정한다. 검증 입력·결과를 임의로 신청 DB에 저장하지 않는다.
+- 진위확인 성공 응답은 `{"item":{"matched":true,"business_state":"active"}}`, 불일치는 `{"item":{"matched":false,"business_state":null}}` 형식을 제안한다. 두 필드는 항상 포함하고 `null`을 생략·빈 문자열·`unregistered`로 바꾸지 않는다. 일치 시 상태는 `active/suspended/closed` 중 하나이며 알 수 없거나 모순된 응답은 외부 장애로 처리한다. 사용자 ID·사업자번호·등록 상태·권한 플래그는 이 DTO에 추가하지 않는다.
+
+| 검증 결과·시점 | Frontend 표시·상태 후보 | 서버 신청 상태와의 경계 |
+|---|---|---|
+| 요청 진행 중 | 로컬 요청 표시로 `business-verifying` 사용 가능 | 서버에 신청이 접수됐다는 뜻은 아님 |
+| `matched=false`, 상태 `null` | 사업자 입력 단계에서 불일치·수정 안내, 로컬 `verification-failed` 표시 후보 | 기존 서버 신청 상태는 변경하지 않음 |
+| `matched=true`, `active` | “사업자 정보 일치, 운영 권한 확인 전” 결과 표시 | 검증 응답만으로 `ownership-verifying/needs-review/approved`로 전환하지 않음 |
+| `matched=true`, `suspended/closed` | 각각 휴업·폐업 상태 안내 | 등록 허용·거절·추가 심사 자동 전이는 정책 미합의로 보류 |
+| 통신 장애·502/503/504 | 재확인 가능한 로컬 `verification-unavailable` 표시 후보 | 불일치나 신청 반려로 기록하지 않음 |
+| 별도 등록 신청의 접수·진행 조회 | 서버가 실제 소유권 확인 진행을 확정한 경우에만 `ownership-verifying` 표시 후보 | 후속 신청 계약에서 접수 식별자·상태·전환·복원 의미를 합의 |
+| 서버의 추가 확인 또는 권한 부여 결정 | 신뢰할 수 있는 서버 상태가 있을 때만 `needs-review` 또는 `approved` 매핑 | 자동·관리자 처리 조건은 4절 협의 대상. `matched`만으로 승인하지 않음 |
+
+초기 국세청 검증 결과와 이후 등록 신청 상태조회는 **분리된 계약**으로 제안한다. 검증 성공을 연결할 서버 신청·재검증·유효기간·권한 확인 정책이 없는 동안에는 “운영 권한 확인 중”이라고 표시하거나 신청 상태를 polling하지 않는다. 클라이언트가 돌려보낸 성공 결과를 증명으로 신뢰하지 않으며, 서버에서 검증 사실과 신청을 안전하게 연결하는 방법은 저장·인가 협의 후 정한다.
 
 ## 3. 결과·오류·운영 보호 제안
 
@@ -54,6 +75,28 @@ Front/Backend 전환 시 Mock과 실제 Provider를 명시적으로 구분한다
 | 국세청 응답 형식·일관성 오류 | 502 | 성공·불일치로 변환하지 않는다. |
 
 공통 오류 envelope·외부 코드·필드 오류 형식·재시도 표시 방식은 Frontend와 합의 후 공통 명세에 반영한다. 내부 `NtsInputError`, `NtsServiceError`, 인증 예외를 그대로 외부 계약으로 노출하지 않는다.
+
+### 오류 형식·재시도 UX 보완 후보
+
+Frontend 재검토용으로 오류 형식은 `{"error":{"code":"VALIDATION_ERROR","message":"Invalid verification input.","fields":["opening_date"]}}` 형태를 제안한다. `code`·`message`·`fields`를 항상 포함하고 `fields`는 문자열 배열로 하며 해당 필드가 없으면 `[]`를 사용한다. 필드명은 `business_number/opening_date/representative_name`만 허용하고, 잘못된 JSON·알 수 없는 필드 등 특정 허용 필드에 매핑할 수 없는 오류는 `[]`로 전달한다. 입력값·공급자 메시지·Pydantic의 원문 input/context를 반환하지 않는다. UI는 `code`와 필드 키로 현지화한 안내를 선택한다.
+
+| HTTP | 외부 code 후보 | 필드·화면 동작 후보 |
+|---|---|---|
+| 422 | `VALIDATION_ERROR` | 잘못된 JSON·누락·타입·형식·날짜·상한 오류. 허용 필드로 매핑되는 경우에만 `fields` 지정 |
+| 401 | `AUTHENTICATION_REQUIRED` | `fields=[]`. 세션 갱신·재로그인 안내 후 사용자가 명시적으로 다시 제출 |
+| 403 | `VERIFICATION_FORBIDDEN` | `fields=[]`. 자격 안내, 단순 재시도 버튼으로 우회하지 않음 |
+| 429 | `VERIFICATION_RATE_LIMITED` | `fields=[]`. 제한 대기 안내 |
+| 502 | `VERIFICATION_INVALID_RESPONSE` | `fields=[]`. 일시 오류 안내, 명시적 재시도만 제공 |
+| 503 | `VERIFICATION_UNAVAILABLE` | `fields=[]`. JWT 키 조회·국세청 장애 등 안전한 외부 분류. 세부 내부 원문 미노출 |
+| 504 | `VERIFICATION_TIMEOUT` | `fields=[]`. 입력 불일치로 표시하지 않고 명시적 재시도만 제공 |
+
+기존 공개 조회는 query·cursor 오류에 400과 `INVALID_QUERY/INVALID_CURSOR`를 사용한다. 이번 보호 API는 검증용 JSON body 오류를 422와 `VALIDATION_ERROR`로 제안한다. **공개 조회의 기존 계약을 변경하거나 모든 API의 오류 정책을 새로 통일하는 제안이 아니다.** 최종 코드는 공통 명세 반영 전 별도 합의한다.
+
+`Retry-After`는 429·503에서 서버가 신뢰할 수 있는 대기 시간을 계산할 수 있을 때만 음이 아닌 정수 초로 제공하는 후보를 제안한다. 값이 있으면 앱은 해당 시간 동안 재시도 버튼을 비활성화하고 자동 제출하지 않는다. 없거나 해석할 수 없으면 임의 countdown을 만들지 않고 “잠시 후 다시 시도”를 안내하며 요청 종료 후 수동 재시도만 허용한다. 버튼 활성화는 서버 호출 허용을 보장하지 않는다. 응답 본문에 별도 대기 필드를 중복 추가하지 않으며 제한 수치·총 재시도 횟수·전체 deadline은 Infra와 추가 협의한다.
+
+제출 당시 입력의 일시적 스냅샷과 요청 generation·인증 사용자 문맥이 모두 현재 요청과 맞을 때만 결과를 적용하는 안을 제안한다. 로그아웃·계정 전환·화면 이탈 시 진행 요청을 취소하고 늦은 응답은 무효화한다. 취소가 서버 호출 중단을 보장한다고 가정하지 않는다. 401·timeout 후 자동 재요청하지 않으며, 사용자의 입력 변경 뒤 이전 결과를 새 입력에 연결하지 않는다. 번호·대표자명·개업일자·요청 스냅샷은 로그·분석·영구 클라이언트 저장에 남기지 않고 취소·로그아웃·이탈 시 불필요한 메모리 참조를 해제한다.
+
+실제 Auth Provider의 Supabase 세션과 합의된 HTTPS 목적지가 준비된 이후에만 Bearer 요청을 허용한다. Mock 로그인은 실제 검증 API의 인증으로 사용하지 않으며, 실제 API 실패를 Mock 성공으로 대체하지 않는다.
 
 - 국세청 외부 호출의 기본 5초 제한과 JWT 조회를 포함한 전체 요청 deadline을 구분한다. 기존 호출부의 자동 재시도 없음·기본 5초 제한을 유지하는 안을 제안한다. 앱·프록시 timeout은 Backend의 정제된 오류 응답보다 먼저 연결을 끊지 않도록 정리 여유를 포함해 함께 검증하고, 여러 계층에서 재시도가 증폭되지 않게 한다. 전체 제한 시간·각 계층 수치는 미합의다.
 - 호출 제한은 Backend의 사용자별 호출 빈도·동시 요청·전역 국세청 할당량을 기준으로 담당과 동작부터 협의한다. 수치·저장소·다중 인스턴스 적용·장애 시 정책·담당은 미합의이며 UI 중복 탭 방지만으로 대체하지 않는다.
@@ -78,6 +121,8 @@ Front/Backend 전환 시 Mock과 실제 Provider를 명시적으로 구분한다
 
 Infra의 [2026-12-04 승인 리뷰](https://github.com/mackievboy/quokka-ai-project/pull/44#pullrequestreview-6183394732)에서 합의한 HTTPS Backend로의 Bearer 전달과 Backend 전용 환경별 NTS 키 공급 방향에 동의했다. 또한 국세청 호출·전체 요청 제한 시간 구분, 호출 제한의 담당·동작 선협의, 공개 전 가상 입력·Mock 기반 제한·timeout 및 앱·Backend·프록시·추적 도구의 민감정보 비노출·no-store 공동 검증을 요청했다. 이는 검증 완료나 세부 계약 전체 확정을 뜻하지 않는다.
 
+Frontend의 [2026-12-04 리뷰](https://github.com/mackievboy/quokka-ai-project/pull/44#pullrequestreview-6183624349)는 JWT 보호·검증과 권한의 분리, 결과와 장애 구분, 중복 제출·입력 스냅샷·이전 세션 응답 차단·무조건 자동 재요청 금지·실제 Auth 이후 연동·민감정보 비저장 방향에 동의했다. 개업일자·상호명 분리, DTO·오류·null·Retry-After·상태 전이는 결정 요청이며 최종 승인이나 연동 시작 허용이 아니다. 2·3절의 보완 후보에 대해 입력 폼·상태 매핑·Mock 회귀 기준으로 재확인을 요청한다.
+
 다음 표의 **세부 결정은 미합의**다. 문서 PR 승인과 공통 계약 확정·운영 적용 승인은 구분한다.
 
 | 검토 대상 | 요청하는 결정 | 합의 전 차단 |
@@ -100,7 +145,10 @@ Infra의 [2026-12-04 승인 리뷰](https://github.com/mackievboy/quokka-ai-proj
 |---|---|
 | JWT 정상·누락·위조·만료·claim 오류·JWKS 장애 | 정상 사용자만 호출. 인증 실패·키 장애를 구분하고 실패 시 국세청에 요청하지 않음 |
 | 번호 선행 0·하이픈, 실제 달력 날짜·잘못된 타입·빈 이름·초과 입력 | 합의한 입력만 정규화. 잘못된 입력은 외부 호출 전에 차단하고 원문 미노출 |
+| 개업일자 폼·adapter·상호명 분리 | 1단계 날짜 입력·달력 검증과 snake_case 필드 오류 연결. 최종 확인 후 요청하며 상호명은 국세청 요청에 미포함 |
 | 진위 일치/불일치, 계속사업·휴업·폐업, 내부 상태조회의 미등록 | 결과를 구분하고 불일치의 상태 없음은 미등록으로 추정하지 않음. 일치만으로 소유권·권한 부여 없음 |
+| DTO·등록 상태·오류 복구 | `item`의 필수 필드와 명시적 null, 오류 fields 배열, 공개 조회 400과 검증 422 구분. 검증 응답만으로 신청 상태·권한 변경 없음 |
+| 지연 응답·Retry-After·실제 Auth 경계 | 입력 변경·계정 전환·이탈 후 이전 결과 차단, 헤더 유무별 수동 재시도·대기, 401/timeout 자동 재요청 없음, Mock 계정 실제 호출 차단 |
 | 국세청 인증 실패·429·5xx·timeout·잘못된 응답 | 합의된 안전한 HTTP 오류. Mock 성공·불일치로 대체하지 않으며 자동 재시도 없음 |
 | 중복 제출·제한 초과·취소·이전 세션의 늦은 응답 | 제한 적용, 불필요한 외부 호출 억제, HTTP 자원 정리, 현재 사용자 상태 오염 없음 |
 | 로그·응답·trace·캐시 검사 | 키·토큰·번호·대표자명·개업일자·원문 미노출, 비공개 응답 공유 캐시 차단 |
