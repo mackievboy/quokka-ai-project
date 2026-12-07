@@ -6,6 +6,9 @@ from dataclasses import replace
 import inspect
 import json
 import logging
+import pickle
+import ssl
+from collections.abc import Mapping
 import runpy
 import traceback
 import unittest
@@ -85,12 +88,37 @@ class LLMSettingsTests(unittest.TestCase):
             replace(SETTINGS, connect_timeout_seconds=2)
 
     def test_import_does_not_read_environment_or_create_http_clients(self):
-        with (patch("os.getenv") as env, patch("httpx.AsyncClient") as client,
-              patch("httpx.AsyncHTTPTransport") as transport):
+        class UnreadableEnvironment(Mapping):
+            def __getitem__(self, key):
+                raise AssertionError("Environment must not be read on import.")
+            def __iter__(self):
+                raise AssertionError("Environment must not be iterated on import.")
+            def __len__(self):
+                raise AssertionError("Environment must not be inspected on import.")
+
+        with (patch("os.getenv") as env, patch("os.environ", UnreadableEnvironment()),
+              patch("httpx.AsyncClient") as client, patch("httpx.AsyncHTTPTransport") as transport):
             runpy.run_path(llm_client.__file__)
             env.assert_not_called()
             client.assert_not_called()
             transport.assert_not_called()
+
+
+    def test_configuration_error_can_be_copied_and_pickled(self):
+        error = LLMClientConfigurationError()
+        for restored in (copy.copy(error), copy.deepcopy(error), pickle.loads(pickle.dumps(error))):
+            self.assertIsInstance(restored, LLMClientConfigurationError)
+            self.assertEqual(str(restored), str(error))
+
+    def test_explicit_tls_context_requires_certificate_and_hostname_checks(self):
+        context = ssl.create_default_context()
+        settings = replace(SETTINGS, endpoint="https://llm.invalid/llm/generate", tls_context=context)
+        self.assertIs(settings.tls_context, context)
+        for bad in (True, "ca.pem", ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)):
+            if isinstance(bad, ssl.SSLContext):
+                bad.check_hostname = False
+            with self.assertRaises(LLMClientConfigurationError):
+                replace(SETTINGS, tls_context=bad)
 
 
 class LLMClientTests(unittest.IsolatedAsyncioTestCase):
@@ -197,7 +225,7 @@ class LLMClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.requests), 4)
 
     async def test_unknown_http_status_and_redirect_do_not_follow_or_retry(self):
-        for status in (201, 202, 302, 307, 401, 403, 404, 405, 429, 502, 504):
+        for status in (201, 202, 302, 307, 401, 403, 404, 405, 429):
             self.reply = lambda request: httpx.Response(status, text=SECRET,
                 headers={"location": "https://other.invalid/" + SECRET})
             before = len(self.requests)
@@ -205,11 +233,11 @@ class LLMClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(error.http_status, status)
             self.assertEqual(len(self.requests), before + 1)
 
-    async def test_malformed_200_shapes_metadata_and_unknown_fields_are_rejected(self):
-        variants = [None, [], {}, {**RESPONSE, "extra": SECRET}]
+    async def test_malformed_200_required_shapes_and_metadata_are_rejected(self):
+        variants = [None, [], {}]
         for key in RESPONSE:
             variants.append({k: v for k, v in RESPONSE.items() if k != key})
-        for path, value in ((["content", "analysis"], None), (["content", "extra"], SECRET),
+        for path, value in ((["content", "analysis"], None),
             (["content", "hashtags"], [True]), (["content", "image_prompt"], {}),
             (["issues"], [{"field": "ad_title", "code": "TOO_LONG"}]), (["issues"], None),
             (["meta", "elapsed_seconds"], -1), (["meta", "elapsed_seconds"], True),
@@ -317,7 +345,7 @@ class LLMClientTests(unittest.IsolatedAsyncioTestCase):
         await self.client.generate(REQUEST)
         await self.client.__aexit__()
         self.assertTrue(self.transport.closed)
-        await self.failure("unavailable")
+        await self.failure("client_error")
 
     async def test_failed_initialization_and_close_hide_raw_exceptions(self):
         transport = TrackedTransport(lambda request: httpx.Response(200, json=RESPONSE))
@@ -326,10 +354,12 @@ class LLMClientTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(LLMClientError) as caught:
                 await candidate.__aenter__()
         self.assertNotIn(SECRET, "".join(traceback.format_exception(caught.exception)))
+        self.assertEqual(caught.exception.kind, "client_error")
         self.assertTrue(transport.closed)
         self.transport.fail_close = True
         with self.assertRaises(LLMClientError) as caught:
             await self.client.__aexit__()
+        self.assertEqual(caught.exception.kind, "client_error")
         self.assertNotIn(SECRET, "".join(traceback.format_exception(caught.exception)))
 
     async def test_default_transport_enforces_tls_no_env_no_redirects_and_no_retry(self):
@@ -346,3 +376,158 @@ class LLMClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(client_factory.call_args.kwargs["follow_redirects"])
         self.assertFalse(client_factory.call_args.kwargs["trust_env"])
         self.assertTrue(transport.closed)
+
+
+    async def test_close_failure_preserves_original_error_timeout_and_cancellation(self):
+        for original in (LLMClientError("refused", http_status=500), TimeoutError(), asyncio.CancelledError()):
+            transport = TrackedTransport(lambda request: httpx.Response(200, json=RESPONSE))
+            transport.fail_close = True
+            candidate = LLMClient(SETTINGS, transport=transport)
+            with self.assertRaises(type(original)) as caught:
+                async with candidate:
+                    raise original
+            self.assertIs(caught.exception, original)
+            self.assertIsNone(candidate._client)
+            self.assertTrue(transport.closed)
+
+    async def test_outer_timeout_and_actual_task_cancel_survive_failed_close(self):
+        async def operation(started):
+            transport = TrackedTransport(lambda request: httpx.Response(200, json=RESPONSE))
+            transport.fail_close = True
+            async with LLMClient(SETTINGS, transport=transport):
+                started.set()
+                await asyncio.Event().wait()
+        with self.assertRaises(TimeoutError):
+            async with asyncio.timeout(0.02):
+                await operation(asyncio.Event())
+        started = asyncio.Event()
+        task = asyncio.create_task(operation(started))
+        await asyncio.wait_for(started.wait(), 1)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+
+    async def test_gateway_5xx_are_unavailable_without_body_or_automatic_retry(self):
+        for status in (500, 501, 502, 503, 504, 599):
+            for response in (httpx.Response(status, text=SECRET),
+                             httpx.Response(status, content=b"not json", headers={"content-type": "application/json"}),
+                             httpx.Response(status, json={"error": {"code": "FUTURE_ERROR", "message": SECRET, "fields": []}})):
+                before = len(self.requests)
+                self.reply = lambda request: response
+                error = await self.failure("unavailable")
+                self.assertEqual(error.http_status, status)
+                self.assertEqual(error.request_state, "response_received")
+                self.assertEqual(len(self.requests), before + 1)
+
+    async def test_additive_response_fields_are_discarded_at_every_object_level(self):
+        body = copy.deepcopy(RESPONSE)
+        body["future"] = {"private": SECRET}
+        body["content"]["future"] = SECRET
+        body["content"]["image_prompt"]["future"] = SECRET
+        body["meta"]["prompt_version"] = SECRET
+        body["issues"] = [{"field": "ad_title", "code": "TOO_LONG", "message": "synthetic", "future": SECRET}]
+        self.reply = lambda request: httpx.Response(200, json=body)
+        result = await self.client.generate(REQUEST)
+        self.assertEqual(result.content, RESPONSE["content"])
+        self.assertEqual(result.meta, RESPONSE["meta"])
+        self.assertEqual(result.issues, ({"field": "ad_title", "code": "TOO_LONG", "message": "synthetic"},))
+        self.assertNotIn(SECRET, str((result.content, result.meta, result.issues)))
+        # The result is explicitly mutable and unhashable, owned by this call.
+        self.assertIsNone(type(result).__hash__)
+        result.content["hashtags"].append("#local")
+        self.reply = lambda request: httpx.Response(200, json=RESPONSE)
+        following = await self.client.generate(REQUEST)
+        self.assertEqual(following.content, RESPONSE["content"])
+
+    async def test_delivery_state_is_conservative_and_never_enables_automatic_retry(self):
+        error = await self.failure("invalid_input", {})
+        self.assertEqual(error.request_state, "not_sent")
+        for exception, kind, state in (
+            (httpx.ConnectError(SECRET), "connection_error", "not_sent"),
+            (httpx.ConnectTimeout(SECRET), "timeout", "not_sent"),
+            (httpx.PoolTimeout(SECRET), "timeout", "not_sent"),
+            (httpx.ReadTimeout(SECRET), "timeout", "unknown"),
+            (httpx.WriteError(SECRET), "connection_error", "unknown")):
+            def reply(request):
+                raise exception
+            self.reply = reply
+            before = len(self.requests)
+            error = await self.failure(kind)
+            self.assertEqual(error.request_state, state)
+            self.assertEqual(len(self.requests), before + 1)
+
+    async def test_custom_tls_context_and_prefixed_path_reach_transport_without_env(self):
+        context = ssl.create_default_context()
+        settings = replace(SETTINGS, endpoint="https://llm.invalid/llm/generate", tls_context=context)
+        transport = TrackedTransport(lambda request: httpx.Response(200, json=RESPONSE))
+        constructor = httpx.AsyncClient
+        with (patch("httpx.AsyncHTTPTransport", return_value=transport) as factory,
+              patch("httpx.AsyncClient", wraps=constructor) as clients):
+            async with LLMClient(settings) as candidate:
+                await candidate.generate(REQUEST)
+        self.assertIs(factory.call_args.kwargs["verify"], context)
+        self.assertIs(clients.call_args.kwargs["verify"], context)
+        self.assertFalse(factory.call_args.kwargs["trust_env"])
+        context.check_hostname = False
+        with self.assertRaises(LLMClientConfigurationError):
+            async with LLMClient(settings):
+                pass
+
+    async def test_additive_error_fields_are_ignored_without_losing_known_failure(self):
+        self.reply = lambda request: httpx.Response(400, json={
+            "future": SECRET,
+            "error": {"code": "INVALID_REQUEST", "message": SECRET,
+                      "fields": ["today"], "future": SECRET}})
+        error = await self.failure("input_rejected")
+        self.assertEqual(error.fields, ("today",))
+        self.assertEqual(error.request_state, "response_received")
+
+    async def test_missing_required_keys_still_fail_at_each_nested_level(self):
+        for path in (("content", "ad_title"), ("content", "image_prompt", "negative"),
+                     ("meta", "model"), ("issues", 0, "message")):
+            body = copy.deepcopy(RESPONSE)
+            body["issues"] = [{"field": "ad_title", "code": "TOO_LONG", "message": "synthetic"}]
+            current = body
+            for key in path[:-1]:
+                current = current[key]
+            del current[path[-1]]
+            self.reply = lambda request: httpx.Response(200, json=body)
+            await self.failure("invalid_response")
+
+    async def test_local_lifecycle_failures_are_separate_from_remote_503(self):
+        candidate = LLMClient(SETTINGS, transport=self.transport)
+        with self.assertRaises(LLMClientError) as caught:
+            await candidate.generate(REQUEST)
+        self.assertEqual(caught.exception.kind, "client_error")
+        self.assertEqual(caught.exception.request_state, "not_sent")
+        self.reply = lambda request: httpx.Response(503, text=SECRET)
+        remote = await self.failure("unavailable")
+        self.assertEqual(remote.http_status, 503)
+        self.assertEqual(remote.request_state, "response_received")
+
+    async def test_cancel_during_close_is_preserved_or_propagated(self):
+        for original in (None, LLMClientError("refused", http_status=500)):
+            candidate = LLMClient(SETTINGS, transport=TrackedTransport(
+                lambda request: httpx.Response(200, json=RESPONSE)))
+            await candidate.__aenter__()
+            async def cancelled_close():
+                raise asyncio.CancelledError()
+            with patch.object(candidate._client, "aclose", side_effect=cancelled_close):
+                if original is None:
+                    with self.assertRaises(asyncio.CancelledError):
+                        await candidate.__aexit__()
+                else:
+                    self.assertFalse(await candidate.__aexit__(type(original), original, None))
+            self.assertIsNone(candidate._client)
+
+    async def test_generated_refusal_survives_transport_close_failure(self):
+        transport = TrackedTransport(lambda request: httpx.Response(500, json={
+            "error": {"code": "GENERATION_REFUSED", "message": SECRET, "fields": []}}))
+        transport.fail_close = True
+        with self.assertRaises(LLMClientError) as caught:
+            async with LLMClient(SETTINGS, transport=transport) as candidate:
+                await candidate.generate(REQUEST)
+        self.assertEqual(caught.exception.kind, "refused")
+        self.assertEqual(caught.exception.http_status, 500)
+        self.assertEqual(caught.exception.request_state, "response_received")
+        self.assertNotIn(SECRET, "".join(traceback.format_exception(caught.exception)))

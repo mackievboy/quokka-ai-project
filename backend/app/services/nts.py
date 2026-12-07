@@ -159,14 +159,16 @@ class NtsClient:
         )
         return self
 
-    async def __aexit__(self, *args):
+    async def __aexit__(self, exc_type=None, exc=None, tb=None):
         client, self._client = self._client, None
         if client is not None:
             try:
                 await client.aclose()
-            except asyncio.CancelledError:
-                raise
-            except Exception:
+            except (Exception, asyncio.CancelledError) as close_error:
+                if exc_type is not None:
+                    return False  # Preserve the original service error/timeout/cancel.
+                if isinstance(close_error, asyncio.CancelledError):
+                    raise
                 raise NtsServiceError("NTS_UNAVAILABLE") from None
 
     async def _post(self, operation, body):

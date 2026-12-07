@@ -5,65 +5,88 @@
 `app/services/llm_client.py`는 현재 LLM `POST /generate` 형식을 소비하는 독립 어댑터다.
 `LLMClient`를 async context manager로 열고 `generate(prepared_request)`로 준비된 JSON
 입력을 전달한다. 환경·DB·모델을 읽지 않고 import 시 HTTP client를 만들지 않는다.
-광고 API·pipeline·앱 lifespan에는 연결하지 않았다. LLM 코드·공통 Schema·공개 API를
-변경하거나 광고 작업 상태·저장·인가·공개 승인 정책을 새로 정의하지 않는다.
+광고 API·pipeline·앱 lifespan에는 연결하지 않았다. 작업 상태·저장·인가·공개 승인과
+공통 계약의 버전 규칙은 후속 합의 범위다.
 
-`LLMClientSettings`의 다음 값은 모두 서버 측 호출자가 명시적으로 공급해야 한다.
+서버 측 호출자는 다음 설정을 공급한다. endpoint를 사용자 입력에서 가져오지 않는다.
 
 | 설정 | 의미 |
 |---|---|
-| `endpoint` | 승인된 HTTPS `/generate` 주소. 사용자 입력 URL을 전달하지 않음. 자격증명·query·fragment 금지 |
-| `timeout_seconds` | 해당 호출의 요청 준비·응답 헤더/전체 본문·결과 확인에 사용하는 전체 deadline |
+| `endpoint` | 승인된 HTTPS 주소. `/generate`와 `/llm/generate` 같은 prefix 경로 허용. 자격증명·query·fragment 금지 |
+| `timeout_seconds` | 해당 호출의 전체 deadline. 응답 헤더와 전체 본문 수신 포함 |
 | `connect_timeout_seconds` | 연결 대기. 양수이며 전체 deadline 이하 |
 | `max_request_bytes` | 실제 UTF-8 JSON 직렬화 요청 상한 |
 | `max_response_bytes` | 정상/알려진 오류 JSON의 실제 수신 상한 |
-| `max_connections` | 이 client의 연결 pool 상한. 서비스 전체 비용/요청 quota를 대신하지 않음 |
+| `max_connections` | 이 client의 연결 pool 상한. 서비스 전체 비용/요청 quota와 별개 |
+| `tls_context` | 선택적 서버 제공 `ssl.SSLContext`. 기본은 httpx의 인증서 검증. 제공 시 CERT_REQUIRED·hostname 검증 필수 |
 
-운영 기본값·서비스 SLO는 이 코드로 확정하지 않는다. 국세청 12초·공개 조회 5초·
-썸네일 GET 15초 또는 LLM SDK 설정을 그대로 광고 생성 전체 제한으로 채택하지 않는다.
-TLS 검증을 유지하고 환경 proxy·redirect·자동 재시도는 사용하지 않는다. 공급자 cookie를
-저장/전달하지 않으며 서비스 인증 헤더 정책이나 사용자 JWT 전달 기능도 추가하지 않았다.
-실제 연결 전 승인 endpoint·CA/서비스 인증·자원 예산은 관련 담당자와 확인해야 한다.
+사설 CA는 호출자가 승인된 CA를 로드한 SSL context를 명시적으로 공급한다. 설정과
+client 시작 시 검증 조건을 확인하며, `verify=False`나 `SSL_CERT_FILE`에 의존하지 않는다.
+환경 proxy·redirect·자동 재시도·공급자 cookie 전달을 사용하지 않는다. 서비스 인증
+헤더 정책과 사용자 JWT 전달 기능은 추가하지 않았다.
 
-요청은 현재 `store/today`와 하위 필드 이름·JSON 형태만 검사한다. 모르는 키·중첩 객체에
-담긴 임의 비공개 컬럼·비JSON 값·초과 본문은 전송 전에 거부한다. 이름 길이·메뉴 수·
-가격 상한·시간·문구 규칙은 LLM/업무 입력 경계의 책임으로 남기며 조용히 자르거나
-메뉴를 선택·가격을 채워 보내지 않는다. 공통 Pydantic 모델이나 LLM 검수기를 복제하지 않는다.
-호출자는 허용된 자유 텍스트 안에도 불필요한 개인정보가 섞이지 않도록 업무 입력을 준비해야 한다.
+현재 LLM 컨테이너의 평문 HTTP `:8001`은 이 설정으로 직접 연결하지 않는다. 실제
+HTTPS 내부 endpoint·TLS 종료 위치·신뢰 CA·서비스 인증은 LLM/Infra와 합의한 뒤
+연결한다. 경로 prefix/SSL context의 지원은 이 배포 구성이 검증됐다는 뜻이 아니다.
+공통 HTTPS 규칙을 변경하거나 평문 HTTP를 허용하는 결정은 이 PR에 포함하지 않는다.
+국세청·공개 조회·썸네일의 timeout을 LLM 운영 SLO로 채택하지 않는다.
 
-200 응답의 `content/issues/meta` 구조·필수 필드와 타입·유한한 관측 수치를 확인한다.
-`issues`가 있어도 결과를 보존하고 재생성하거나 공개 승인으로 바꾸지 않는다.
-`LLMGenerationResult`는 내부 데이터이며 `analysis/concept`를 포함하므로 공개 응답에
-그대로 직렬화하지 않는다. 설정·결과 repr은 값을 숨기고 원문을 client 로그에 남기지 않는다.
+요청은 현재 `store/today`의 필드 이름·JSON 형태를 검사한다. 추가 키·중첩 객체의
+임의 비공개 컬럼·비JSON 값·초과 본문은 전송 전에 거부한다. 길이·메뉴 수·가격·날짜·
+문구 규칙은 LLM/업무 입력 경계의 책임이며 값을 자르거나 채우지 않는다. 요청 필드
+확장과 공통 버전 규칙은 생산자·소비자 합의 후 반영한다. 허용된 자유 텍스트 안에도
+불필요한 개인정보가 섞이지 않도록 호출자가 입력을 준비해야 한다.
 
-`LLMClientError`는 안전한 고정 메시지와 아래 **내부 분류**만 제공한다. `http_status`는
-공급자 응답 상태의 관측값이며 Frontend에 반환할 HTTP 상태가 아니다.
+200 응답은 `content/issues/meta` 및 하위 객체의 **필수 키·타입·유한한 수치**를 확인한다.
+추가 키는 허용하되 반환 객체에서 제외한다. `meta.prompt_version`처럼 항목이 늘어도
+정상 결과를 버리지 않으며, 모르는 정보를 공개하거나 저장하지 않는다. 필수 키 누락·
+잘못된 타입·중복 JSON key·비JSON 값·초과 본문은 계속 거부한다. 이 동작은 기존 응답을
+소비하는 로컬 호환 정책이며 공식 공통 Schema나 버전을 확정하지 않는다.
+
+`issues`가 있어도 결과를 보존하며 재생성·공개 승인으로 바꾸지 않는다.
+`LLMGenerationResult`는 호출별로 소유한 **가변·비해시 객체**다. 불변 객체로 약속하지
+않고 호출 간 중첩 데이터를 공유하지 않는다. `analysis/concept`를 포함한 비공개
+데이터이므로 공개 API에 그대로 직렬화하지 않는다. 설정·결과 repr은 값을 숨긴다.
+`LLMClientConfigurationError`는 고정 메시지를 유지하며 copy/pickle 복원을 지원한다.
+
+`LLMClientError`의 `http_status`는 관측한 공급자 상태이며 Frontend 응답 상태가 아니다.
 
 | kind | 의미 |
 |---|---|
-| `invalid_input` | 직렬화·전송 상한·허용 필드/형태 검사 실패. HTTP 호출 없음 |
-| `input_rejected` | 공급자의 400 INVALID_REQUEST. 알려진 입력 필드/유효 메뉴 인덱스만 fields에 남김 |
-| `refused` | 공급자의 500 GENERATION_REFUSED |
-| `remote_error` | 공급자의 500 INTERNAL_ERROR |
-| `unavailable` | 공급자의 503 SERVICE_UNAVAILABLE 또는 client 수명주기/초기화/종료 실패 |
-| `http_error` | 현재 형식에 없는 HTTP 상태. 본문을 읽거나 redirect/retry하지 않음 |
-| `invalid_response` | 타입·필수값·JSON/UTF-8·중복 key·비JSON/압축·수신 상한·오류 코드/상태 조합 오류 |
+| `invalid_input` | 직렬화·요청 상한·허용 필드/형태 오류. HTTP 호출 없음 |
+| `input_rejected` | 400 INVALID_REQUEST. 알려진 필드/유효 메뉴 인덱스만 fields에 남김 |
+| `refused` | 500 GENERATION_REFUSED |
+| `remote_error` | 500 INTERNAL_ERROR |
+| `unavailable` | 공급자 SERVICE_UNAVAILABLE 또는 알려진 JSON으로 해석되지 않는 5xx. 비JSON 503·Gateway 502/504 포함 |
+| `client_error` | 로컬 client 수명주기·초기화·종료 실패. 원격 503과 구분 |
+| `http_error` | 위 분류에 없는 HTTP 상태. redirect/retry하지 않음 |
+| `invalid_response` | 200/400의 필수 응답·형태·JSON/UTF-8·크기 오류 |
 | `timeout` | HTTP 또는 전체 호출 deadline 초과 |
 | `connection_error` | 전송·연결 실패 |
 | `internal_error` | 예상 밖 로컬 처리 오류 |
 
-오류에는 공급자 message·본문·설정 URL·토큰·원문 예외를 포함하지 않는다. 상태가 503이라는
-이유만으로 원인을 timeout/인증/할당량으로 추정하지 않으며 재시도 정책·공개 오류 변환은 후속이다.
-호출자 취소는 전파하고 응답 스트림을 정리한다. 전송 취소가 원격 모델 실행·과금 취소를
-보장하지 않으므로 결과 불명 요청을 자동 재호출하지 않는다.
+오류의 `request_state`는 해당 실패 호출의 전송 관측 정보다.
 
-Python 3.12의 `backend/scripts/check.py`에서 Backend 298개(신규 LLM client 21개),
-ComfyUI Mock 7개, pip check를 통과했다. 모든 신규 HTTP는 MockTransport이며 UTF-8
-요청/응답 경계·엄격한 wire 형태·issues 보존·오류 원문/필드 경로 비노출·TLS/전송 옵션·
-timeout/취소·연결 재사용/종료·cookie 차단·동시 요청 분리를 확인했다.
-기존 TestClient deprecation 경고는 남아 있다. 실제 LLM/OpenAI·인증·TLS 경로·GPU·DB·
-R2·배포 검사는 실행하지 않았다. 코드 검토 대상은 Backend/보안이며 실제 서비스 연결은
-LLM·Infra와, 공개/작업 계약은 Frontend 및 관련 담당자와 별도로 검토한다.
+| 값 | 의미 |
+|---|---|
+| `not_sent` | 사전 입력/client 오류 또는 ConnectError/ConnectTimeout/PoolTimeout. 요청 미전송 |
+| `unknown` | 전체 deadline·읽기/쓰기/기타 전송 실패. 요청 전달·모델 실행 결과를 확정할 수 없음 |
+| `response_received` | 공급자 응답을 받아 HTTP/형식/알려진 업무 오류로 분류. 모델 실행·저장 성공을 뜻하지 않음 |
+
+어떤 값도 자동 재시도 허가로 사용하지 않는다. 취소가 원격 실행·과금 취소를 보장하지
+않는다. 공급자 message·본문·URL·토큰·원문 예외는 오류에 포함하지 않는다. 5xx만으로
+timeout·인증·할당량을 추정하지 않으며, 공개 오류/재시도 정책은 후속이다.
+
+LLM과 NTS client는 블록 안의 원래 오류·timeout·취소가 있으면 종료 실패로 덮지 않는다.
+원래 오류가 없는 종료 실패만 안전한 로컬 오류(LLM client_error/NTS NTS_UNAVAILABLE)로
+변환한다. 새 종료 취소는 원래 오류가 없으면 그대로 전파한다.
+
+Python 3.12 및 고정 httpx 0.28.1의 `backend/scripts/check.py`에서 Backend 315개
+(LLM client 34개, NTS 23개 포함), ComfyUI Mock 7개, pip check를 통과했다.
+PR 리뷰 재현과 UTF-8 경계·추가 응답 필드 제외·필수값 검증·5xx·전송 관측·원래 예외/취소
+보존·SSL context 전달/검증·copy/pickle·환경변수 직접 접근 금지를 합성 데이터로 확인했다.
+기존 TestClient deprecation 경고는 남아 있다. 실제 LLM/OpenAI·서비스 인증·TLS 경로·
+GPU·DB·R2·배포 검사는 실행하지 않았다. LLM/Infra의 실제 연결 기준은 별도로 확인한다.
 
 ## 국세청 진위확인 HTTP API 개발 구현 (2026-12-07)
 

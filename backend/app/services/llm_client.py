@@ -10,6 +10,7 @@ from http.cookiejar import CookieJar, DefaultCookiePolicy
 import json
 import math
 import re
+import ssl
 from urllib.parse import urlsplit
 
 import httpx
@@ -19,12 +20,17 @@ class LLMClientConfigurationError(ValueError):
     def __init__(self):
         super().__init__("Explicit HTTPS LLM endpoint and positive resource budgets are required.")
 
+    def __reduce__(self):
+        return type(self), ()
+
 
 class LLMClientError(RuntimeError):
     """Local failure category only; no upstream body/message or automatic retry."""
 
-    def __init__(self, kind: str, *, http_status: int | None = None, fields=()):
+    def __init__(self, kind: str, *, http_status: int | None = None, fields=(),
+                 request_state: str = "not_sent"):
         self.kind, self.http_status, self.fields = kind, http_status, tuple(fields)
+        self.request_state = request_state
         super().__init__("LLM request could not be completed.")
 
 
@@ -36,6 +42,7 @@ class LLMClientSettings:
     max_request_bytes: int
     max_response_bytes: int
     max_connections: int
+    tls_context: ssl.SSLContext | None = None
 
     def __post_init__(self):
         try:
@@ -44,12 +51,17 @@ class LLMClientSettings:
                 raise ValueError()
             url = urlsplit(self.endpoint)
             if (url.scheme != "https" or not url.hostname or url.username is not None
-                    or url.password is not None or url.path != "/generate"
+                    or url.password is not None or not url.path.endswith("/generate")
                     or "?" in self.endpoint or "#" in self.endpoint):
                 raise ValueError()
             if url.port is not None and not 1 <= url.port <= 65535:
                 raise ValueError()
             httpx.URL(self.endpoint)
+            if self.tls_context is not None and (
+                    not isinstance(self.tls_context, ssl.SSLContext)
+                    or not self.tls_context.check_hostname
+                    or self.tls_context.verify_mode != ssl.CERT_REQUIRED):
+                raise ValueError()
             for value in (self.timeout_seconds, self.connect_timeout_seconds):
                 if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
                     raise ValueError()
@@ -62,9 +74,9 @@ class LLMClientSettings:
             raise LLMClientConfigurationError() from None
 
 
-@dataclass(frozen=True, repr=False)
+@dataclass(repr=False)
 class LLMGenerationResult:
-    """Private provider data. Not publication approval or a completed ad job."""
+    """Owned, mutable, unhashable private data; not approval or a completed job."""
 
     content: dict
     issues: tuple[dict, ...]
@@ -154,32 +166,43 @@ def _known_field(field, menu_count):
     return bool(match and len(match[1]) <= len(str(menu_count)) and int(match[1]) < menu_count)
 
 
+def _required(value, keys):
+    return type(value) is dict and set(keys) <= value.keys()
+
+
 def _result(value):
-    if not _object(value, ("content", "issues", "meta")):
+    # Be tolerant of additive provider fields, but never retain unknown data.
+    if not _required(value, ("content", "issues", "meta")):
         raise ValueError()
     content, issues, meta = value["content"], value["issues"], value["meta"]
-    if not _object(content, (*_CONTENT_TEXT, "hashtags", "image_prompt")):
+    if not _required(content, (*_CONTENT_TEXT, "hashtags", "image_prompt")):
         raise ValueError()
     if (any(not isinstance(content[name], str) for name in _CONTENT_TEXT)
             or type(content["hashtags"]) is not list
             or any(not isinstance(tag, str) for tag in content["hashtags"])
-            or not _object(content["image_prompt"], ("positive", "negative"))
-            or any(not isinstance(v, str) for v in content["image_prompt"].values())):
+            or not _required(content["image_prompt"], ("positive", "negative"))
+            or any(not isinstance(content["image_prompt"][k], str) for k in ("positive", "negative"))):
         raise ValueError()
-    if (type(issues) is not list or any(not _object(issue, ("field", "code", "message"))
-            or any(not isinstance(v, str) for v in issue.values()) for issue in issues)):
+    issue_keys = ("field", "code", "message")
+    if (type(issues) is not list or any(not _required(issue, issue_keys)
+            or any(not isinstance(issue[k], str) for k in issue_keys) for issue in issues)):
         raise ValueError()
-    if (not _object(meta, ("model", "elapsed_seconds", "input_tokens", "output_tokens"))
-            or not isinstance(meta["model"], str)
+    meta_keys = ("model", "elapsed_seconds", "input_tokens", "output_tokens")
+    if (not _required(meta, meta_keys) or not isinstance(meta["model"], str)
             or type(meta["elapsed_seconds"]) not in (int, float)
             or not math.isfinite(meta["elapsed_seconds"]) or meta["elapsed_seconds"] < 0
             or any(type(meta[k]) is not int or meta[k] < 0 for k in ("input_tokens", "output_tokens"))):
         raise ValueError()
-    return LLMGenerationResult(content, tuple(issues), meta)
+    selected_content = {k: content[k] for k in _CONTENT_TEXT}
+    selected_content["hashtags"] = list(content["hashtags"])
+    selected_content["image_prompt"] = {k: content["image_prompt"][k] for k in ("positive", "negative")}
+    return LLMGenerationResult(selected_content,
+        tuple({k: issue[k] for k in issue_keys} for issue in issues),
+        {k: meta[k] for k in meta_keys})
 
 
 def _remote_error(value, status, menu_count):
-    if (not _object(value, ("error",)) or not _object(value["error"], ("code", "message", "fields"))):
+    if not _required(value, ("error",)) or not _required(value["error"], ("code", "message", "fields")):
         raise ValueError()
     error = value["error"]
     if (not isinstance(error["code"], str) or not isinstance(error["message"], str)
@@ -191,7 +214,7 @@ def _remote_error(value, status, menu_count):
     if kind is None:
         raise ValueError()
     fields = tuple(dict.fromkeys(f for f in error["fields"] if _known_field(f, menu_count))) if status == 400 else ()
-    return LLMClientError(kind, http_status=status, fields=fields)
+    return LLMClientError(kind, http_status=status, fields=fields, request_state="response_received")
 
 
 class LLMClient:
@@ -202,14 +225,17 @@ class LLMClient:
 
     async def __aenter__(self):
         if self._client is not None:
-            raise LLMClientError("unavailable")
+            raise LLMClientError("client_error")
+        # SSLContext is mutable even though settings are frozen. Recheck before use.
+        self.settings.__post_init__()
+        verify = self.settings.tls_context if self.settings.tls_context is not None else True
         limits = httpx.Limits(max_connections=self.settings.max_connections,
                              max_keepalive_connections=self.settings.max_connections)
         transport = self._transport
         try:
             if transport is None:
-                transport = httpx.AsyncHTTPTransport(verify=True, trust_env=False, retries=0, limits=limits)
-            self._client = httpx.AsyncClient(verify=True, trust_env=False, follow_redirects=False,
+                transport = httpx.AsyncHTTPTransport(verify=verify, trust_env=False, retries=0, limits=limits)
+            self._client = httpx.AsyncClient(verify=verify, trust_env=False, follow_redirects=False,
                 timeout=httpx.Timeout(self.settings.timeout_seconds, connect=self.settings.connect_timeout_seconds),
                 limits=limits, transport=transport, cookies=CookieJar(policy=_NoCookies()),
                 headers={"Accept": "application/json", "Accept-Encoding": "identity"})
@@ -219,37 +245,45 @@ class LLMClient:
                     await transport.aclose()
                 except Exception:
                     pass  # Preserve a fixed startup category, never the raw close exception.
-            raise LLMClientError("unavailable") from None
+            raise LLMClientError("client_error") from None
         return self
 
-    async def __aexit__(self, *args):
+    async def __aexit__(self, exc_type=None, exc=None, tb=None):
         client, self._client = self._client, None
         if client is not None:
             try:
                 await client.aclose()
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                raise LLMClientError("unavailable") from None
+            except (Exception, asyncio.CancelledError) as close_error:
+                if exc_type is not None:
+                    return False  # Keep the active exception, including cancellation.
+                if isinstance(close_error, asyncio.CancelledError):
+                    raise
+                raise LLMClientError("client_error") from None
 
     async def generate(self, payload: dict) -> LLMGenerationResult:
         if self._client is None:
-            raise LLMClientError("unavailable")
+            raise LLMClientError("client_error")
+        request_state = "not_sent"
         try:
             async with asyncio.timeout(self.settings.timeout_seconds):
                 body, menu_count = _request_body(payload, self.settings.max_request_bytes)
+                # Once transport starts, delivery/model execution may be unknown.
+                request_state = "unknown"
                 async with self._client.stream("POST", self.settings.endpoint,
                     content=body, headers={"Content-Type": "application/json"}) as response:
                     status = response.status_code
+                    server_error = 500 <= status < 600
+                    invalid_kind = "unavailable" if server_error else "invalid_response"
                     if status not in (200, 400, 500, 503):
-                        raise LLMClientError("http_error", http_status=status)
+                        kind = "unavailable" if server_error else "http_error"
+                        raise LLMClientError(kind, http_status=status, request_state="response_received")
                     if (response.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json"
                             or response.headers.get("content-encoding", "identity").strip().lower() != "identity"):
-                        raise LLMClientError("invalid_response", http_status=status)
+                        raise LLMClientError(invalid_kind, http_status=status, request_state="response_received")
                     data = bytearray()
                     async for chunk in response.aiter_bytes():
                         if len(data) + len(chunk) > self.settings.max_response_bytes:
-                            raise LLMClientError("invalid_response", http_status=status)
+                            raise LLMClientError(invalid_kind, http_status=status, request_state="response_received")
                         data.extend(chunk)
                 try:
                     value = _json(data)
@@ -257,15 +291,19 @@ class LLMClient:
                         return _result(value)
                     error = _remote_error(value, status, menu_count)
                 except (TypeError, ValueError, KeyError, OverflowError, UnicodeError, RecursionError):
-                    raise LLMClientError("invalid_response", http_status=status) from None
+                    raise LLMClientError(invalid_kind, http_status=status, request_state="response_received") from None
                 raise error
         except LLMClientError:
             raise
         except asyncio.CancelledError:
             raise
+        except (httpx.ConnectTimeout, httpx.PoolTimeout):
+            raise LLMClientError("timeout", request_state="not_sent") from None
+        except httpx.ConnectError:
+            raise LLMClientError("connection_error", request_state="not_sent") from None
         except (httpx.TimeoutException, TimeoutError):
-            raise LLMClientError("timeout") from None
+            raise LLMClientError("timeout", request_state=request_state) from None
         except (httpx.RequestError, OSError):
-            raise LLMClientError("connection_error") from None
+            raise LLMClientError("connection_error", request_state=request_state) from None
         except Exception:
-            raise LLMClientError("internal_error") from None
+            raise LLMClientError("internal_error", request_state=request_state) from None
