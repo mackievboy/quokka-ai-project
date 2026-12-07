@@ -877,3 +877,7 @@ ComfyUI Mock 7개와 `pip check`가 통과했다. 가짜 키의 길이/인코딩
 cursor 호환·요청별 공급 범위·다른 매장 차단과, 설치된 Uvicorn 0.54.0의 실제 h11 요청/예외/잘못된
 HTTP 처리를 메모리 transport로 검증했다. 소켓 서버·Docker·실제 ngrok/NGINX·DB/RLS 검증은
 실행하지 않았으며 기존 TestClient deprecation 경고는 남아 있다.
+
+## 대표 이미지 중계 개발 후보
+
+[구현·설정·검증 안내](docs/thumbnail-relay.md)를 참조한다. Frontend 준비 전에는 URL 반환을 비활성화하고 null을 유지한다.

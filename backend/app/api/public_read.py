@@ -280,7 +280,7 @@ def create_public_read_router(
         codec = replace(runtime.cursor_codec, clock=lambda: now)
         page = list_stores(snapshot.stores, query, snapshot.catalog,
                            frozenset(snapshot.category_names), now, codec, cursor)
-        return Page[StoreSummary](items=tuple(summary_dto(item, snapshot) for item in page.items),
+        return Page[StoreSummary](items=tuple(summary_dto(item, snapshot, runtime.thumbnail_origin) for item in page.items),
                                   next_cursor=page.next_cursor)
 
     @router.get("/stores/{store_id}", response_model=DetailResponse, responses=errors,
@@ -297,7 +297,7 @@ def create_public_read_router(
         store = public_store(snapshot, identity)
         state = read_state(store, now)
         item = ReadItem(store, state, distance_m(origin if origin[0] is not None else None, state.location))
-        return DetailResponse(item=detail_dto(item, snapshot))
+        return DetailResponse(item=detail_dto(item, snapshot, runtime.thumbnail_origin))
 
     @router.get("/stores/{store_id}/menus", response_model=Page[PublicMenu], responses=errors,
                 openapi_extra=query_documentation("limit", "cursor", store_path=True))

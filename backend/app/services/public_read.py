@@ -154,9 +154,12 @@ class Store:
     public_eligible: bool = True
     deleted: bool = False
     description: str | None = None
+    thumbnail_asset_id: UUID | None = None
 
     def __post_init__(self):
         _aware(self.created_at)
+        if self.thumbnail_asset_id is not None and not isinstance(self.thumbnail_asset_id, UUID):
+            raise InvalidReadData("Invalid thumbnail reference.")
         if (not isinstance(self.id, UUID) or not isinstance(self.sessions, tuple)
                 or not isinstance(self.menus, tuple)
                 or len({s.id for s in self.sessions}) != len(self.sessions)):

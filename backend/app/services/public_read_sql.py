@@ -98,18 +98,21 @@ FROM distances WHERE {continuation} ORDER BY {ordering} LIMIT $8::integer
 
 
 class SQLPublicReadSource:
-    def __init__(self, pool, *, acquire_timeout=5.0):
+    def __init__(self, pool, *, acquire_timeout=5.0, thumbnails=False):
         self.pool = pool
         self.acquire_timeout = acquire_timeout
+        self.thumbnails = thumbnails
 
     @asynccontextmanager
     async def open(self, request):
         try:
             async with self.pool.acquire(timeout=self.acquire_timeout) as connection:
                 async with connection.transaction(isolation="repeatable_read", readonly=True):
-                    if not (await audit_public_reader(connection)).passed:
+                    audit = (await audit_public_reader(connection, thumbnails=True) if self.thumbnails
+                             else await audit_public_reader(connection))
+                    if not audit.passed:
                         raise ReadSourceUnavailable()
-                    reader = SQLPublicReadReader(connection, request)
+                    reader = SQLPublicReadReader(connection, request, thumbnails=self.thumbnails)
                     await reader.prepare()
                     yield reader
         except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError):
@@ -117,8 +120,9 @@ class SQLPublicReadSource:
 
 
 class SQLPublicReadReader:
-    def __init__(self, connection, request):
+    def __init__(self, connection, request, *, thumbnails=False):
         self.connection, self.request = connection, request
+        self.thumbnails = thumbnails
         self.parent_exists = False
         self.parent = None
 
@@ -173,6 +177,15 @@ class SQLPublicReadReader:
         if not rows:
             return self.metadata
         identities = [r["id"] for r in rows]
+        thumbnails = {}
+        if self.thumbnails:
+            refs = await self.connection.fetch(
+                "SELECT id,store_id FROM public.image_assets WHERE store_id=ANY($1::uuid[]) LIMIT $2",
+                identities, len(identities) + 1)
+            for ref in refs:
+                if ref["store_id"] not in identities or ref["store_id"] in thumbnails:
+                    raise InvalidReadData("Invalid current thumbnail references.")
+                thumbnails[ref["store_id"]] = ref["id"]
         sessions = await self.connection.fetch(f"SELECT {SESSION_COLUMNS} FROM public.business_sessions WHERE store_id = ANY($1::uuid[]) ORDER BY store_id,start_at,id LIMIT $2",
             identities, SESSION_LIMIT + 1)
         if len(sessions) > SESSION_LIMIT:
@@ -187,7 +200,8 @@ class SQLPublicReadReader:
             menus = (Menu(row["matching_menu_name"]),) if request.operation == "list" and row["matching_menu_name"] is not None else ()
             store = Store(row["id"], row["name"], row["category_code"], row["created_at"],
                 tuple(grouped[row["id"]]), menus, row["base_region_code"],
-                description=row["description"] if request.operation == "detail" else None)
+                description=row["description"] if request.operation == "detail" else None,
+                thumbnail_asset_id=thumbnails.get(row["id"]))
             if request.operation == "list":
                 state = read_state(store, request.now)
                 location = state.location

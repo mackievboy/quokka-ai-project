@@ -97,11 +97,26 @@ def matches_development_project(settings) -> bool:
              and settings.user.endswith("." + ref)))
 
 
-async def audit_public_reader(connection) -> RoleAudit:
+def thumbnail_columns():
+    columns = dict(ALLOWED_COLUMNS)
+    columns["stores"] = columns["stores"] | {"thumbnail_asset_id"}
+    columns["image_assets"] = frozenset({"id", "store_id"})
+    return columns
+
+async def audit_public_reader(connection, *, thumbnails=False):
+    return await _audit_reader(connection, READER, GROUP,
+                              thumbnail_columns() if thumbnails else ALLOWED_COLUMNS)
+
+async def audit_thumbnail_reader(connection):
+    return await _audit_reader(connection, "quokka_public_image_reader", "quokka_public_image_read", {
+        "stores": frozenset({"id", "thumbnail_asset_id"}),
+        "image_assets": frozenset({"id","store_id","object_key","content_type","byte_length","sha256"})})
+
+async def _audit_reader(connection, reader, group, allowed_columns) -> RoleAudit:
     """Caller owns a verified-TLS, repeatable-read, read-only transaction."""
     identity = await connection.fetchrow(IDENTITY_SQL)
     findings = set()
-    if identity["current_role"] != READER or identity["session_role"] != READER:
+    if identity["current_role"] != reader or identity["session_role"] != reader:
         # Do not inspect application objects using an administrative identity.
         return RoleAudit(("RESTRICTED_LOGIN_REQUIRED",))
     if not identity["read_only"] or not identity["row_security"]:
@@ -109,12 +124,12 @@ async def audit_public_reader(connection) -> RoleAudit:
     roles = await connection.fetch(ROLES_SQL)
     if len(roles) > MAX_METADATA_ROWS:
         return RoleAudit(("METADATA_LIMIT_EXCEEDED",))
-    if {r["rolname"] for r in roles} != {READER, GROUP}:
+    if {r["rolname"] for r in roles} != {reader, group}:
         findings.add("UNEXPECTED_ROLE_MEMBERSHIP")
     for role in roles:
         if any(role[key] for key in ("rolsuper", "rolbypassrls", "rolcreaterole", "rolcreatedb", "rolreplication")):
             findings.add("PRIVILEGED_ROLE")
-        if role["rolcanlogin"] != (role["rolname"] == READER):
+        if role["rolcanlogin"] != (role["rolname"] == reader):
             findings.add("UNEXPECTED_LOGIN_ATTRIBUTE")
     if findings:
         return RoleAudit(tuple(sorted(findings)))
@@ -129,14 +144,14 @@ async def audit_public_reader(connection) -> RoleAudit:
     found = set()
     for column in columns:
         key = (column["schema_name"], column["table_name"], column["column_name"])
-        allowed = key[0] == "public" and key[2] in ALLOWED_COLUMNS.get(key[1], ())
+        allowed = key[0] == "public" and key[2] in allowed_columns.get(key[1], ())
         if column["can_read"]:
             found.add(key)
             if not allowed:
                 findings.add("UNEXPECTED_COLUMN_READ")
         if column["can_write"]:
             findings.add("COLUMN_WRITE_ALLOWED")
-    required = {("public", table, column) for table, columns in ALLOWED_COLUMNS.items() for column in columns}
+    required = {("public", table, column) for table, columns in allowed_columns.items() for column in columns}
     if not required <= found:
         findings.add("REQUIRED_COLUMN_READ_MISSING")
     expected_tables = set()
@@ -145,11 +160,11 @@ async def audit_public_reader(connection) -> RoleAudit:
             findings.add("TABLE_WRITE_ALLOWED")
         if table["table_select"]:
             findings.add("TABLE_WIDE_SELECT_ALLOWED")
-        if table["schema_name"] == "public" and table["table_name"] in ALLOWED_COLUMNS:
+        if table["schema_name"] == "public" and table["table_name"] in allowed_columns:
             expected_tables.add(table["table_name"])
             if table["relkind"] != "r" or not table["relrowsecurity"] or not table["relforcerowsecurity"]:
                 findings.add("TABLE_RLS_REQUIRED")
-    if expected_tables != set(ALLOWED_COLUMNS):
+    if expected_tables != set(allowed_columns):
         findings.add("REQUIRED_TABLE_MISSING")
     return RoleAudit(tuple(sorted(findings)))
 
