@@ -1,5 +1,77 @@
 # Backend baseline
 
+## 국세청 진위확인 HTTP API 개발 구현 (2026-12-07)
+
+[PR #44의 개발 합의](https://github.com/mackievboy/quokka-ai-project/pull/44)에 따라
+`POST /verification/business/validate`를 명시적 runtime 주입형 Router로 구현했다.
+기존 JWT 검증기·Bearer 검증 의존성과 `NtsClient.validate()`를 재사용하며,
+기본 `app.main:app`에는 이 Router를 자동 등록하지 않는다. 별도 개발 factory는
+`app.verification_dev:create_app`이고, 시작·종료에 JWT/국세청 HTTP client를 한 번씩
+생성·해제한다. import/factory 호출 때 설정·외부 연결을 읽지 않으며 DB를 사용하지 않는다.
+
+- Supabase Access Token의 서명·발급자·audience·시간·사용자 ID를 검증한 가입자가 호출한다.
+  기존 점주 권한을 선행 요구하지 않는다. 국세청 일치 결과로 신청 상태·매장 권한을 바꾸지 않는다.
+- `application/json` 본문의 세 필수 문자열 `business_number`, `opening_date`,
+  `representative_name`만 받으며 추가 필드와 query는 422로 거부한다. 번호의 선행 0·하이픈,
+  실제 달력 날짜의 YYYYMMDD/YYYY-MM-DD, 이름의 NFC·공백 정규화는 기존 호출부를 재사용한다.
+- 본문을 실제 수신 바이트로 누적해 4096바이트까지 크기 검사를 통과시키고 4097바이트부터
+  JSON 파싱·JWT/국세청 호출 전에 413으로 차단한다. Content-Length만 신뢰하지 않는다.
+  잘못된 UTF-8·JSON·중복 key·비정상 상수·타입·날짜도 안전한 422로 거부한다.
+- 결과는 `{item:{matched,business_state}}`만 반환한다. 일치 시 active/suspended/closed,
+  불일치 시 명시적 null이며, 공급자 원문·번호·과세 정보·권한 플래그는 반환하지 않는다.
+- 사용자 3회/60초·전체 30회/60초, 동시 사용자 1건·전체 3건을 대기열 없이 판정한다.
+  인증·입력 실패와 제한 거부는 quota에 넣지 않고 외부 호출 시작 시도는 실패해도 계산한다.
+  종료·취소 시 HTTP 응답 정리가 끝나야 동시 슬롯을 반환한다. 빈도 해제 시각을 계산할 수
+  있을 때만 올림한 정수 초 Retry-After를 붙이며 동시 제한에는 예측값을 붙이지 않는다.
+- 본문 수신 후 JWT 검증 시작부터 입력 검증·제한·국세청 호출·결과 생성까지 동일한 12초
+  deadline을 적용한다. JWKS·국세청 호출은 각각 기존 기본 5초를 사용한다. 본문 업로드와
+  네트워크 전송 전체 시간은 이 업무 deadline 보장에 포함하지 않는다. 자동 재시도는 0회다.
+- 검증 경로의 성공·오류·메서드 오류에 no-store를 설정한다. 입력 오류는 허용 필드명만
+  반환하고 검증 input/context·토큰·키·외부 원문·원문 예외를 로그/응답에 넣지 않는다.
+
+| HTTP | code |
+|---|---|
+| 401 | AUTHENTICATION_REQUIRED |
+| 403 | VERIFICATION_FORBIDDEN (별도 자격 정책용 변환만 준비, 새 정책은 추가하지 않음) |
+| 413 | REQUEST_TOO_LARGE |
+| 422 | VALIDATION_ERROR |
+| 429 | VERIFICATION_RATE_LIMITED |
+| 502 | VERIFICATION_INVALID_RESPONSE |
+| 503 | VERIFICATION_UNAVAILABLE |
+| 504 | VERIFICATION_TIMEOUT |
+| 500 | INTERNAL_ERROR |
+
+오류는 `{error:{code,message,fields}}`이고 fields는 허용 입력 키 배열 또는 []다.
+공급자 401/403/429·장애는 사용자 로그인 오류가 아닌 503, 비정상 응답은 502로 구분한다.
+공개 조회의 400 계약·기본 앱·다른 pipeline의 오류 처리에는 영향을 주지 않는다.
+
+### 명시적 로컬 실행과 실제 연결 전 조건
+
+factory는 프로세스 환경의 기존 `SUPABASE_URL`, `SUPABASE_JWT_AUDIENCE`,
+`SUPABASE_JWT_ALGORITHMS`, `NTS_API_KEY`와 선택적 issuer/JWKS·로그 설정만 읽는다.
+루트 .env를 자동 로드하지 않는다. 설정 이름·기존 의존성을 재사용하고 사용자 환경 파일을 수정하지 않는다.
+아래는 승인된 설정을 공급한 뒤 선택할 실행 명령이며 이번 작업에서 서버를 실행하지 않았다.
+
+```powershell
+# backend/에서, 기존 Python 3.12 가상환경 사용
+.venv/python312-env/Scripts/python.exe -m uvicorn --factory app.verification_dev:create_app --host 127.0.0.1 --port 8000 --workers 1 --log-config uvicorn-log-config.json --no-access-log
+```
+
+limiter는 단일 프로세스·event loop의 메모리 개발 제한이며 재시작 시 초기화된다.
+최대 30건의 사용자 ID·시각과 동시 카운터만 유지하고, 만료 시각은 다음 admission에서 정리한다.
+입력·결과·작업 이력을 저장하지 않는다. 실제 키 할당량·동일 키의 다른 호출 경로·단일 인스턴스/
+worker 확인 전 외부 공개하지 않으며, 다중 worker/인스턴스·재시작 후 예산 정책은 별도 합의한다.
+Gateway의 4KiB/표준 413·15초, 앱 20초, 실제 Auth·TLS·로그/APM 보호와 표준 504 선도착은
+Frontend·Infra와 실제 HTTPS에서 후속 검증해야 한다. DB 저장·암호화·사업주 확인·권한 정책,
+공통 API/보안/Schema 문서 반영·다른 pipeline·Gateway 설정·배포는 이번 구현에 포함하지 않았다.
+
+Python 3.12에서 `backend/scripts/check.py`로 Backend 277개(신규 검증 회귀 30개),
+ComfyUI Mock 7개, pip check를 통과했다. 실제 서명한 가상 JWT·Mock JWKS/국세청으로
+바이트·UTF-8/chunked 경계·엄격 입력·최소 결과·오류/로그 비노출·빈도/동시 제한·deadline·
+취소 중 정리 슬롯 유지·client 수명주기·기존 공개 조회 회귀를 확인했다. 기존 TestClient 경고는
+남아 있다. 실제 Supabase Auth·국세청·DB·HTTPS·배포 검사는 실행하지 않았다.
+관련 리뷰 대상은 Backend/보안·Frontend(mackievboy)·Infra(seolwoom)다.
+
 ## 공개 조회 카탈로그 DB 왕복 축소 (2026-12-07)
 
 `SQLPublicReadReader.prepare()`의 카테고리·지역·버전 조회를 3회에서 1회로 묶었다.
