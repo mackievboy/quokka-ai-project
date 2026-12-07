@@ -8,6 +8,7 @@ state schedules for those stores, then checks SQL state against existing Python.
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime
+import json
 from uuid import UUID
 
 import asyncpg
@@ -22,6 +23,22 @@ SESSION_LIMIT = 10000
 STORE_COLUMNS = "id, name, description, category_code, base_region_code, created_at"
 SESSION_COLUMNS = "id, store_id, start_at, end_at, early_end_at, status, is_closed_all, region_code, place_name, latitude, longitude"
 MENU_COLUMNS = "id, store_id, name, price, currency, is_sold_out, display_order"
+
+# Bound each input before aggregation. Retain inactive rows for hierarchy checks
+# and up to two versions so a missing/duplicate singleton still fails closed.
+# asyncpg's default JSONB codec returns text; no connection codec is changed.
+CATALOG_SQL = """
+SELECT
+ COALESCE((SELECT jsonb_agg(to_jsonb(c) ORDER BY c.code) FROM (
+   SELECT code,name,is_active FROM public.store_categories ORDER BY code LIMIT $1
+ ) c), '[]'::jsonb) AS categories,
+ COALESCE((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.code) FROM (
+   SELECT code,name,level,parent_code,is_active FROM public.regions ORDER BY code LIMIT $1
+ ) r), '[]'::jsonb) AS regions,
+ COALESCE((SELECT jsonb_agg(to_jsonb(v)) FROM (
+   SELECT version FROM public.public_read_catalog LIMIT 2
+ ) v), '[]'::jsonb) AS versions
+"""
 
 LIST_SQL = """
 WITH states AS (
@@ -107,9 +124,13 @@ class SQLPublicReadReader:
 
     async def prepare(self):
         connection, request = self.connection, self.request
-        categories = await connection.fetch("SELECT code,name,is_active FROM public.store_categories ORDER BY code LIMIT $1", CATALOG_LIMIT + 1)
-        regions = await connection.fetch("SELECT code,name,level,parent_code,is_active FROM public.regions ORDER BY code LIMIT $1", CATALOG_LIMIT + 1)
-        versions = await connection.fetch("SELECT version FROM public.public_read_catalog LIMIT 2")
+        record = await connection.fetchrow(CATALOG_SQL, CATALOG_LIMIT + 1)
+        try:
+            categories, regions, versions = (json.loads(record[name]) for name in ("categories", "regions", "versions"))
+        except (KeyError, TypeError, ValueError):
+            raise InvalidReadData("Invalid SQL catalog encoding.") from None
+        if any(not isinstance(rows, list) for rows in (categories, regions, versions)):
+            raise InvalidReadData("Invalid SQL catalog shape.")
         if len(categories) > CATALOG_LIMIT or len(regions) > CATALOG_LIMIT or len(versions) != 1:
             raise InvalidReadData("Invalid or oversized SQL catalog.")
         catalog = RegionCatalog(str(versions[0]["version"]), tuple(
