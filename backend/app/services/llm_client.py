@@ -253,12 +253,12 @@ class LLMClient:
         if client is not None:
             try:
                 await client.aclose()
-            except (Exception, asyncio.CancelledError) as close_error:
+            except asyncio.CancelledError:
+                raise  # A new cancellation must not disappear behind an active error.
+            except Exception:
                 if exc_type is not None:
-                    return False  # Keep the active exception, including cancellation.
-                if isinstance(close_error, asyncio.CancelledError):
-                    raise
-                raise LLMClientError("client_error") from None
+                    return False  # Preserve an active error over ordinary close failure.
+                raise LLMClientError("client_error", request_state="unknown") from None
 
     async def generate(self, payload: dict) -> LLMGenerationResult:
         if self._client is None:

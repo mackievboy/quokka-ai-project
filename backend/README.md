@@ -69,20 +69,22 @@ HTTPS 내부 endpoint·TLS 종료 위치·신뢰 CA·서비스 인증은 LLM/Inf
 
 | 값 | 의미 |
 |---|---|
-| `not_sent` | 사전 입력/client 오류 또는 ConnectError/ConnectTimeout/PoolTimeout. 요청 미전송 |
-| `unknown` | 전체 deadline·읽기/쓰기/기타 전송 실패. 요청 전달·모델 실행 결과를 확정할 수 없음 |
+| `not_sent` | 사전 입력·client 초기화/사용 오류 또는 ConnectError/ConnectTimeout/PoolTimeout. 요청 미전송 |
+| `unknown` | 전체 deadline·읽기/쓰기/기타 전송 실패 및 client 종료 실패. 요청 전달·모델 실행 결과를 확정할 수 없음 |
 | `response_received` | 공급자 응답을 받아 HTTP/형식/알려진 업무 오류로 분류. 모델 실행·저장 성공을 뜻하지 않음 |
 
 어떤 값도 자동 재시도 허가로 사용하지 않는다. 취소가 원격 실행·과금 취소를 보장하지
 않는다. 공급자 message·본문·URL·토큰·원문 예외는 오류에 포함하지 않는다. 5xx만으로
 timeout·인증·할당량을 추정하지 않으며, 공개 오류/재시도 정책은 후속이다.
 
-LLM과 NTS client는 블록 안의 원래 오류·timeout·취소가 있으면 종료 실패로 덮지 않는다.
-원래 오류가 없는 종료 실패만 안전한 로컬 오류(LLM client_error/NTS NTS_UNAVAILABLE)로
-변환한다. 새 종료 취소는 원래 오류가 없으면 그대로 전파한다.
+LLM과 NTS client는 일반적인 종료 실패가 블록 안의 원래 오류·timeout·취소를 덮지 않게 한다.
+다만 종료 대기 중 새 CancelledError가 발생하면 원래 오류 유무와 관계없이 즉시 전파하고,
+원래 오류는 __context__에 남긴다. 원래 오류 없는 일반 종료 실패는 안전한 로컬 오류
+(LLM client_error/NTS NTS_UNAVAILABLE)로 변환한다. LLM 종료 오류의 request_state는
+항상 unknown으로 두어 이미 성공한 생성을 미전송으로 오해하지 않게 한다.
 
-Python 3.12 및 고정 httpx 0.28.1의 `backend/scripts/check.py`에서 Backend 315개
-(LLM client 34개, NTS 23개 포함), ComfyUI Mock 7개, pip check를 통과했다.
+Python 3.12 및 고정 httpx 0.28.1의 `backend/scripts/check.py`에서 Backend 318개
+(LLM client 36개, NTS 24개 포함), ComfyUI Mock 7개, pip check를 통과했다.
 PR 리뷰 재현과 UTF-8 경계·추가 응답 필드 제외·필수값 검증·5xx·전송 관측·원래 예외/취소
 보존·SSL context 전달/검증·copy/pickle·환경변수 직접 접근 금지를 합성 데이터로 확인했다.
 기존 TestClient deprecation 경고는 남아 있다. 실제 LLM/OpenAI·서비스 인증·TLS 경로·

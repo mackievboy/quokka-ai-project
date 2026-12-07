@@ -513,11 +513,8 @@ class LLMClientTests(unittest.IsolatedAsyncioTestCase):
             async def cancelled_close():
                 raise asyncio.CancelledError()
             with patch.object(candidate._client, "aclose", side_effect=cancelled_close):
-                if original is None:
-                    with self.assertRaises(asyncio.CancelledError):
-                        await candidate.__aexit__()
-                else:
-                    self.assertFalse(await candidate.__aexit__(type(original), original, None))
+                with self.assertRaises(asyncio.CancelledError):
+                    await candidate.__aexit__(type(original) if original is not None else None, original, None)
             self.assertIsNone(candidate._client)
 
     async def test_generated_refusal_survives_transport_close_failure(self):
@@ -531,3 +528,42 @@ class LLMClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(caught.exception.http_status, 500)
         self.assertEqual(caught.exception.request_state, "response_received")
         self.assertNotIn(SECRET, "".join(traceback.format_exception(caught.exception)))
+
+    async def test_new_cancel_while_closing_after_refusal_propagates_with_original_context(self):
+        closing = asyncio.Event()
+        transport = TrackedTransport(lambda request: httpx.Response(500, json={
+            "error": {"code": "GENERATION_REFUSED", "message": SECRET, "fields": []}}))
+        async def paused_close():
+            transport.closed = True
+            closing.set()
+            await asyncio.Event().wait()
+        transport.aclose = paused_close
+        candidate = LLMClient(SETTINGS, transport=transport)
+        async def operation():
+            async with candidate:
+                await candidate.generate(REQUEST)
+        task = asyncio.create_task(operation())
+        await asyncio.wait_for(closing.wait(), 1)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError) as caught:
+            await task
+        self.assertTrue(task.cancelled())
+        self.assertIsNone(candidate._client)
+        self.assertIsInstance(caught.exception.__context__, LLMClientError)
+        self.assertEqual(caught.exception.__context__.kind, "refused")
+        self.assertEqual(caught.exception.__context__.http_status, 500)
+
+    async def test_successful_generation_then_failed_close_has_unknown_delivery_state(self):
+        requests = []
+        def reply(request):
+            requests.append(request)
+            return httpx.Response(200, json=RESPONSE)
+        transport = TrackedTransport(reply)
+        transport.fail_close = True
+        with self.assertRaises(LLMClientError) as caught:
+            async with LLMClient(SETTINGS, transport=transport) as candidate:
+                result = await candidate.generate(REQUEST)
+                self.assertEqual(result.content, RESPONSE["content"])
+        self.assertEqual(caught.exception.kind, "client_error")
+        self.assertEqual(caught.exception.request_state, "unknown")
+        self.assertEqual(len(requests), 1)

@@ -345,3 +345,25 @@ class NtsClientTests(unittest.IsolatedAsyncioTestCase):
                 await candidate.validate(NUMBER, "20000101", NAME)
         self.assertEqual(caught.exception.code, "NTS_INVALID_RESPONSE")
         self.assertNotIn(KEY, "".join(traceback.format_exception(caught.exception)))
+
+    async def test_new_cancel_while_closing_after_request_error_preserves_context(self):
+        closing = asyncio.Event()
+        transport = TrackedTransport(lambda request: httpx.Response(200, json={}))
+        async def paused_close():
+            transport.closed = True
+            closing.set()
+            await asyncio.Event().wait()
+        transport.aclose = paused_close
+        candidate = NtsClient(NtsSettings(KEY), transport=transport)
+        async def operation():
+            async with candidate:
+                await candidate.validate(NUMBER, "20000101", NAME)
+        task = asyncio.create_task(operation())
+        await asyncio.wait_for(closing.wait(), 1)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError) as caught:
+            await task
+        self.assertTrue(task.cancelled())
+        self.assertIsNone(candidate._client)
+        self.assertIsInstance(caught.exception.__context__, NtsServiceError)
+        self.assertEqual(caught.exception.__context__.code, "NTS_INVALID_RESPONSE")
