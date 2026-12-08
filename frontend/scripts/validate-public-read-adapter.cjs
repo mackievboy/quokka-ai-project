@@ -47,6 +47,36 @@ assert.equal(storePage.nextCursor, 'stores-cursor+/=')
 assert.equal('rating' in storePage.items[0], false)
 assert.equal('reviewCount' in storePage.items[0], false)
 
+// #52 opt-in: 버전이 있는 HTTPS 썸네일 URL을 목록·상세로 전달하되 위험 URL은 거부합니다.
+const withThumbnail = clone(fixtures.stores)
+const thumbnailStoreId = withThumbnail.items[0].id
+const thumbnailAssetId = '20000000-0000-4000-8000-000000000101'
+const validThumbnailUrl = `https://images.example.test/stores/${thumbnailStoreId}/thumbnails/${thumbnailAssetId}`
+withThumbnail.items[0].thumbnail_url = validThumbnailUrl
+const parsedThumbnailPage = parsePublicStorePage(withThumbnail)
+assert.equal(parsedThumbnailPage.items[0].thumbnail_url, validThumbnailUrl)
+assert.equal(adaptPublicStorePage(parsedThumbnailPage).items[0].imageUrl, validThumbnailUrl)
+assert.equal(adaptPublicStorePage(parsedThumbnailPage).items[1].imageUrl, null)
+
+const withDetailThumbnail = clone(fixtures.detail)
+withDetailThumbnail.item.thumbnail_url =
+  `https://images.example.test/stores/${withDetailThumbnail.item.id}/thumbnails/${thumbnailAssetId}`
+assert.equal(adaptPublicStoreDetail(parsePublicStoreDetail(withDetailThumbnail)).imageUrl,
+  withDetailThumbnail.item.thumbnail_url)
+
+for (const invalidThumbnailUrl of [
+  `http://images.example.test/stores/${thumbnailStoreId}/thumbnails/${thumbnailAssetId}`,
+  `https://images.example.test/stores/00000000-0000-4000-8000-000000000999/thumbnails/${thumbnailAssetId}`,
+  `https://images.example.test/stores/${thumbnailStoreId}/thumbnails/${thumbnailAssetId}?token=leak`,
+  `https://images.example.test/stores/${thumbnailStoreId}/thumbnails/${thumbnailAssetId}#fragment`,
+  `https://user:pass@images.example.test/stores/${thumbnailStoreId}/thumbnails/${thumbnailAssetId}`,
+  `https://images.example.test/stores/${thumbnailStoreId}/thumbnails/bad-id`,
+]) {
+  const invalidThumbnail = clone(fixtures.stores)
+  invalidThumbnail.items[0].thumbnail_url = invalidThumbnailUrl
+  assert.throws(() => parsePublicStorePage(invalidThumbnail), /공개 조회 응답 형식/)
+}
+
 // 상세와 회차는 UUID 관계와 nullable 설명을 보존합니다.
 const detail = adaptPublicStoreDetail(parsePublicStoreDetail(clone(fixtures.detail)))
 assert.equal(detail.id, '10000000-0000-4000-8000-000000000003')
