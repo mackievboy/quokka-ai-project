@@ -1,0 +1,35 @@
+name: PR53 temporary validation
+on:
+  push:
+    branches:
+      - codex/pr53-validation-20261208
+permissions:
+  contents: read
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies from lock
+        run: npm ci --no-audit --no-fund
+      - name: Public read adapter
+        run: npm run test:public-read-adapter
+      - name: Public read UI
+        run: npm run test:public-read-ui
+      - name: HTTP client
+        run: npm run test:http-client
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Owner state regression
+        run: npm run test:owner-state
+      - name: Check worktree whitespace
+        run: git diff --check
