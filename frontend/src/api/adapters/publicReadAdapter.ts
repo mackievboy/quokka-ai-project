@@ -175,15 +175,32 @@ function nullableSession(value: unknown) {
   return value === null ? null : session(value)
 }
 
+function thumbnailUrl(value: unknown, storeId: string): string | null {
+  if (value === null) return null
+  const raw = stringValue(value, 1, 2048)
+  let parsed: URL
+  try {
+    parsed = new URL(raw)
+  } catch {
+    return invalid()
+  }
+  const prefix = `/stores/${storeId}/thumbnails/`
+  if (parsed.protocol !== 'https:' || !parsed.hostname || parsed.username || parsed.password
+    || parsed.search || parsed.hash || !parsed.pathname.startsWith(prefix) || parsed.href !== raw) invalid()
+  const assetId = parsed.pathname.slice(prefix.length)
+  if (!UUID_PATTERN.test(assetId) || assetId !== assetId.toLowerCase()) invalid()
+  return raw
+}
+
 function storeSummary(value: unknown): PublicStoreSummaryDto {
   const parsed = record(value)
   exactKeys(parsed, ['id', 'name', 'category', 'thumbnail_url', 'is_open', 'display_location', 'distance_m'])
-  if (parsed.thumbnail_url !== null) invalid()
+  const id = uuid(parsed.id)
   return {
-    id: uuid(parsed.id),
+    id,
     name: normalizedText(parsed.name, 100),
     category: category(parsed.category),
-    thumbnail_url: null,
+    thumbnail_url: thumbnailUrl(parsed.thumbnail_url, id),
     is_open: nullableBoolean(parsed.is_open),
     display_location: nullableDisplayLocation(parsed.display_location),
     distance_m: nullableInteger(parsed.distance_m),
@@ -302,7 +319,7 @@ export function adaptPublicStoreSummary(value: PublicStoreSummaryDto): PublicSto
     id: value.id,
     name: value.name,
     category: adaptCategory(value.category),
-    imageUrl: null,
+    imageUrl: value.thumbnail_url,
     isOpen: value.is_open,
     displayLocation: adaptLocation(value.display_location),
     distanceM: value.distance_m,
