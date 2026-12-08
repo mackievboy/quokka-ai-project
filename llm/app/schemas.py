@@ -9,8 +9,10 @@
 #   출력 제한(글자 수·개수·형식·입력과의 일치)은 프롬프트로 안내하고 app/validators/(검수기)에서 검사한다.
 #   출력 스키마는 결과의 "모양"만 정한다.
 
+import base64
+import binascii
 from datetime import timedelta, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import (
     AfterValidator,
@@ -328,3 +330,156 @@ class ErrorDetail(BaseModel):
 
 class ErrorResponse(BaseModel):
     error: ErrorDetail
+
+
+# ===========================================================================
+# 두 단계 흐름 (2026-12-08, LLM 쪽 초안. Backend·이미지 담당과 합의 전)
+#
+#   1단계 POST /brief: 사장님 입력 + 원본 사진 → 기획서(Brief)
+#     → Backend가 기획서를 보관하고, 이미지 담당의 디자인 엔진이 이미지와 글자를 만든다.
+#   2단계 POST /post: 사장님 입력 + 완성 이미지 + 기획서의 매력·조각 → 게시글·랜딩·해시태그
+#
+# LLM 서비스는 아무것도 저장하지 않는다. 2단계에 필요한 1단계 결과는 Backend가 다시 넘긴다.
+# 기존 POST /generate(AdRequest → AdContent)는 Backend(PR #49)가 쓰고 있어 그대로 둔다.
+# ===========================================================================
+
+# 이미지 입력 (2026-12-08 결정: JSON 안에 base64로 받는다)
+# - 외부 주소(URL)를 받지 않는다: 서버가 남의 주소를 대신 열면 SSRF 위험이 생긴다.
+#   R2 주소로 받는 방식은 R2 업로드 주체가 정해지면 다시 협의한다.
+# - 형식은 jpeg·png·webp만 받는다. media_type만 믿지 않고 파일 머리 바이트로 실제 형식을 확인한다.
+# - 크기 상한: 실험 이미지(원본 사진·완성 이미지)는 1.5MB 안팎이라 넉넉히 5MB.
+#   Backend 요청 크기 상한(llm_client max_request_bytes)과 함께 맞춘다.
+IMAGE_MAX_BYTES = 5 * 1024 * 1024
+# base64는 3바이트를 4글자로 쓴다. 풀기 전에 글자 수로 먼저 막아 큰 입력을 풀지 않는다.
+IMAGE_BASE64_MAX = -(-IMAGE_MAX_BYTES // 3) * 4
+IMAGE_MEDIA_TYPES = ("image/jpeg", "image/png", "image/webp")
+
+# 2단계 입력으로 돌아오는 기획서 조각 (LLM이 만든 글이지만 Backend를 거쳐 다시 들어오므로 입력으로 검사한다)
+# 실험(brief_v4d) 결과: appeal 120~240자, 조각은 칸마다 3~4개, 하나에 25자 안팎.
+BRIEF_APPEAL_MAX = 400
+BRIEF_FRAGMENTS_MAX = 6  # 때·누구·마음 칸마다 최대 개수
+BRIEF_FRAGMENT_MAX = 40  # 조각 하나의 글자 수
+
+
+def _magic_type(data: bytes) -> str | None:
+    # 파일 머리 바이트로 실제 형식을 알아낸다.
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+class ImageInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    media_type: Literal["image/jpeg", "image/png", "image/webp"]
+    # base64 글자 (data: 접두어 없이). 줄바꿈·공백 없는 표준 base64만 받는다.
+    data: Annotated[str, Field(min_length=1, max_length=IMAGE_BASE64_MAX)]
+
+    @model_validator(mode="after")
+    def _check_image(self) -> "ImageInput":
+        try:
+            raw = base64.b64decode(self.data, validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError("이미지 base64 형식이 아닙니다") from None
+        if len(raw) > IMAGE_MAX_BYTES:
+            raise ValueError(f"이미지는 최대 {IMAGE_MAX_BYTES // (1024 * 1024)}MB입니다")
+        if _magic_type(raw) != self.media_type:
+            raise ValueError("이미지 실제 형식이 media_type과 다릅니다")
+        return self
+
+
+class BriefRequest(BaseModel):
+    # 1단계 입력: 사장님 입력 + 원본 사진
+    model_config = _INPUT_CONFIG
+
+    store: StoreInfo
+    today: TodayBusiness
+    photo: ImageInput  # 사장님이 올린 원본 사진
+
+
+class Experience(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    when: list[str] = Field(description="이 음식이 생각나는 때 3~5개 (짧은 말)")
+    who: list[str] = Field(description="누구와·누구를 위해 2~4개 (짧은 말)")
+    feeling: list[str] = Field(description="그때의 마음 3~5개 (짧은 말)")
+
+
+class Brief(BaseModel):
+    # 1단계 출력 (실험 brief_v4d). 필드 순서가 모델이 쓰는 순서다.
+    # keep·visual·mood는 디자인 엔진용(영어), appeal·experience는 엔진과 2단계 글이 함께 쓴다.
+    model_config = ConfigDict(extra="forbid")
+
+    keep: list[str] = Field(description="지켜야 할 상품 모습 (영어 구절)")
+    visual: list[str] = Field(description="사진에서 보이는 먹음직스러운 점 (영어 구절 2~3개)")
+    appeal: str = Field(description="음식의 매력 (한국어)")
+    experience: Experience
+    mood: str = Field(description="사장님 분위기 입력의 영어 (없으면 없음)")
+
+
+_Fragment = Annotated[str, Field(min_length=1), _chars(BRIEF_FRAGMENT_MAX)]
+_Fragments = Annotated[list[_Fragment], Field(min_length=1, max_length=BRIEF_FRAGMENTS_MAX)]
+
+
+class ExperienceInput(BaseModel):
+    # 2단계 입력으로 돌아오는 조각. 1단계 출력과 같은 모양에 길이 제한을 더했다.
+    model_config = _INPUT_CONFIG
+
+    when: _Fragments
+    who: _Fragments
+    feeling: _Fragments
+
+
+class PostRequest(BaseModel):
+    # 2단계 입력: 사장님 입력 + 완성 이미지 + 1단계 기획서의 매력·조각
+    model_config = _INPUT_CONFIG
+
+    store: StoreInfo
+    today: TodayBusiness
+    image: ImageInput  # 디자인 엔진이 완성한 광고 이미지
+    appeal: Annotated[str, Field(min_length=1), _chars(BRIEF_APPEAL_MAX)]
+    experience: ExperienceInput
+
+
+class ImageRead(BaseModel):
+    # 2단계: 글을 쓰기 전에 완성 이미지를 먼저 읽는다 (내부용, 사장님·손님에게 보이지 않음)
+    model_config = ConfigDict(extra="forbid")
+
+    lettering: list[str] = Field(description="이미지 속 한글 글자 덩어리 (보이는 그대로, 큰 것부터)")
+    scene: str = Field(description="이미지에 보이는 것 한두 문장")
+    message: str = Field(description="이미지가 전하는 생각과 감정 한 문장")
+    fact_check: list[str] = Field(description="입력에 근거 없는 글자 속 주장 (없으면 빈 목록)")
+
+
+class PostContent(BaseModel):
+    # 2단계 출력 (실험 글 v19b). image_read를 먼저 써서 글이 이미지에 맞게 한다.
+    model_config = ConfigDict(extra="forbid")
+
+    image_read: ImageRead
+    instagram_caption: str = Field(description="인스타그램 게시글")
+    landing_intro: str = Field(description="랜딩페이지 소개 문구")
+    hashtags: list[str] = Field(description="해시태그 5개")
+
+# 두 단계 출력 검사 기준 (프롬프트 brief_system.txt·post_system.txt에 쓴 숫자와 같다. 검수기가 쓴다)
+POST_CAPTION_LENGTH = (250, 400)  # 게시글 전체(맨 끝 정보 포함) 글자 수
+POST_INFO_MARK = "📍"  # 맨 끝 정보: 가게 이름·장소·시간 줄
+POST_MENU_MARK = "•"  # 맨 끝 정보: 메뉴 줄 ("• 메뉴 이름 가격")
+BRIEF_FRAGMENT_COUNTS = {"when": (3, 5), "who": (2, 4), "feeling": (3, 5)}  # 기획서 조각 칸마다 개수
+
+
+class BriefResponse(BaseModel):
+    # POST /brief 응답. 모양은 GenerateResponse와 같다 (content만 Brief).
+    content: Brief
+    issues: list[IssueItem]
+    meta: GenerationMeta
+
+
+class PostResponse(BaseModel):
+    # POST /post 응답. 모양은 GenerateResponse와 같다 (content만 PostContent).
+    content: PostContent
+    issues: list[IssueItem]
+    meta: GenerationMeta

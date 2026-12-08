@@ -1,6 +1,7 @@
 """Quokka AI LLM service entry point.
 
 POST /generate: 입력 검사 → 광고 생성 → 규칙 검사 → 결과와 문제 목록을 돌려준다.
+POST /brief, POST /post: 두 단계 흐름 (2026-12-08). 1단계 기획서, 2단계 완성 이미지에 맞춘 글.
 요청·응답 모양은 LLM 쪽 초안이며 Backend와 shared/contracts/에서 합의한 뒤 맞춘다.
 
 실행 (llm/에서): .venv\\Scripts\\python -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --env-file .env
@@ -18,16 +19,30 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.generators.ad_copy import AdClient, AdGenerationError, OpenAIAdClient, generate_ad
+from app.generators.ad_copy import (
+    AdClient,
+    AdGenerationError,
+    GenerationResult,
+    OpenAIAdClient,
+    OpenAIVisionClient,
+    VisionClient,
+    generate_ad,
+)
+from app.generators.caption import generate_post
+from app.generators.prompt import generate_brief
 from app.schemas import (
     AdRequest,
+    BriefRequest,
+    BriefResponse,
     ErrorDetail,
     ErrorResponse,
     GenerateResponse,
     GenerationMeta,
     IssueItem,
+    PostRequest,
+    PostResponse,
 )
-from app.validators.rules import check_ad
+from app.validators.rules import Issue, check_ad, check_brief, check_post
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +104,17 @@ def get_ad_client_factory() -> Callable[[], AdClient]:
     확인·테스트에서는 app.dependency_overrides로 가짜 클라이언트를 돌려주는 함수로 바꿔 끼운다.
     """
     return get_ad_client
+
+
+@lru_cache(maxsize=1)
+def get_vision_client() -> VisionClient:
+    """두 단계(/brief, /post)용 OpenAI 클라이언트. get_ad_client와 같은 방식이다."""
+    return OpenAIVisionClient()
+
+
+def get_vision_client_factory() -> Callable[[], VisionClient]:
+    """get_ad_client_factory와 같은 이유로 입력 검사 뒤에 클라이언트를 만든다. 테스트에서 바꿔 끼운다."""
+    return get_vision_client
 
 
 # 클라이언트를 만들 때(설정 없음)와 생성 중 실패를 한곳에서 같은 모양으로 바꾼다.
@@ -190,4 +216,59 @@ def generate(
             input_tokens=result.input_tokens,
             output_tokens=result.output_tokens,
         ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# 두 단계 흐름 (2026-12-08, LLM 쪽 초안. Backend·이미지 담당과 합의 전)
+#   POST /brief: 사장님 입력 + 원본 사진 → 기획서 (디자인 엔진에 넘김)
+#   POST /post:  사장님 입력 + 완성 이미지 + 기획서의 매력·조각 → 게시글·랜딩·해시태그
+# 오류 응답·로그 규칙은 /generate와 같다. 입력(사진 포함)·생성 결과 내용은 로그에 남기지 않는다.
+# ---------------------------------------------------------------------------
+
+_ERROR_RESPONSES: dict[int | str, dict] = {
+    400: {"model": ErrorResponse},
+    422: {"description": "사용하지 않음: 입력 오류는 400 INVALID_REQUEST로 돌려준다"},
+    500: {"model": ErrorResponse},
+    503: {"model": ErrorResponse},
+}
+
+
+def _issue_items(issues: list[Issue]) -> list[IssueItem]:
+    return [IssueItem(field=i.field, code=i.code.upper(), message=i.message) for i in issues]
+
+
+def _meta(result: GenerationResult) -> GenerationMeta:
+    return GenerationMeta(
+        model=result.model,
+        elapsed_seconds=result.elapsed_seconds,
+        input_tokens=result.input_tokens,
+        output_tokens=result.output_tokens,
+    )
+
+
+@app.post("/brief", response_model=BriefResponse, responses=_ERROR_RESPONSES)
+def brief(
+    request: BriefRequest,
+    client_factory: Annotated[Callable[[], VisionClient], Depends(get_vision_client_factory)],
+) -> BriefResponse:
+    """1단계: 원본 사진과 사장님 입력으로 광고 기획서를 만든다.
+
+    결과는 Backend가 보관해 디자인 엔진에 넘기고, appeal·experience는 POST /post에 다시 넘긴다.
+    """
+    client = client_factory()
+    result = generate_brief(request, client)
+    return BriefResponse(content=result.content, issues=_issue_items(check_brief(result.content)), meta=_meta(result))
+
+
+@app.post("/post", response_model=PostResponse, responses=_ERROR_RESPONSES)
+def post(
+    request: PostRequest,
+    client_factory: Annotated[Callable[[], VisionClient], Depends(get_vision_client_factory)],
+) -> PostResponse:
+    """2단계: 완성 이미지에 맞춰 인스타그램 게시글·랜딩 소개·해시태그를 만든다."""
+    client = client_factory()
+    result = generate_post(request, client)
+    return PostResponse(
+        content=result.content, issues=_issue_items(check_post(request, result.content)), meta=_meta(result)
     )

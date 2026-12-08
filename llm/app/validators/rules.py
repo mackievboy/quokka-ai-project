@@ -9,12 +9,14 @@
 
 import math
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import regex
 
 from app import schemas
-from app.schemas import KST, AdContent, AdRequest
+from app.schemas import KST, AdContent, AdRequest, Brief, MenuItem, PostContent, PostRequest, StoreInfo, TodayBusiness
+from app.generators.ad_copy import _format_hours as format_hours  # 프롬프트에 넣은 시간 글과 같은 모양
 from app.validators.text import char_count, emoji_count, has_emoji, head
 
 # 가격: 1,000원 / 6000원 / 6,000 원 / 5천 원 / 1만 원 / 1만5천원 / 1.5만 원 / 1만 2,000원
@@ -253,6 +255,91 @@ def _promotion_target_issues(text: str, promotion: str, clauses: list[_Promotion
     return issues
 
 
+_Add = Callable[[str, str, str], None]
+
+
+def _menu_prices(store: StoreInfo, today: TodayBusiness) -> set[int]:
+    # 광고에 쓸 수 있는 메뉴 가격. 광고할 메뉴 가격을 비우면 광고 어디에도 가격을 쓰지 않는다
+    # (다른 메뉴 가격·0원 메뉴의 "무료" 포함). 프로모션에 사장님이 직접 적은 금액(묶음 가격 등)만은 허용한다.
+    featured = today.featured
+    if featured.price is None:
+        return set()
+    return {menu.price for menu in store.menus if menu.price is not None} | {featured.price}
+
+
+def _check_hashtags(add: _Add, tags: list[str], store: StoreInfo, today: TodayBusiness) -> None:
+    """해시태그 검사. /generate(check_ad)와 2단계(check_post)가 같이 쓴다."""
+    if not schemas.HASHTAGS_MIN <= len(tags) <= schemas.HASHTAGS_MAX:
+        add("hashtags", "tag_count",
+            f"해시태그는 {schemas.HASHTAGS_MIN}~{schemas.HASHTAGS_MAX}개 (현재 {len(tags)}개)")
+    bodies: list[str] = []
+    for index, tag in enumerate(tags):
+        field = f"hashtags[{index}]"
+        # 길이는 화면 글자로 센다. "#" + 결합 문자는 코드포인트 2개지만 화면에는 "#" 하나만 보인다.
+        if not tag.startswith("#") or tag.count("#") != 1 or char_count(tag) < 2:
+            add(field, "bad_tag_format", f"해시태그는 #으로 시작하는 태그 하나여야 합니다 ({tag!r})")
+        if regex.search(r"\s", tag):
+            add(field, "space_in_tag", f"해시태그에 띄어쓰기가 있습니다 ({tag!r})")
+        if char_count(tag) > schemas.HASHTAG_MAX:
+            add(field, "too_long", f"해시태그는 # 포함 {schemas.HASHTAG_MAX}자 이내 (현재 {char_count(tag)}자)")
+        if has_emoji(tag):
+            add(field, "emoji_not_allowed", "해시태그에는 이모지를 쓸 수 없습니다")
+        bodies.append(_normalize(tag))
+    if len(set(bodies)) != len(bodies):
+        add("hashtags", "duplicate_tag", "같은 해시태그가 반복됩니다")
+    store_key, place_key, category_key = _normalize(store.name), _normalize(today.place), _normalize(store.category)
+    if not any(len(body) >= _TAG_BODY_MIN and body in store_key for body in bodies) and store_key not in bodies:
+        add("hashtags", "missing_store_tag", "가게 이름 태그가 없습니다")
+    if not any(len(body) >= _TAG_BODY_MIN and body in place_key for body in bodies):
+        add("hashtags", "missing_place_tag", "장소 태그가 없습니다 (장소 글에 있는 지명으로)")
+    if not any(category_key in body for body in bodies):
+        add("hashtags", "missing_category_tag", f"카테고리 태그가 없습니다 ({store.category})")
+
+
+def _check_facts(add: _Add, visible: dict[str, str], store: StoreInfo, today: TodayBusiness) -> None:
+    """사실 규칙 검사 (과장·가격·할인·이벤트·대상). 사장님·손님에게 보이는 글 전체에 적용한다."""
+    promotion = today.promotion or ""
+    menu_prices = _menu_prices(store, today)
+    has_free_menu = 0 in menu_prices
+    # 쓸 수 있는 가격: 메뉴 가격(0원 제외, 0원은 "무료"로 씀) + 프로모션 글에 적힌 금액
+    allowed_prices = {price for price in menu_prices if price} | _prices(promotion)
+    promotion_only_prices = _prices(promotion) - menu_prices
+    promotion_clauses = _promotion_clauses(promotion)
+    promotion_percents = _percents(promotion)
+    promotion_bundles = _bundles(promotion)
+    promotion_targets = _promotion_targets(promotion)
+    for field, text in visible.items():
+        for word in schemas.BANNED_WORDS + schemas.COMPARISON_WORDS:
+            if word in text:
+                add(field, "exaggeration", f"과장·비교 표현을 쓸 수 없습니다: {word}")
+        if _has_unparsable_price(text):
+            add(field, "price_unparsable", "숫자가 너무 길어 읽을 수 없는 금액이 있습니다")
+        for price in sorted(_prices(text) - allowed_prices):
+            add(field, "price_mismatch", f"입력에 없는 가격입니다: {price:,}원")
+        # 프로모션 금액은 조건과 함께 적힌 그대로 쓴다. "2,000원"만 쓰면 1개 가격으로 읽힌다 (PR #14 이미지 담당 의견).
+        # 띄어쓰기·숫자 쉼표 차이는 봐준다. 말을 바꿔 쓴 경우("3개에 2,000원")도 이슈로 알린다.
+        if field in ("instagram_caption", "landing_intro"):
+            for price in _unconditioned_prices(text, promotion_clauses, promotion_only_prices):
+                add(field, "promotion_condition_missing",
+                    f"프로모션 금액은 조건과 함께 프로모션에 적힌 그대로 씁니다: {price:,}원")
+        for word in schemas.PROMOTION_WORDS:
+            if word not in text:
+                continue
+            if word in promotion or (word == "무료" and has_free_menu):
+                continue
+            add(field, "unsupported_promotion", f"프로모션 칸에 없는 할인·이벤트 표현입니다: {word}")
+        # 할인율·묶음 이벤트는 숫자까지 프로모션과 같아야 한다 (PR #12 Frontend 리뷰).
+        # 예: 프로모션 "10% 할인"인데 "90% 할인", 프로모션 "1+1"인데 "2+1"
+        for percent in sorted(_percents(text) - promotion_percents):
+            add(field, "unsupported_promotion", f"프로모션 칸에 없는 할인율입니다: {percent}%")
+        for first, second in sorted(_bundles(text) - promotion_bundles):
+            add(field, "unsupported_promotion", f"프로모션 칸에 없는 묶음 이벤트입니다: {first}+{second}")
+        # 누구에게 주는 혜택인지도 프로모션과 같아야 한다. 해시태그는 문장이 아니라서 보지 않는다.
+        if field != "hashtags":
+            for code, message in _promotion_target_issues(text, promotion, promotion_targets):
+                add(field, code, message)
+
+
 def check_ad(request: AdRequest, content: AdContent) -> list[Issue]:
     """생성 결과가 규칙을 지켰는지 검사한다. 문제가 없으면 빈 목록."""
     issues: list[Issue] = []
@@ -282,24 +369,9 @@ def check_ad(request: AdRequest, content: AdContent) -> list[Issue]:
 
     store = request.store
     today = request.today
-    featured = today.featured
     promotion = today.promotion or ""
-    # 광고할 메뉴 가격을 비우면 광고 어디에도 가격을 쓰지 않는다 (다른 메뉴 가격·0원 메뉴의 "무료" 포함).
-    # 프로모션에 사장님이 직접 적은 금액(묶음 가격 등)만은 허용한다.
-    show_prices = featured.price is not None
-    if show_prices:
-        menu_prices = {menu.price for menu in store.menus if menu.price is not None} | {featured.price}
-    else:
-        menu_prices = set()
-    has_free_menu = 0 in menu_prices
-    # 쓸 수 있는 가격: 메뉴 가격(0원 제외, 0원은 "무료"로 씀) + 프로모션 글에 적힌 금액
-    allowed_prices = {price for price in menu_prices if price} | _prices(promotion)
     # 프로모션에만 있는 금액. 홍보 문구에는 쓰지 않는다 (포스터 프로모션 줄과 중복, PR #12 이미지 담당 의견).
-    promotion_only_prices = _prices(promotion) - menu_prices
-    promotion_clauses = _promotion_clauses(promotion)
-    promotion_percents = _percents(promotion)
-    promotion_bundles = _bundles(promotion)
-    promotion_targets = _promotion_targets(promotion)
+    promotion_only_prices = _prices(promotion) - _menu_prices(store, today)
 
     # 내부용 칸: 비어 있지만 않으면 된다
     for field in ("analysis", "concept"):
@@ -349,30 +421,7 @@ def check_ad(request: AdRequest, content: AdContent) -> list[Issue]:
 
     # 해시태그
     tags = content.hashtags
-    if not schemas.HASHTAGS_MIN <= len(tags) <= schemas.HASHTAGS_MAX:
-        add("hashtags", "tag_count",
-            f"해시태그는 {schemas.HASHTAGS_MIN}~{schemas.HASHTAGS_MAX}개 (현재 {len(tags)}개)")
-    bodies: list[str] = []
-    for index, tag in enumerate(tags):
-        field = f"hashtags[{index}]"
-        # 길이는 화면 글자로 센다. "#" + 결합 문자는 코드포인트 2개지만 화면에는 "#" 하나만 보인다.
-        if not tag.startswith("#") or tag.count("#") != 1 or char_count(tag) < 2:
-            add(field, "bad_tag_format", f"해시태그는 #으로 시작하는 태그 하나여야 합니다 ({tag!r})")
-        if regex.search(r"\s", tag):
-            add(field, "space_in_tag", f"해시태그에 띄어쓰기가 있습니다 ({tag!r})")
-        if char_count(tag) > schemas.HASHTAG_MAX:
-            add(field, "too_long", f"해시태그는 # 포함 {schemas.HASHTAG_MAX}자 이내 (현재 {char_count(tag)}자)")
-        no_emoji(field, tag, "해시태그")
-        bodies.append(_normalize(tag))
-    if len(set(bodies)) != len(bodies):
-        add("hashtags", "duplicate_tag", "같은 해시태그가 반복됩니다")
-    store_key, place_key, category_key = _normalize(store.name), _normalize(today.place), _normalize(store.category)
-    if not any(len(body) >= _TAG_BODY_MIN and body in store_key for body in bodies) and store_key not in bodies:
-        add("hashtags", "missing_store_tag", "가게 이름 태그가 없습니다")
-    if not any(len(body) >= _TAG_BODY_MIN and body in place_key for body in bodies):
-        add("hashtags", "missing_place_tag", "장소 태그가 없습니다 (장소 글에 있는 지명으로)")
-    if not any(category_key in body for body in bodies):
-        add("hashtags", "missing_category_tag", f"카테고리 태그가 없습니다 ({store.category})")
+    _check_hashtags(add, tags, store, today)
 
     # 랜딩페이지 소개 문구
     landing = content.landing_intro
@@ -413,35 +462,150 @@ def check_ad(request: AdRequest, content: AdContent) -> list[Issue]:
         "landing_intro": landing,
         "hashtags": " ".join(tags),
     }
-    for field, text in visible.items():
-        for word in schemas.BANNED_WORDS + schemas.COMPARISON_WORDS:
-            if word in text:
-                add(field, "exaggeration", f"과장·비교 표현을 쓸 수 없습니다: {word}")
-        if _has_unparsable_price(text):
-            add(field, "price_unparsable", "숫자가 너무 길어 읽을 수 없는 금액이 있습니다")
-        for price in sorted(_prices(text) - allowed_prices):
-            add(field, "price_mismatch", f"입력에 없는 가격입니다: {price:,}원")
-        # 프로모션 금액은 조건과 함께 적힌 그대로 쓴다. "2,000원"만 쓰면 1개 가격으로 읽힌다 (PR #14 이미지 담당 의견).
-        # 띄어쓰기·숫자 쉼표 차이는 봐준다. 말을 바꿔 쓴 경우("3개에 2,000원")도 이슈로 알린다.
-        if field in ("instagram_caption", "landing_intro"):
-            for price in _unconditioned_prices(text, promotion_clauses, promotion_only_prices):
-                add(field, "promotion_condition_missing",
-                    f"프로모션 금액은 조건과 함께 프로모션에 적힌 그대로 씁니다: {price:,}원")
-        for word in schemas.PROMOTION_WORDS:
-            if word not in text:
-                continue
-            if word in promotion or (word == "무료" and has_free_menu):
-                continue
-            add(field, "unsupported_promotion", f"프로모션 칸에 없는 할인·이벤트 표현입니다: {word}")
-        # 할인율·묶음 이벤트는 숫자까지 프로모션과 같아야 한다 (PR #12 Frontend 리뷰).
-        # 예: 프로모션 "10% 할인"인데 "90% 할인", 프로모션 "1+1"인데 "2+1"
-        for percent in sorted(_percents(text) - promotion_percents):
-            add(field, "unsupported_promotion", f"프로모션 칸에 없는 할인율입니다: {percent}%")
-        for first, second in sorted(_bundles(text) - promotion_bundles):
-            add(field, "unsupported_promotion", f"프로모션 칸에 없는 묶음 이벤트입니다: {first}+{second}")
-        # 누구에게 주는 혜택인지도 프로모션과 같아야 한다. 해시태그는 문장이 아니라서 보지 않는다.
-        if field != "hashtags":
-            for code, message in _promotion_target_issues(text, promotion, promotion_targets):
-                add(field, code, message)
+    _check_facts(add, visible, request.store, request.today)
 
+    return issues
+
+
+# ---------------------------------------------------------------------------
+# 두 단계 흐름 검사 (2026-12-08)
+#   check_brief: 1단계 기획서(Brief)
+#   check_post:  2단계 게시글·랜딩·해시태그(PostContent)
+# /generate용 check_ad와 같이 문제를 Issue 목록으로 돌려주고 결과는 버리지 않는다.
+# ---------------------------------------------------------------------------
+
+
+def _landing_issues(add: _Add, landing: str) -> None:
+    # 랜딩 소개 문구: 120자 이내, 2~3문장 (check_ad와 같은 기준)
+    if not landing.strip():
+        add("landing_intro", "empty", "랜딩 소개 문구 칸이 비어 있습니다")
+        return
+    count = char_count(landing)
+    if count > schemas.LANDING_INTRO_MAX:
+        add("landing_intro", "too_long", f"랜딩 소개 문구: {schemas.LANDING_INTRO_MAX}자 이내여야 합니다 (현재 {count}자)")
+    sentences = [part for part in _SENTENCE_END.split(landing) if part.strip()]
+    low, high = schemas.LANDING_INTRO_SENTENCES
+    if not low <= len(sentences) <= high:
+        add("landing_intro", "sentence_count", f"랜딩 소개 문구는 {low}~{high}문장 (현재 약 {len(sentences)}문장)")
+
+
+def _menu_line_text(menu: MenuItem, show_prices: bool) -> str:
+    # 정보 블록 메뉴 줄에 있어야 할 글 (비교용으로 _normalize 한다). 가격을 쓸 수 없으면 이름만.
+    if not show_prices or menu.price is None:
+        return menu.name
+    return f"{menu.name} {'무료' if menu.price == 0 else f'{menu.price:,}원'}"
+
+
+def _check_info_block(add: _Add, caption: str, request: PostRequest) -> None:
+    """맨 끝 정보 블록(📍 가게 이름·장소·시간, • 메뉴)을 검사한다."""
+    lines = caption.splitlines()
+    info_index = next((i for i, line in enumerate(lines) if line.lstrip().startswith(schemas.POST_INFO_MARK)), None)
+    if info_index is None:
+        add("instagram_caption", "info_missing", f"맨 끝 정보({schemas.POST_INFO_MARK} 가게 이름·장소·시간) 줄이 없습니다")
+        return
+    tail = lines[info_index:]
+
+    store, today = request.store, request.today
+    info_key = _normalize(" ".join(line for line in tail if line.lstrip().startswith(schemas.POST_INFO_MARK)))
+    for name, value in (("가게 이름", store.name), ("장소", today.place), ("시간", format_hours(today))):
+        if _normalize(value) not in info_key:
+            add("instagram_caption", "info_mismatch", f"맨 끝 정보에 {name}({value})이(가) 입력 그대로 없습니다")
+
+    # 메뉴 줄: 전체 메뉴를 입력 순서대로, 줄마다 "• 메뉴 이름 가격"
+    menu_lines = [line.lstrip()[len(schemas.POST_MENU_MARK):] for line in tail
+                  if line.lstrip().startswith(schemas.POST_MENU_MARK)]
+    show_prices = today.featured.price is not None
+    expected = [_menu_line_text(menu, show_prices) for menu in store.menus]
+    if [_normalize(line) for line in menu_lines] != [_normalize(text) for text in expected]:
+        add("instagram_caption", "menu_lines_mismatch",
+            f"맨 끝 메뉴 줄은 전체 메뉴 {len(expected)}개를 입력 순서대로 "
+            f"\"{schemas.POST_MENU_MARK} 메뉴 이름 가격\"으로 씁니다 (현재 {len(menu_lines)}줄)")
+
+
+def check_post(request: PostRequest, content: PostContent) -> list[Issue]:
+    """2단계 결과(게시글·랜딩·해시태그)가 규칙을 지켰는지 검사한다. 문제가 없으면 빈 목록."""
+    issues: list[Issue] = []
+
+    def add(field: str, code: str, message: str) -> None:
+        issues.append(Issue(field, code, message))
+
+    read = content.image_read
+    if not read.message.strip():
+        add("image_read.message", "empty", "이미지 판독의 message 칸이 비어 있습니다")
+    # 모델이 이미지 글자에서 입력에 근거 없는 주장을 찾았다 = 글이 아니라 이미지 문제.
+    # 주장 내용(모델 글)은 메시지에 넣지 않고 개수만 알린다. 내용은 content.image_read.fact_check에 있다.
+    if read.fact_check:
+        add("image_read.fact_check", "image_unsupported_claim",
+            f"완성 이미지 글자에 입력에 근거 없는 주장이 {len(read.fact_check)}개 있습니다")
+
+    # 인스타그램 게시글: 맨 끝 정보 블록 + 길이 + 해시태그 없음
+    caption = content.instagram_caption
+    if not caption.strip():
+        add("instagram_caption", "empty", "인스타그램 게시글 칸이 비어 있습니다")
+    else:
+        _check_info_block(add, caption, request)
+        # 길이는 맨 끝 정보까지 포함한 게시글 전체로 센다 (post_system.txt "공백 포함 250~400자")
+        count = char_count(caption)
+        low, high = schemas.POST_CAPTION_LENGTH
+        if count < low:
+            add("instagram_caption", "too_short", f"인스타그램 게시글: {low}자 이상이어야 합니다 (현재 {count}자)")
+        elif count > high:
+            add("instagram_caption", "too_long", f"인스타그램 게시글: {high}자 이내여야 합니다 (현재 {count}자)")
+    if "#" in caption:
+        add("instagram_caption", "hashtag_in_caption", "게시글 본문에는 해시태그를 넣지 않습니다")
+
+    _check_hashtags(add, content.hashtags, request.store, request.today)
+    _landing_issues(add, content.landing_intro)
+
+    # 사실 규칙: 손님에게 보이는 글 전체 + 이미지 글자(디자인 엔진이 쓴 글, 모델이 옮겨 적은 것)
+    _check_facts(add, {
+        "instagram_caption": caption,
+        "landing_intro": content.landing_intro,
+        "hashtags": " ".join(content.hashtags),
+        "image_read.lettering": " ".join(read.lettering),
+    }, request.store, request.today)
+    return issues
+
+
+def check_brief(content: Brief) -> list[Issue]:
+    """1단계 기획서가 규칙을 지켰는지 검사한다. 문제가 없으면 빈 목록.
+
+    appeal·조각은 2단계 입력으로 다시 들어간다. 2단계 입력 제한(PostRequest)을 넘으면
+    2단계가 400으로 거절하므로 여기서 미리 알린다.
+    """
+    issues: list[Issue] = []
+
+    def add(field: str, code: str, message: str) -> None:
+        issues.append(Issue(field, code, message))
+
+    # 엔진용 영어 칸
+    for field in ("keep", "visual"):
+        items = getattr(content, field)
+        if not items:
+            add(field, "empty", f"{field} 칸이 비어 있습니다")
+        for index, text in enumerate(items):
+            if not text.strip():
+                add(f"{field}[{index}]", "empty", f"{field} 항목이 비어 있습니다")
+            elif _NON_LATIN_LETTER.search(text):
+                add(f"{field}[{index}]", "not_english", f"{field}는 영어로 씁니다")
+    if not content.mood.strip():
+        add("mood", "empty", "mood 칸이 비어 있습니다")
+
+    # 2단계로 넘어가는 칸
+    appeal = content.appeal
+    if not appeal.strip():
+        add("appeal", "empty", "appeal 칸이 비어 있습니다")
+    elif char_count(appeal) > schemas.BRIEF_APPEAL_MAX:
+        add("appeal", "too_long", f"appeal: {schemas.BRIEF_APPEAL_MAX}자 이내여야 합니다 (현재 {char_count(appeal)}자, 2단계 입력 제한)")
+    for name, (low, high) in schemas.BRIEF_FRAGMENT_COUNTS.items():
+        field = f"experience.{name}"
+        fragments = getattr(content.experience, name)
+        if not low <= len(fragments) <= high:
+            add(field, "fragment_count", f"{name} 조각은 {low}~{high}개 (현재 {len(fragments)}개)")
+        for index, text in enumerate(fragments):
+            if not text.strip():
+                add(f"{field}[{index}]", "empty", f"{name} 조각이 비어 있습니다")
+            elif char_count(text) > schemas.BRIEF_FRAGMENT_MAX:
+                add(f"{field}[{index}]", "too_long",
+                    f"{name} 조각: {schemas.BRIEF_FRAGMENT_MAX}자 이내여야 합니다 (현재 {char_count(text)}자, 2단계 입력 제한)")
     return issues

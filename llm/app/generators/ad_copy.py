@@ -27,10 +27,10 @@ import openai
 # SDK 내부 함수(이름이 _로 시작)다. pydantic 모델을 OpenAI strict 모드에 맞는 스키마로
 # 바꿔 준다($ref 풀기 등). requirements.txt에서 openai를 <4로 묶어 깨질 위험을 줄였다.
 from openai.lib._parsing._responses import type_to_text_format_param
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from app import schemas
-from app.schemas import KST, AdContent, AdRequest, ImagePrompt, MenuItem, TodayBusiness
+from app.schemas import KST, AdContent, AdRequest, ImageInput, ImagePrompt, MenuItem, StoreInfo, TodayBusiness
 
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 
@@ -120,21 +120,26 @@ def render_prompts(request: AdRequest) -> Prompts:
     빈칸이 남은 프롬프트가 OpenAI로 나가지 않게 하려는 것이다.
     """
     system = Template(_load("system.txt")).substitute(LIMITS)
-    featured = request.today.featured
-    show_prices = featured.price is not None
-    user = Template(_load("user.txt")).substitute(
-        store_name=_clean(request.store.name),
-        category=_clean(request.store.category),
-        menus="\n".join(_format_menu(menu, show_price=show_prices) for menu in request.store.menus),
-        featured_name=_clean(featured.name),
-        featured_price=_format_price(featured.price) if show_prices else FEATURED_PRICE_NONE,
-        featured_description=_clean(featured.description) if featured.description else DESCRIPTION_NONE,
-        place=_clean(request.today.place),
-        hours=_format_hours(request.today),
-        mood=_clean(request.today.mood) if request.today.mood else MOOD_NONE,
-        promotion=_clean(request.today.promotion) if request.today.promotion else PROMOTION_NONE,
-    )
+    user = Template(_load("user.txt")).substitute(business_fields(request.store, request.today))
     return Prompts(system=system, user=user)
+
+
+def business_fields(store: StoreInfo, today: TodayBusiness) -> dict[str, str]:
+    """user 프롬프트의 가게·메뉴·오늘 영업 빈칸 값. /generate와 두 단계 생성기가 같이 쓴다."""
+    featured = today.featured
+    show_prices = featured.price is not None
+    return {
+        "store_name": _clean(store.name),
+        "category": _clean(store.category),
+        "menus": "\n".join(_format_menu(menu, show_price=show_prices) for menu in store.menus),
+        "featured_name": _clean(featured.name),
+        "featured_price": _format_price(featured.price) if show_prices else FEATURED_PRICE_NONE,
+        "featured_description": _clean(featured.description) if featured.description else DESCRIPTION_NONE,
+        "place": _clean(today.place),
+        "hours": _format_hours(today),
+        "mood": _clean(today.mood) if today.mood else MOOD_NONE,
+        "promotion": _clean(today.promotion) if today.promotion else PROMOTION_NONE,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -181,7 +186,7 @@ class AdClient(Protocol):
 class GenerationResult:
     """생성 결과. 기록용 정보는 llm/AGENTS.md의 실제 호출 기록 규칙(모델·응답 시간·토큰)에 쓴다."""
 
-    content: AdContent
+    content: BaseModel  # /generate는 AdContent, 두 단계는 Brief·PostContent
     model: str
     elapsed_seconds: float
     input_tokens: int
@@ -209,12 +214,12 @@ def _safe_code(value: object) -> str:
     return value if isinstance(value, str) and _SAFE_CODE.fullmatch(value) else "알 수 없음"
 
 
-def _safe_location(loc: tuple[object, ...]) -> str:
+def _safe_location(loc: tuple[object, ...], known: frozenset[str] = _KNOWN_FIELDS) -> str:
     parts = []
     for part in loc:
         if isinstance(part, int):
             parts.append(f"[{part}]")
-        elif part in _KNOWN_FIELDS:
+        elif part in known:
             parts.append(("." if parts else "") + part)
         else:
             parts.append(("." if parts else "") + UNKNOWN_FIELD)
@@ -231,58 +236,71 @@ class OpenAIAdClient:
     """
 
     def __init__(self, *, http_client: object | None = None) -> None:
-        missing = [name for name in ("OPENAI_API_KEY", "OPENAI_MODEL") if not os.environ.get(name)]
-        if missing:
-            raise AdGenerationError("config_error", f"환경변수가 없습니다: {', '.join(missing)}")
-        self._model = os.environ["OPENAI_MODEL"]
-        self._client = openai.OpenAI(
-            api_key=os.environ["OPENAI_API_KEY"],
-            timeout=openai.Timeout(READ_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS),
-            max_retries=MAX_RETRIES,
-            http_client=http_client,
-        )
+        self._model, self._client = _openai_from_env(http_client)
 
     def complete(self, prompts: Prompts) -> ClientReply:
-        try:
-            response = self._client.responses.create(
-                model=self._model,
-                instructions=prompts.system,
-                input=prompts.user,
-                text={"format": _AD_CONTENT_FORMAT},
-                # OpenAI 쪽에 응답을 저장하지 않는다 (사장님 입력이 담겨 있음).
-                store=False,
-            )
-        # APITimeoutError는 APIConnectionError의 하위 종류라 먼저 잡는다.
-        # 원래 오류는 붙이지 않는다(from None). HTTP 상태 코드만 남긴다.
-        except openai.APITimeoutError:
-            raise AdGenerationError("api_error", "OpenAI 응답 시간 초과") from None
-        except openai.APIConnectionError:
-            raise AdGenerationError("api_error", "OpenAI 연결 실패") from None
-        except openai.APIStatusError as error:
-            raise AdGenerationError("api_error", f"OpenAI 오류 응답 (HTTP {error.status_code})") from None
-
-        # HTTP 200이어도 응답 안의 status·error로 실패를 알릴 수 있다. "completed"만 성공으로 받는다.
-        if response.status == "incomplete":
-            details = response.incomplete_details
-            reason = _safe_code(details.reason if details else None)
-            raise AdGenerationError("incomplete", f"출력이 중간에 끊겼습니다 (이유: {reason})")
-        if response.status != "completed" or response.error is not None:
-            # OpenAI 쪽 실패라 출력 스키마 오류(invalid_output)와 섞지 않는다. 오류 원문은 넣지 않는다.
-            code = _safe_code(response.error.code if response.error else None)
-            raise AdGenerationError(
-                "api_error", f"OpenAI 생성 실패 (상태: {_safe_code(response.status)}, 코드: {code})"
-            )
-        for item in response.output:
-            if item.type == "message" and any(part.type == "refusal" for part in item.content):
-                raise AdGenerationError("refusal", "모델이 생성을 거절했습니다")
-
-        usage = response.usage
-        return ClientReply(
-            text=response.output_text,
-            model=response.model,
-            input_tokens=usage.input_tokens if usage else 0,
-            output_tokens=usage.output_tokens if usage else 0,
+        return _create(
+            self._client,
+            model=self._model,
+            instructions=prompts.system,
+            input=prompts.user,
+            text={"format": _AD_CONTENT_FORMAT},
         )
+
+
+def _openai_from_env(http_client: object | None) -> tuple[str, openai.OpenAI]:
+    """환경변수로 모델 이름과 OpenAI 클라이언트를 만든다. 없으면 config_error."""
+    missing = [name for name in ("OPENAI_API_KEY", "OPENAI_MODEL") if not os.environ.get(name)]
+    if missing:
+        raise AdGenerationError("config_error", f"환경변수가 없습니다: {', '.join(missing)}")
+    client = openai.OpenAI(
+        api_key=os.environ["OPENAI_API_KEY"],
+        timeout=openai.Timeout(READ_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS),
+        max_retries=MAX_RETRIES,
+        http_client=http_client,
+    )
+    return os.environ["OPENAI_MODEL"], client
+
+
+def _create(client: openai.OpenAI, **request: object) -> ClientReply:
+    """OpenAI Responses API를 한 번 부르고, 실패를 AdGenerationError로 바꿔 JSON 글을 돌려준다.
+
+    /generate와 두 단계 생성기(prompt.py, caption.py)가 같은 오류 처리를 쓴다.
+    """
+    try:
+        # OpenAI 쪽에 응답을 저장하지 않는다 (사장님 입력과 사진이 담겨 있음).
+        response = client.responses.create(**request, store=False)
+    # APITimeoutError는 APIConnectionError의 하위 종류라 먼저 잡는다.
+    # 원래 오류는 붙이지 않는다(from None). HTTP 상태 코드만 남긴다.
+    except openai.APITimeoutError:
+        raise AdGenerationError("api_error", "OpenAI 응답 시간 초과") from None
+    except openai.APIConnectionError:
+        raise AdGenerationError("api_error", "OpenAI 연결 실패") from None
+    except openai.APIStatusError as error:
+        raise AdGenerationError("api_error", f"OpenAI 오류 응답 (HTTP {error.status_code})") from None
+
+    # HTTP 200이어도 응답 안의 status·error로 실패를 알릴 수 있다. "completed"만 성공으로 받는다.
+    if response.status == "incomplete":
+        details = response.incomplete_details
+        reason = _safe_code(details.reason if details else None)
+        raise AdGenerationError("incomplete", f"출력이 중간에 끊겼습니다 (이유: {reason})")
+    if response.status != "completed" or response.error is not None:
+        # OpenAI 쪽 실패라 출력 스키마 오류(invalid_output)와 섞지 않는다. 오류 원문은 넣지 않는다.
+        code = _safe_code(response.error.code if response.error else None)
+        raise AdGenerationError(
+            "api_error", f"OpenAI 생성 실패 (상태: {_safe_code(response.status)}, 코드: {code})"
+        )
+    for item in response.output:
+        if item.type == "message" and any(part.type == "refusal" for part in item.content):
+            raise AdGenerationError("refusal", "모델이 생성을 거절했습니다")
+
+    usage = response.usage
+    return ClientReply(
+        text=response.output_text,
+        model=response.model,
+        input_tokens=usage.input_tokens if usage else 0,
+        output_tokens=usage.output_tokens if usage else 0,
+    )
 
 
 def generate_ad(request: AdRequest, client: AdClient) -> GenerationResult:
@@ -300,6 +318,104 @@ def generate_ad(request: AdRequest, client: AdClient) -> GenerationResult:
         locations = sorted({_safe_location(err["loc"]) for err in error.errors()})
         raise AdGenerationError(
             "invalid_output", f"출력이 AdContent 스키마와 맞지 않습니다: {', '.join(locations)}"
+        ) from None
+
+    return GenerationResult(
+        content=content,
+        model=reply.model,
+        elapsed_seconds=round(elapsed, 2),
+        input_tokens=reply.input_tokens,
+        output_tokens=reply.output_tokens,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 두 단계 흐름 공통: 이미지 한 장 + 글로 구조화 출력을 받는다 (2026-12-08)
+#   1단계 app/generators/prompt.py (원본 사진 → Brief)
+#   2단계 app/generators/caption.py (완성 이미지 → PostContent)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class VisionPrompts:
+    """채운 system·user 프롬프트와 함께 보낼 이미지 한 장."""
+
+    system: str
+    user: str
+    image: ImageInput
+
+
+class VisionClient(Protocol):
+    """진짜(OpenAIVisionClient)와 가짜(tests/fakes.py) 클라이언트가 지키는 모양.
+
+    output은 구조화 출력 스키마(Brief, PostContent)다.
+    """
+
+    def complete(self, prompts: VisionPrompts, output: type[BaseModel]) -> ClientReply: ...
+
+
+class OpenAIVisionClient:
+    """OpenAI Responses API에 글과 이미지를 함께 보내 output 모양의 JSON 글을 받아 온다.
+
+    환경변수·시간 제한·재시도 없음·store=False·오류 처리는 OpenAIAdClient와 같다.
+    이미지는 data URL로 보낸다. 외부 주소를 열지 않는다.
+    """
+
+    def __init__(self, *, http_client: object | None = None) -> None:
+        self._model, self._client = _openai_from_env(http_client)
+
+    def complete(self, prompts: VisionPrompts, output: type[BaseModel]) -> ClientReply:
+        image_url = f"data:{prompts.image.media_type};base64,{prompts.image.data}"
+        return _create(
+            self._client,
+            model=self._model,
+            instructions=prompts.system,
+            input=[{
+                "role": "user",
+                "content": [
+                    {"type": "input_text", "text": prompts.user},
+                    {"type": "input_image", "image_url": image_url},
+                ],
+            }],
+            text={"format": _format_of(output)},
+        )
+
+
+_FORMATS: dict[type[BaseModel], dict] = {}
+
+
+def _format_of(output: type[BaseModel]) -> dict:
+    # 스키마 변환은 매번 같으니 한 번만 한다.
+    if output not in _FORMATS:
+        _FORMATS[output] = type_to_text_format_param(output)
+    return _FORMATS[output]
+
+
+def _field_names(model: type[BaseModel]) -> frozenset[str]:
+    # 오류 메시지에 보여 줘도 되는 칸 이름: 모델과 그 안의 모델 칸 이름 전부.
+    names: set[str] = set()
+    for name, field in model.model_fields.items():
+        names.add(name)
+        for inner in (field.annotation, *getattr(field.annotation, "__args__", ())):
+            if isinstance(inner, type) and issubclass(inner, BaseModel):
+                names |= _field_names(inner)
+    return frozenset(names)
+
+
+def generate_vision(prompts: VisionPrompts, client: VisionClient, output: type[BaseModel]) -> GenerationResult:
+    """클라이언트를 한 번 부르고, 받은 JSON 글이 output 스키마에 맞는지 검사해 돌려준다."""
+    started = time.perf_counter()
+    reply = client.complete(prompts, output)
+    elapsed = time.perf_counter() - started
+
+    try:
+        content = output.model_validate_json(reply.text)
+    except ValidationError as error:
+        # generate_ad와 같이 칸 위치만 알려 주고, 모르는 칸 이름은 숨긴다.
+        known = _field_names(output)
+        locations = sorted({_safe_location(err["loc"], known) for err in error.errors()})
+        raise AdGenerationError(
+            "invalid_output", f"출력이 {output.__name__} 스키마와 맞지 않습니다: {', '.join(locations)}"
         ) from None
 
     return GenerationResult(

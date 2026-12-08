@@ -51,3 +51,65 @@ class FakeAdClient:
         if self.error is not None:
             raise self.error
         return ClientReply(text=self.text, model="fake", input_tokens=0, output_tokens=0)
+
+
+# ---------------------------------------------------------------------------
+# 두 단계 흐름 (POST /brief, POST /post)용 가짜 클라이언트와 예시 결과 (꿀떡트럭 예시 입력 기준)
+# ---------------------------------------------------------------------------
+
+SAMPLE_BRIEF = {
+    "keep": ["rice cake tteokbokki in red sauce", "melted cheese on top"],
+    "visual": ["stretchy melted cheese", "glossy red sauce"],
+    "appeal": "이 가게만의 장점이나 특징: 국내산 쌀떡(묘사). 광고에 쓸 매력: 1. 쫄깃한 쌀떡 2. 매콤한 불닭 맛",
+    "experience": {
+        "when": ["찬바람 부는 저녁", "매콤한 게 당길 때", "산책하다 출출할 때"],
+        "who": ["혼자인 나", "같이 걷는 친구"],
+        "feeling": ["매운맛이 주는 개운함", "따끈한 위로", "나에게 주는 보상"],
+    },
+    "mood": "cozy",
+}
+
+SAMPLE_POST = {
+    "image_read": {
+        "lettering": ["한강 바람엔 불닭 떡볶이"],
+        "scene": "치즈가 녹은 떡볶이가 강가 벤치 위에 놓여 있다.",
+        "message": "한강에서 찬바람을 맞을 때 매콤한 떡볶이가 반갑다.",
+        "fact_check": [],
+    },
+    "instagram_caption": (
+        "치즈 듬뿍 불닭 떡볶이, 한강 바람 맞으면 더 생각나요..\n\n"
+        "해 질 녘 한강 따라 걷다 보면 매콤한 게 당기잖아요. 국내산 쌀떡이라 쫄깃하게 씹혀서 "
+        "한 접시 금방 비우게 되더라고요 ㅎㅎ\n\n"
+        "6시 전 방문 시 음료 1잔 무료라서 매운맛 달래기도 좋아요. 어묵도 무료라 떡볶이 국물에 "
+        "같이 곁들이면 딱이에요 ^^\n\n"
+        "찬바람 부는 저녁, 산책 끝에 따끈하게 한 접시 어떠세요?\n\n"
+        "오늘 산책길에 들러 보세요!\n\n"
+        "📍꿀떡트럭\n"
+        "📍망원한강공원 주차장 입구\n"
+        "📍11월 27일(금) 17:00~22:00\n\n"
+        "• 치즈 듬뿍 불닭 떡볶이 6,000원\n"
+        "• 어묵 무료"
+    ),
+    "landing_intro": "한강 바람이 차가운 저녁엔 매콤한 게 당겨요. 쫄깃한 쌀떡에 치즈까지 녹아 있어 든든해요.",
+    "hashtags": ["#꿀떡트럭", "#망원한강공원", "#분식", "#불닭떡볶이", "#푸드트럭"],
+}
+
+
+class FakeVisionClient:
+    """두 단계용 가짜 클라이언트. 요청한 출력 스키마(Brief·PostContent)에 맞는 예시 JSON 글을 돌려준다.
+
+    text를 주면 그 글을, error를 주면 그 에러를 낸다. calls에 (프롬프트, 출력 스키마 이름)을 쌓는다.
+    """
+
+    def __init__(self, text: str | None = None, *, error: Exception | None = None) -> None:
+        self.text = text
+        self.error = error
+        self.calls: list[tuple[object, str]] = []
+
+    def complete(self, prompts: object, output: type) -> ClientReply:
+        self.calls.append((prompts, output.__name__))
+        if self.error is not None:
+            raise self.error
+        sample = SAMPLE_BRIEF if output.__name__ == "Brief" else SAMPLE_POST
+        text = json.dumps(sample, ensure_ascii=False) if self.text is None else self.text
+        return ClientReply(text=text, model="fake", input_tokens=0, output_tokens=0)
