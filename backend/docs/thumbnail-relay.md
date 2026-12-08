@@ -52,7 +52,7 @@ python -B backend/scripts/test_thumbnail_postgres.py --bin-dir <격리 테스트
 
 첫 명령은 Backend 363개, ComfyUI Mock 7개, pip check가 통과했다. 기존 Starlette TestClient deprecation 경고가 있다. 두 번째는 임시 localhost TLS PostgreSQL에서 기존 Migration/회귀 이후 새 Migration을 적용하고 실제 제한 로그인/RLS·컬럼 권한·복합 FK·불변 자산/철회·pool 반환을 검사했다. 기존 공개 조회 73페이지 정합성 검사도 통과했으며 임시 서버를 종료했다. 발급기/R2는 이 통합 검사에서 Mock이다.
 
-공유 VM 다음 검증은 Infra와 진행한다: 가상 매장/JPEG 한 장의 중계 200·no-store·원본 길이/SHA 일치 → 철회 후 같은 URL 404·상세 null → 매장 비공개 후 이미지/상세 404. 교체/다른 매장/의존 서비스 장애 503과 Gateway 캐시 우회도 확인한다. 새 R2 서명 소비자의 실제 원격 연결은 아직 미검증이다.
+공유 VM 다음 검증은 Infra와 진행한다: 가상 매장/JPEG 한 장의 중계 200·no-store·원본 길이/SHA 일치 → 철회 후 같은 URL 404·상세 null → 매장 비공개 후 이미지/상세 404. 교체·다른 매장 자산은 404, 의존 서비스 장애는 503으로 확인하고 Gateway 캐시 우회도 검증한다. 새 R2 서명 소비자의 실제 원격 연결은 아직 미검증이다.
 
 서명 구현 근거: [AWS SigV4](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-create-signed-request.html), [Cloudflare R2 S3 API](https://developers.cloudflare.com/r2/api/s3/api/). SDK를 새로 도입하지 않고 고정 GET/UUID 경로에 필요한 범위만 구현했다. 운영 SDK 채택이나 추가 기능은 별도 검토한다.
 
