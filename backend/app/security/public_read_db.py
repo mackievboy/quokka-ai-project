@@ -5,6 +5,7 @@ use fixed codes; database object names and raw exceptions are not public output.
 """
 
 from dataclasses import dataclass
+import json
 from uuid import UUID
 
 import asyncpg
@@ -79,6 +80,28 @@ WHERE n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
   AND c.relkind IN ('r','p','v','m','f') LIMIT 10001
 """
 
+# Image requests audit twice within one cumulative DB budget. Preserve the
+# separate identity gate, then collect bounded role/metadata rows in one trip.
+# Metadata is produced only for the exact, unprivileged image LOGIN/group pair.
+IMAGE_ROLES_METADATA_SQL = f"""
+WITH audited_roles AS MATERIALIZED ({ROLES_SQL}),
+role_gate AS MATERIALIZED (
+    SELECT count(*) = 2 AND COALESCE(bool_and(
+        rolname IN ($1, $2)
+        AND NOT (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication)
+        AND rolcanlogin = (rolname = $1)
+    ), false) AS allowed
+    FROM audited_roles
+)
+SELECT COALESCE((SELECT jsonb_agg(to_jsonb(r)) FROM audited_roles r), '[]'::jsonb) AS roles,
+       CASE WHEN (SELECT allowed FROM role_gate) THEN jsonb_build_object(
+           'schema_create_allowed', EXISTS (SELECT 1 FROM ({SCHEMAS_SQL}) s),
+           'owns_objects', ({OWNERSHIP_SQL}),
+           'columns', COALESCE((SELECT jsonb_agg(to_jsonb(c)) FROM ({COLUMNS_SQL}) c), '[]'::jsonb),
+           'tables', COALESCE((SELECT jsonb_agg(to_jsonb(t)) FROM ({TABLES_SQL}) t), '[]'::jsonb)
+       ) ELSE NULL END AS metadata
+"""
+
 
 @dataclass(frozen=True)
 class RoleAudit:
@@ -110,9 +133,10 @@ async def audit_public_reader(connection, *, thumbnails=False):
 async def audit_thumbnail_reader(connection):
     return await _audit_reader(connection, "quokka_public_image_reader", "quokka_public_image_read", {
         "stores": frozenset({"id", "thumbnail_asset_id"}),
-        "image_assets": frozenset({"id","store_id","object_key","content_type","byte_length","sha256"})})
+        "image_assets": frozenset({"id","store_id","object_key","content_type","byte_length","sha256"})},
+        image_metadata=True)
 
-async def _audit_reader(connection, reader, group, allowed_columns) -> RoleAudit:
+async def _audit_reader(connection, reader, group, allowed_columns, *, image_metadata=False) -> RoleAudit:
     """Caller owns a verified-TLS, repeatable-read, read-only transaction."""
     identity = await connection.fetchrow(IDENTITY_SQL)
     findings = set()
@@ -121,7 +145,12 @@ async def _audit_reader(connection, reader, group, allowed_columns) -> RoleAudit
         return RoleAudit(("RESTRICTED_LOGIN_REQUIRED",))
     if not identity["read_only"] or not identity["row_security"]:
         return RoleAudit(("READ_ONLY_RLS_CONTEXT_REQUIRED",))
-    roles = await connection.fetch(ROLES_SQL)
+    combined = None
+    if image_metadata:
+        combined = await connection.fetchrow(IMAGE_ROLES_METADATA_SQL, reader, group)
+        roles = json.loads(combined["roles"])
+    else:
+        roles = await connection.fetch(ROLES_SQL)
     if len(roles) > MAX_METADATA_ROWS:
         return RoleAudit(("METADATA_LIMIT_EXCEEDED",))
     if {r["rolname"] for r in roles} != {reader, group}:
@@ -133,12 +162,20 @@ async def _audit_reader(connection, reader, group, allowed_columns) -> RoleAudit
             findings.add("UNEXPECTED_LOGIN_ATTRIBUTE")
     if findings:
         return RoleAudit(tuple(sorted(findings)))
-    if await connection.fetch(SCHEMAS_SQL):
-        findings.add("SCHEMA_CREATE_ALLOWED")
-    if await connection.fetchval(OWNERSHIP_SQL):
-        findings.add("OBJECT_OWNERSHIP")
-    columns = await connection.fetch(COLUMNS_SQL)
-    tables = await connection.fetch(TABLES_SQL)
+    if image_metadata:
+        metadata = json.loads(combined["metadata"])
+        if metadata["schema_create_allowed"]:
+            findings.add("SCHEMA_CREATE_ALLOWED")
+        if metadata["owns_objects"]:
+            findings.add("OBJECT_OWNERSHIP")
+        columns, tables = metadata["columns"], metadata["tables"]
+    else:
+        if await connection.fetch(SCHEMAS_SQL):
+            findings.add("SCHEMA_CREATE_ALLOWED")
+        if await connection.fetchval(OWNERSHIP_SQL):
+            findings.add("OBJECT_OWNERSHIP")
+        columns = await connection.fetch(COLUMNS_SQL)
+        tables = await connection.fetch(TABLES_SQL)
     if len(columns) > MAX_METADATA_ROWS or len(tables) > MAX_METADATA_ROWS:
         return RoleAudit(("METADATA_LIMIT_EXCEEDED",))
     found = set()

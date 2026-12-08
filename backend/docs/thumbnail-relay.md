@@ -57,3 +57,19 @@ python -B backend/scripts/test_thumbnail_postgres.py --bin-dir <격리 테스트
 서명 구현 근거: [AWS SigV4](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-create-signed-request.html), [Cloudflare R2 S3 API](https://developers.cloudflare.com/r2/api/s3/api/). SDK를 새로 도입하지 않고 고정 GET/UUID 경로에 필요한 범위만 구현했다. 운영 SDK 채택이나 추가 기능은 별도 검토한다.
 
 검토 대상은 Backend/DB jins091125, Frontend mackievboy, Infra seolwoom이다. 사용자 승인으로 파일 작성은 진행했으며 공통 계약 활성화·공유 배포의 팀 검토는 별도다.
+
+## 이미지 DB 조회 왕복 축소 (2026-12-08)
+
+Infra는 `1721ebf`의 VM/Gateway에서 이미지 GET이 503/no-store이며 최초·최종 DB 조회가 각각 약 3초라고 보고했다. 발급 0.009~0.023초, 실제 R2 GET 0.29~0.43초는 성공했고, 최종 공개 상태·현재 대표 참조 재확인이 누적 DB 5초를 초과했다는 보고다. 이 VM 결과와 아래 Backend의 로컬 측정을 구분한다.
+
+이미지 계정의 권한 감사만 최적화한다. 최초 신원/트랜잭션 확인은 독립 SQL로 유지하고, 두 번째 SQL에서 제한된 역할 집합과 권한 메타데이터를 함께 조회한다. 정확한 LOGIN/NOLOGIN 두 역할·권한 속성 조건이 맞지 않으면 메타데이터는 NULL이며 기존 오류 분류로 거부한다. Python에서도 기존 역할·최소 컬럼·소유권·쓰기·RLS/FORCE·메타데이터별 10,000행 상한 검사를 유지한다.
+
+`audit_thumbnail_reader`는 6회에서 2회, 자산 조회를 포함한 `SQLThumbnailRepository.load`는 7회에서 3회 SQL로 줄었다. 한 이미지 GET의 최초/최종 조회는 합계 14회에서 6회다. 이 수치는 감사/자산 SQL 호출 수이며 transaction 시작·종료, pool acquire/reset, 최초 TLS 연결 비용은 별도다. 공개 JSON 감사 경로는 기존 6회를 유지하며 해당 경로의 동작은 변경하지 않는다.
+
+권한 결과를 캐시하지 않는다. R2 이후 새 transaction에서 공개 자격·현재 참조를 다시 확인하고, 외부 HTTP 동안 DB lease를 반환하는 순서도 그대로다. 누적 DB 5초·전체 15초·발급/R2 예산, 200/404/503·no-store 계약은 변경하지 않는다. 첫 DB가 1초를 소비하면 최종 DB에 4초만 전달하는 회귀를 명시적 시계로 확인한다.
+
+로컬 → 지정 개발 Supabase의 동일 이미지 제한 계정·단일 warm pool로 읽기 전용 측정한 표본은 변경 전 조회 2회 0.172/0.156초, 변경 후 조회 2회 0.125/0.094초였다. 발급은 Mock, R2는 실제 fixture bytes와 0.35초 지연으로 대체한 중계 검사는 0.688초 → 0.562초였다. 실제 R2·VM·Gateway 성능 검증이나 통계적 지연 보증이 아니다. 공유 fixture는 등록·미철회 상태로 유지했다.
+
+Python 3.12.10에서 `backend/scripts/check.py`로 Backend 371개·ComfyUI Mock 7개·pip check를 통과했다. PostgreSQL 17.12의 새 localhost TLS 격리 DB에서는 결합 SQL이 과도한 역할/추가 상속일 때 메타데이터를 NULL로 억제하고, 추가 컬럼 권한·FORCE RLS 해제를 거부하는지 확인했다. 기존 공개 조회·동일 매장 FK·철회/복구/재전환 회귀도 통과하고 임시 서버를 종료했다. 기존 TestClient 경고는 남아 있다. 새 예산 회귀의 초기 시계 눈금 의존 실패는 명시적 시계로 보정했으며 최종 전체 검사는 통과했다.
+
+VM에 같은 변경 커밋을 반영한 뒤 DB pool 대기/transaction·감사 SQL·자산 조회·반납과 최초/최종 누적 시간을 분리해 재측정하고 Gateway 200·길이/SHA를 확인한다. 여전히 5초를 초과하면 DB 연결 경로/지연 근거와 함께 Backend·Infra가 공통 예산을 재검토하며, Backend 단독으로 예산을 늘리지 않는다. Gateway 200 확인 후 별도 요청에 따라 철회한다.

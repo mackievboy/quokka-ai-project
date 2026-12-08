@@ -14,7 +14,7 @@ import httpx
 import test_public_read_postgres as launcher
 from app.main import create_app
 from app.core.cursor import CursorCodec
-from app.security.public_read_db import audit_public_reader, audit_thumbnail_reader
+from app.security.public_read_db import audit_public_reader, audit_thumbnail_reader, IMAGE_ROLES_METADATA_SQL
 from app.services.public_read_source import PublicReadRuntime
 from app.services.public_read_sql import SQLPublicReadSource
 from app.services.thumbnail_sql import SQLThumbnailRepository
@@ -274,6 +274,45 @@ async def check_fixture_and_recovery(admin, public_pool, options, certificate):
     print("PASS: real image-login/issuer-CA startup failures, closed pools, manual fallback -> legacy HTTP -> resume", flush=True)
 
 
+async def check_image_audit_guards(admin, image_pool):
+    """Local cluster only: prove the SQL role gate and metadata failures directly."""
+    async def inspect():
+        async with image_pool.acquire() as connection:
+            async with connection.transaction(readonly=True):
+                row = await connection.fetchrow(IMAGE_ROLES_METADATA_SQL,
+                    "quokka_public_image_reader", "quokka_public_image_read")
+                audit = await audit_thumbnail_reader(connection)
+                return row, audit
+
+    try:
+        await admin.execute("ALTER ROLE quokka_public_image_read CREATEDB")
+        row, audit = await inspect()
+        assert row["metadata"] is None and "PRIVILEGED_ROLE" in audit.findings
+    finally:
+        await admin.execute("ALTER ROLE quokka_public_image_read NOCREATEDB")
+    try:
+        await admin.execute("GRANT quokka_public_read TO quokka_public_image_reader")
+        row, audit = await inspect()
+        assert row["metadata"] is None and "UNEXPECTED_ROLE_MEMBERSHIP" in audit.findings
+    finally:
+        await admin.execute("REVOKE quokka_public_read FROM quokka_public_image_reader")
+    try:
+        await admin.execute("ALTER TABLE public.image_assets NO FORCE ROW LEVEL SECURITY")
+        row, audit = await inspect()
+        assert row["metadata"] is not None and "TABLE_RLS_REQUIRED" in audit.findings
+    finally:
+        await admin.execute("ALTER TABLE public.image_assets FORCE ROW LEVEL SECURITY")
+    try:
+        await admin.execute("GRANT SELECT(name) ON public.stores TO quokka_public_image_read")
+        _, audit = await inspect()
+        assert "UNEXPECTED_COLUMN_READ" in audit.findings
+    finally:
+        await admin.execute("REVOKE SELECT(name) ON public.stores FROM quokka_public_image_read")
+    _, audit = await inspect()
+    assert audit.passed
+    print("PASS: combined image audit suppresses metadata for privileged/extra roles; RLS/column failures still reject", flush=True)
+
+
 async def run(port, password, certificate):
     await BASE_CHECKS(port,password,certificate)
     context=ssl.create_default_context(cafile=str(certificate))
@@ -290,6 +329,7 @@ async def run(port, password, certificate):
         await admin.execute("ALTER ROLE quokka_public_image_reader PASSWORD '"+password+"'")
         public_pool=await asyncpg.create_pool(user="quokka_public_reader",min_size=0,max_size=1,**options)
         image_pool=await asyncpg.create_pool(user="quokka_public_image_reader",min_size=0,max_size=1,**options)
+        await check_image_audit_guards(admin, image_pool)
         async with public_pool.acquire() as conn:
             async with conn.transaction(readonly=True):
                 assert not (await audit_public_reader(conn)).passed

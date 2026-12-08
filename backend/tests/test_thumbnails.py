@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import logging
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import UUID
 import httpx
@@ -119,6 +120,21 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.headers["cache-control"], "no-store")
                 self.assertNotIn("private-database", result.text)
                 self.assertNotIn(BODY, result.content)
+
+    async def test_both_database_checks_share_the_original_budget(self):
+        remaining = []
+        # Replace this module's clock reference, not time.monotonic globally:
+        # asyncio's own deadlines still use the real event-loop clock.
+        ticks = iter((0, 1, 10, 10, 20, 20, 30, 30))
+        async def load(store_id, asset_id, seconds):
+            remaining.append(seconds)
+            await asyncio.sleep(0)
+            return ASSET
+        with (patch.object(self.repo, "load", side_effect=load),
+              patch("app.services.thumbnails.time", SimpleNamespace(monotonic=lambda: next(ticks)))):
+            response = await self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(remaining, [5, 4])
 
     async def test_issuer_and_r2_stalls_obey_stage_deadlines(self):
         from app.services.thumbnails import Budget
