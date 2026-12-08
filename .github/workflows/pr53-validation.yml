@@ -14,6 +14,8 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -31,5 +33,7 @@ jobs:
         run: npm run typecheck
       - name: Owner state regression
         run: npm run test:owner-state
-      - name: Check worktree whitespace
-        run: git diff --check
+      - name: Check PR diff whitespace
+        run: git diff --check origin/main...HEAD
+      - name: Export Android bundle
+        run: npm run export:android
