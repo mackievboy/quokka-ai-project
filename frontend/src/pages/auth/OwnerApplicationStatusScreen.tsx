@@ -103,18 +103,18 @@ export function OwnerApplicationStatusScreen({ navigation }: Props) {
 }
 
 const styles = StyleSheet.create({
-  statusCard: { alignItems: 'center' },
+  statusCard: { alignItems: 'center', paddingVertical: 24, borderRadius: 25, backgroundColor: '#FFF2DE', borderColor: '#F2D8B8' },
   icon: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center', marginTop: -12, marginBottom: spacing.md, borderRadius: 24, backgroundColor: colors.orangeSoft },
   successIcon: { backgroundColor: colors.greenSoft },
   rejectIcon: { backgroundColor: '#FCE8E5' },
-  title: { color: colors.brown, marginTop: spacing.md, fontSize: 21, fontWeight: '900', textAlign: 'center' },
+  title: { color: '#35241B', marginTop: 16, fontSize: 22, fontWeight: '900', textAlign: 'center', letterSpacing: -0.55 },
   description: { color: colors.brownSoft, marginTop: spacing.sm, fontSize: 13, lineHeight: 20, textAlign: 'center' },
   approvalSource: { color: colors.green, marginTop: spacing.md, fontSize: 11, fontWeight: '900' },
-  reasonBox: { backgroundColor: '#FFF1EF' },
+  reasonBox: { backgroundColor: '#FFF3ED' },
   reasonTitle: { color: colors.danger, fontWeight: '900' },
   reasonText: { color: colors.brown, marginTop: spacing.sm, fontSize: 14, lineHeight: 21 },
   reasonHint: { color: colors.brownSoft, marginTop: spacing.sm, fontSize: 10 },
-  summary: { backgroundColor: colors.greenSoft },
+  summary: { backgroundColor: '#EFF5E9' },
   summaryTitle: { color: colors.brown, fontWeight: '900' },
   summaryText: { color: colors.brown, marginTop: spacing.sm, fontSize: 14, fontWeight: '800' },
   summaryMeta: { color: colors.brownSoft, marginTop: 4, fontSize: 11 },
