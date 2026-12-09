@@ -4,12 +4,12 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { useState } from 'react'
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native'
 
-import { trukuAssets } from '../../assets/truku'
 import { AppButton } from '../../components/AppButton'
 import { AppCard } from '../../components/AppCard'
 import { AppScreen } from '../../components/AppScreen'
 import { Chip } from '../../components/Chip'
 import { FormField } from '../../components/FormField'
+import { TrukuIllustration } from '../../components/TrukuIllustration'
 import { LLM_AD_LIMITS, LLM_INPUT_COMPLEXITY_LIMITS, countInputGraphemesWithinRawLimit, validateAdGenerationInput } from '../../features/advertising/validation'
 import type { AdvertisementDraft, ValidationIssue } from '../../hooks/useAppState'
 import type { RootStackParamList } from '../../navigation/types'
@@ -66,7 +66,13 @@ export function AdCreatorScreen() {
         <Text style={styles.studioTitle}>맛있는 사진 한 장,{'\n'}특별한 이야기로.</Text>
         <Text style={styles.studioDescription}>메뉴 선택부터 문구 확인까지{'\n'}트쿠와 차근차근 시작해요.</Text>
       </View>
-      <Image source={trukuAssets.standard.fullbody} resizeMode="contain" accessibilityLabel="점주의 광고 제작을 응원하는 트쿠" style={styles.studioMascot} />
+      <TrukuIllustration
+        christmasPose="announcement"
+        mood="fullbody"
+        size={188}
+        style={styles.studioMascot}
+        imageStyle={styles.studioMascotImage}
+      />
     </View>
     <View style={styles.steps}>
       <View style={styles.activeStep}><Text style={styles.activeStepText}>01 메뉴·사진</Text></View>
@@ -96,7 +102,8 @@ const styles = StyleSheet.create({
   studioEyebrow: { color:'#B55C1B',fontSize:9,fontWeight:'900',letterSpacing:1.1 },
   studioTitle: { color:'#35241B',marginTop:10,fontSize:21,lineHeight:27,fontWeight:'900',letterSpacing:-0.8 },
   studioDescription: { color:'#6A4D38',marginTop:11,fontSize:11,lineHeight:17,fontWeight:'700' },
-  studioMascot: { position:'absolute',right:-15,bottom:-18,width:152,height:188 },
+  studioMascot: { position:'absolute',right:-15,bottom:-18 },
+  studioMascotImage: { width:152,height:188 },
   steps: { flexDirection:'row',gap:7,justifyContent:'space-between' },
   activeStep: {flex:1,minHeight:39,justifyContent:'center',alignItems:'center',borderRadius:12,backgroundColor:'#FF7300'},
   activeStepText: {color:'#FFFFFF',fontSize:10,fontWeight:'900'},

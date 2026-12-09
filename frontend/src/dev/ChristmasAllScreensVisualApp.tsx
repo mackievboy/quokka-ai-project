@@ -1,6 +1,8 @@
+import AsyncStorage from '@react-native-async-storage/async-storage'
 import { NavigationContainer } from '@react-navigation/native'
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
-import { Pressable, ScrollView, Text } from 'react-native'
+import { useEffect, useState, type PropsWithChildren } from 'react'
+import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { AppStateProvider } from '../hooks/useAppState'
 import { SeasonalThemeProvider } from '../features/seasonal/SeasonalTheme'
@@ -44,8 +46,41 @@ import { foodTrucks } from '../api/mockData'
 import { TrukuIllustration } from '../components/TrukuIllustration'
 import { TrukuHomeConceptScreen } from '../pages/dev/TrukuHomeConceptScreen'
 import { TrukuGalleryScreen } from '../pages/dev/TrukuGalleryScreen'
+import { MOCK_ACCOUNT_KEY } from '../features/auth/provider'
+import { MOCK_BUSINESS_NAME, MOCK_BUSINESS_NUMBER, type OwnerApplicationState } from '../features/ownerApplication/model'
+import { mockOwnerApplicationRepository } from '../features/ownerApplication/mockRepository'
 
 const Stack = createNativeStackNavigator()
+const captureAccount = {id:'mock-kakao-account-a',displayName:'카카오 테스트 사용자 A',provider:'kakao'} as const
+const captureOwnerApplicationId = 'mock-owner-capture-needs-review'
+const captureOwnerState: OwnerApplicationState = {
+  version: 2,
+  accountId: captureAccount.id,
+  status: 'pending-review',
+  application: {
+    id: captureOwnerApplicationId,
+    accountId: captureAccount.id,
+    businessNumber: MOCK_BUSINESS_NUMBER,
+    businessName: MOCK_BUSINESS_NAME,
+    truckName: '행복 붕어빵 트럭',
+    category: '분식',
+    operatingArea: '서울숲·성수동 일대',
+    description: '크리스마스 화면 검수용 가상 푸드트럭입니다.',
+    submittedAt: '2026-12-09T00:00:00.000Z',
+    updatedAt: '2026-12-09T00:00:00.000Z',
+  },
+  scenario: 'needs-review',
+  approvalSource: null,
+  rejectionReason: null,
+  supplementReason: null,
+  verificationReason: null,
+  history: [
+    {status:'business-verifying',at:'2026-12-09T00:00:00.000Z'},
+    {status:'ownership-verifying',at:'2026-12-09T00:00:01.000Z'},
+    {status:'needs-review',at:'2026-12-09T00:00:02.000Z',reason:'운영 권한을 자동으로 확인할 수 없는 Mock 예외입니다.'},
+    {status:'pending-review',at:'2026-12-09T00:00:03.000Z',reason:'사용자가 예외 관리자 심사를 요청했습니다.'},
+  ],
+}
 const exampleDraft = {featuredName:'붕어빵 (팥)',price:2000,description:'겉은 바삭하고 속은 따뜻한 팥붕어빵',imageUri:null,tone:'따뜻하고 맛있어 보이게',promotion:''}
 const initialParamsByScreen: Record<string, object> = {
   CustomerInfo: {page:'guide'},
@@ -63,8 +98,30 @@ const initialParamsByScreen: Record<string, object> = {
   OwnerAdResult: {draft:exampleDraft},
   OwnerAdResultFailed: {draft:exampleDraft,failed:true},
   OwnerAdDetail: {adId:'ad-demo-1'},
-  AdminApplicationDetail: {applicationId:'missing-demo-id'},
-  AdminAdReviewDetail: {reviewId:'missing-demo-id'},
+  AdminApplicationDetail: {applicationId:captureOwnerApplicationId},
+  AdminAdReviewDetail: {reviewId:'admin-ad-review-1'},
+}
+
+function CaptureFixtureBootstrap({children}: PropsWithChildren) {
+  const [ready, setReady] = useState(false)
+  const [error, setError] = useState(false)
+
+  useEffect(() => {
+    const seed = async () => {
+      try {
+        await AsyncStorage.setItem(MOCK_ACCOUNT_KEY, JSON.stringify(captureAccount))
+        await mockOwnerApplicationRepository.saveForAccount(captureAccount.id, captureOwnerState)
+        setReady(true)
+      } catch {
+        setError(true)
+      }
+    }
+    void seed()
+  }, [])
+
+  if (error) return <View style={{flex:1,alignItems:'center',justifyContent:'center',padding:24}}><Text>캡처용 Mock 상태를 준비하지 못했습니다.</Text></View>
+  if (!ready) return <View style={{flex:1,alignItems:'center',justifyContent:'center'}}><ActivityIndicator color="#FF6B00" /></View>
+  return children
 }
 
 const pages = [
@@ -136,17 +193,18 @@ function Menu({navigation}: {navigation: {navigate: (name: string) => void}}) {
   </ScrollView>
 }
 
-function PreviewState({index}: {index:number}) {
+function PreviewState({route}: {route: {params?: {index?: number}}}) {
+  const index = route.params?.index ?? 0
   const [,tone,title,description] = states[index] ?? states[0]!
   return <AppScreen eyebrow="WINTER SERVICE" title="트쿠의 안내"><StatusView tone={tone} title={title} description={description}/></AppScreen>
 }
 
 export default function ChristmasAllScreensVisualApp() {
-  return <SafeAreaProvider><AppStateProvider><SeasonalThemeProvider><NavigationContainer>
+  return <SafeAreaProvider><CaptureFixtureBootstrap><AppStateProvider><SeasonalThemeProvider><NavigationContainer>
     <Stack.Navigator initialRouteName="CaptureMenu" screenOptions={{headerShown:false}}>
       <Stack.Screen name="CaptureMenu" component={Menu as any}/>
       {pages.map(([,name,component]) => <Stack.Screen key={name} name={name} component={component as any} initialParams={initialParamsByScreen[name]}/>)}
-      {states.map(([,],i) => <Stack.Screen key={i} name={'State'+i} component={()=><PreviewState index={i}/>}/>)}
-    </Stack.Navigator>
-  </NavigationContainer></SeasonalThemeProvider></AppStateProvider></SafeAreaProvider>
+      {states.map(([,],i) => <Stack.Screen key={i} name={'State'+i} component={PreviewState as any} initialParams={{index:i}}/>)}
+  </Stack.Navigator>
+  </NavigationContainer></SeasonalThemeProvider></AppStateProvider></CaptureFixtureBootstrap></SafeAreaProvider>
 }
