@@ -206,6 +206,12 @@ export function CustomerHomeScreen() {
       >
         <ImageBackground source={premiumPhotography.editorial} resizeMode="cover" style={styles.editorialImage} imageStyle={styles.editorialImageRounded}>
           <View style={styles.editorialOverlay} />
+          <Image
+            accessibilityLabel="동네 맛집 탐험을 응원하는 트쿠"
+            source={trukuAssets.standard.actions.find((asset) => asset.key === 'excited')?.source ?? trukuAssets.standard.fullbody}
+            resizeMode="contain"
+            style={styles.editorialTruku}
+          />
           <Text style={styles.editorialEyebrow}>THE STREET FOOD EDIT</Text>
           <Text style={styles.editorialTitle}>우리 동네 맛있는 길,{'\n'}트럭세권에서 시작해</Text>
           <View style={styles.editorialMore}><Text style={styles.editorialMoreText}>이용 가이드</Text><MaterialCommunityIcons name="arrow-right" size={16} color={C.ink} /></View>
@@ -292,7 +298,8 @@ const styles = StyleSheet.create({
   editorial: { overflow: 'hidden', borderRadius: 22, backgroundColor: C.ink },
   editorialImage: { height: 205, justifyContent: 'flex-end', padding: 18 },
   editorialImageRounded: { borderRadius: 22 },
-  editorialOverlay: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(20,14,10,0.45)' },
+  editorialOverlay: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(20,14,10,0.49)' },
+  editorialTruku: { position: 'absolute', top: 8, right: 8, width: 100, height: 105, opacity: 0.96 },
   editorialEyebrow: { color: '#FFD0A1', fontSize: 9, fontWeight: '900', letterSpacing: 1.7 },
   editorialTitle: { color: C.paper, marginTop: 8, fontSize: 22, lineHeight: 29, fontWeight: '900', letterSpacing: -0.7 },
   editorialMore: { flexDirection: 'row', alignItems: 'center', gap: 5, alignSelf: 'flex-start', marginTop: 14, paddingVertical: 9, paddingHorizontal: 12, borderRadius: 11, backgroundColor: C.paper },
