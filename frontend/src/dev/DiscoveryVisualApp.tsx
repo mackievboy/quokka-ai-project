@@ -3,11 +3,12 @@ import { NavigationContainer } from '@react-navigation/native'
 import { Text, View } from 'react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { AppStateProvider } from '../hooks/useAppState'
+import type { RootStackParamList } from '../navigation/types'
 import { CustomerSearchScreen } from '../pages/customer/CustomerSearchScreen'
 import { TruckDetailScreen } from '../pages/customer/TruckDetailScreen'
 
 // Temporary browser-only harness, NOT in production/PR code.
-const Stack = createNativeStackNavigator()
+const Stack = createNativeStackNavigator<RootStackParamList>()
 const Placeholder = () => <View><Text>Isolated test destination</Text></View>
 export default function DiscoveryVisualApp() {
   return <SafeAreaProvider><AppStateProvider><NavigationContainer>
