@@ -83,7 +83,7 @@ function Menu({navigation}: {navigation: {navigate: (name: string) => void}}) {
 }
 
 function PreviewState({index}: {index:number}) {
-  const [,tone,title,description] = states[index]
+  const [,tone,title,description] = states[index] ?? states[0]!
   return <AppScreen eyebrow="WINTER SERVICE" title="트쿠의 안내"><StatusView tone={tone} title={title} description={description}/></AppScreen>
 }
 
