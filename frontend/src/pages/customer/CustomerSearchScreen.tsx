@@ -1,3 +1,4 @@
+import { ChristmasTrim } from '../../components/ChristmasTrim'
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import { useNavigation, useRoute } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
@@ -9,7 +10,7 @@ import { SafeAreaView } from 'react-native-safe-area-context'
 import { categories, foodTrucks } from '../../api/mockData'
 import type { FoodTruck } from '../../api/models'
 import { premiumPhotography } from '../../assets/premium/mockPhotography'
-import { trukuAssets } from '../../assets/truku'
+import { getChristmasPose, trukuAssets } from '../../assets/truku'
 import { useSeasonalTheme } from '../../features/seasonal/SeasonalTheme'
 import { StatusView } from '../../components/StatusView'
 import { useAppState } from '../../hooks/useAppState'
@@ -80,12 +81,12 @@ export function CustomerSearchScreen() {
       </View>
 
       <View style={[styles.hero, compact && styles.heroCompact, winter && styles.heroWinter]}>
-        <View style={styles.heroCopy}>
+        <View style={styles.heroCopy}><ChristmasTrim />
           <Text style={[styles.eyebrow, winter && styles.eyebrowWinter]}>{winter ? "❄ WARM WINTER FOOD TOUR" : "FIND YOUR LITTLE JOY"}</Text>
           <Text style={[styles.heroTitle, compact && styles.heroTitleCompact, winter && styles.whiteWinter]}>{winter ? <>오늘은 어디서{'\n'}겨울 간식 먹을까?</> : <>오늘은 어디서{'\n'}뭐 먹을까?</>}</Text>
           <Text style={[styles.heroDescription, winter && styles.descWinter]}>{winter ? <>눈 내리는 골목,{'\n'}산타 트쿠와 찾아봐!</> : <>골목의 맛있는 발견,{'\n'}트쿠와 함께 찾아봐!</>}</Text>
         </View>
-        <Image accessibilityLabel="트럭세권 공식 트쿠" source={winter ? trukuAssets.christmas.fullbody : trukuAssets.standard.fullbody} resizeMode="contain" style={[styles.mascot, compact && styles.mascotCompact]} />
+        <Image accessibilityLabel="트럭세권 공식 트쿠" source={winter ? getChristmasPose('search') : trukuAssets.standard.fullbody} resizeMode="contain" style={[styles.mascot, compact && styles.mascotCompact]} />
       </View>
 
       <View style={styles.searchBox}>

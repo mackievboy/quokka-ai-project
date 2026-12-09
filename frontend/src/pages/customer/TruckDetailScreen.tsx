@@ -1,3 +1,4 @@
+import { ChristmasTrim } from '../../components/ChristmasTrim'
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { StatusBar } from 'expo-status-bar'
@@ -70,7 +71,7 @@ export function TruckDetailScreen({ navigation, route }: Props) {
           </View>
 
           {tab === 'menu' ? (
-            <View style={styles.menuList}><View style={styles.menuHeading}><View style={styles.menuHeadingTitleWithTruku}><TrukuIllustration mood="delicious" size={47} /><Text style={styles.menuHeadingTitle}>오늘의 메뉴</Text></View><Text style={styles.menuHeadingCount}>{truck.menus.length}개 · MOCK</Text></View>
+            <View style={styles.menuList}><View style={styles.menuHeading}><View style={styles.menuHeadingTitleWithTruku}><TrukuIllustration mood="delicious" christmasPose="cooking" size={47} /><ChristmasTrim /><Text style={styles.menuHeadingTitle}>오늘의 메뉴</Text></View><Text style={styles.menuHeadingCount}>{truck.menus.length}개 · MOCK</Text></View>
               {truck.menus.map((menu) => (
                 <View key={menu.id} style={styles.menuRow}>
                   <Image source={premiumPhotography.menu(menu.id)} resizeMode="cover" style={styles.menuImage} />

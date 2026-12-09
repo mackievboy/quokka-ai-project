@@ -5,6 +5,8 @@ import { SafeAreaView } from 'react-native-safe-area-context'
 import { useSeasonalTheme } from '../features/seasonal/SeasonalTheme'
 import { colors, premiumColors, premiumRadius, premiumSpacing, spacing } from '../styles/theme'
 import { WinterAccent } from './WinterAccent'
+import { resolveChristmasScreenPose } from '../features/seasonal/christmasPose'
+import { ChristmasTrim } from './ChristmasTrim'
 
 interface AppScreenProps extends PropsWithChildren {
   eyebrow?: string
@@ -22,7 +24,7 @@ export function AppScreen({
   const holiday = season === 'christmas'
   const content = (
     <>
-      {holiday ? <WinterAccent compact mood="hello" /> : null}
+      {holiday ? <WinterAccent compact christmasPose={resolveChristmasScreenPose(title, eyebrow)} /> : null}
       {(title || eyebrow || right) ? (
         <View style={[styles.header, holiday && styles.holidayHeader]}>
 
@@ -33,7 +35,7 @@ export function AppScreen({
             {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
           </View>
           {right ? <View style={styles.right}>{right}</View> : null}
-          <Text accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.star}>{holiday ? '❄' : '✦'}</Text>
+          {holiday ? <ChristmasTrim corner /> : <Text accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.star}>✦</Text>}
         </View>
       ) : null}
       {children}

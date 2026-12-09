@@ -1,3 +1,4 @@
+import { ChristmasTrim } from '../../components/ChristmasTrim'
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import { useNavigation } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
@@ -52,7 +53,7 @@ export function CustomerProfileScreen() {
       <StatusBar style="dark" />
       <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.content}>
         <View style={styles.header}>
-          <View><Text style={styles.eyebrow}>❄ WINTER · MY TRUCKSEKWON</Text><Text style={styles.title}>내 정보</Text></View><TrukuIllustration mood="excited" size={48} />
+          <View><Text style={styles.eyebrow}>❄ WINTER · MY TRUCKSEKWON</Text><Text style={styles.title}>내 정보</Text></View><ChristmasTrim /><TrukuIllustration mood="excited" christmasPose="thumbs-up" size={48} />
           <Pressable accessibilityRole="button" accessibilityLabel="계정 설정" onPress={() => account ? navigation.navigate('AccountSettings') : navigation.navigate('CustomerInfo', { page: 'app-info' })} style={styles.settingsButton}>
             <MaterialCommunityIcons name="cog-outline" size={23} color={premiumColors.ink} />
           </Pressable>
@@ -79,7 +80,7 @@ export function CustomerProfileScreen() {
             <Text style={styles.guideEyebrow}>WINTER STREET FOOD GUIDE</Text>
             <Text style={styles.guideTitle}>푸드트럭을{`\n`}더 가깝게 즐기는 방법</Text>
           </View>
-          <TrukuIllustration mood="hello" size={128} style={styles.guideTruku} />
+          <TrukuIllustration mood="hello" christmasPose="star" size={128} style={styles.guideTruku} />
           <Pressable accessibilityRole="button" accessibilityLabel="이용 가이드 열기" onPress={() => navigation.navigate('CustomerInfo', { page: 'guide' })} style={styles.guideButton}><MaterialCommunityIcons name="arrow-right" size={20} color={premiumColors.ink} /></Pressable>
         </View>
 

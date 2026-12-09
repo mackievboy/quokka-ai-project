@@ -1,3 +1,4 @@
+import { ChristmasTrim } from '../../components/ChristmasTrim'
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
@@ -67,7 +68,7 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
   return (
     <SafeAreaView style={styles.screen}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-      <View style={styles.visual}><TrukuIllustration mood="hello" size={210} /></View>
+      <View style={styles.visual}><ChristmasTrim corner /><TrukuIllustration mood="hello" christmasPose="identity" size={210} /></View>
       <View style={styles.copy}>
         <Text style={styles.eyebrow}>❄ WINTER · 간편 로그인</Text>
         <Text style={styles.title}>소셜 계정으로{`\n`}가볍게 시작하세요</Text>

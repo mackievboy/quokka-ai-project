@@ -1,3 +1,4 @@
+import { ChristmasTrim } from '../../components/ChristmasTrim'
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import { useNavigation } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
@@ -83,7 +84,7 @@ export function CustomerMapScreen() {
           <View style={styles.handle} />
           <View style={styles.panelHeader}>
             <View><Text style={styles.panelEyebrow}>❄ WINTER · NEAR {region || '지역 미지정'}</Text><Text style={styles.panelTitle}>주변 푸드트럭 {foodTrucks.length}곳</Text></View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}><TrukuIllustration mood="location" size={35} /><Text style={styles.demoText}>DEMO</Text></View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}><ChristmasTrim /><TrukuIllustration mood="location" christmasPose="map" size={35} /><Text style={styles.demoText}>DEMO</Text></View>
           </View>
           <Text accessibilityLiveRegion="polite" style={styles.providerNotice}>{locationMessage}</Text>
           {selectedTruck ? <PremiumTruckCard compact truck={selectedTruck} onPress={() => navigation.navigate('TruckDetail', { truckId: selectedTruck.id })} /> : null}

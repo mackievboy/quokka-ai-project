@@ -1,19 +1,20 @@
-import { MaterialCommunityIcons } from '@expo/vector-icons'
 import { StyleSheet, Text, View } from 'react-native'
 import { useSeasonalTheme } from '../features/seasonal/SeasonalTheme'
 import { TrukuIllustration, type TrukuMood } from './TrukuIllustration'
+import type { ChristmasPose } from '../assets/truku'
+import { ChristmasTrim } from './ChristmasTrim'
 
 /** Presentation-only Christmas identity; all imagery comes from official Truku assets. */
-export function WinterAccent({ compact = false, mood = 'hello' }: { compact?: boolean; mood?: TrukuMood }) {
+export function WinterAccent({ compact = false, mood = 'hello', christmasPose }: { compact?: boolean; mood?: TrukuMood; christmasPose?: ChristmasPose }) {
   const { season } = useSeasonalTheme()
   if (season !== 'christmas') return null
   return <View style={[styles.card, compact && styles.compact]}>
-    <MaterialCommunityIcons name="snowflake" size={compact ? 16 : 20} color="#B65C43" />
+    <ChristmasTrim />
     <View style={styles.copy}>
-      <Text style={styles.eyebrow}>TRUKU'S WINTER STREET</Text>
+      <Text style={styles.eyebrow}>TRUKU'S CHRISTMAS STREET</Text>
       {!compact ? <Text style={styles.title}>골목마다 따뜻한 겨울 한 입</Text> : null}
     </View>
-    <TrukuIllustration mood={mood} size={compact ? 37 : 62} />
+    <TrukuIllustration mood={mood} christmasPose={christmasPose} size={compact ? 39 : 62} />
   </View>
 }
 

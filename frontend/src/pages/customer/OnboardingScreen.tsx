@@ -1,3 +1,4 @@
+import { ChristmasTrim } from '../../components/ChristmasTrim'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { type ElementRef, useRef, useState } from 'react'
 import { Dimensions, ScrollView, StyleSheet, Text, View } from 'react-native'
@@ -40,7 +41,7 @@ export function OnboardingScreen({ navigation }: Props) {
   return (
     <SafeAreaView style={styles.screen}>
       <View style={styles.skipRow}><Text style={styles.winterLabel}>❄ WINTER STREET · 2026</Text><Text style={styles.skip} onPress={finish}>건너뛰기</Text></View>
-      <View style={styles.visual}><TrukuIllustration mood={slides[page]?.mood ?? 'hello'} size={280} /></View>
+      <View style={styles.visual}><ChristmasTrim corner /><TrukuIllustration mood={slides[page]?.mood ?? 'hello'} size={280} /></View>
       <ScrollView ref={scrollRef} horizontal pagingEnabled showsHorizontalScrollIndicator={false} scrollEnabled onMomentumScrollEnd={(event) => setPage(Math.round(event.nativeEvent.contentOffset.x / width))} style={styles.slides}>
         {slides.map((slide) => <View key={slide.title} style={[styles.copy, { width: width - spacing.lg * 2 }]}><Text style={styles.eyebrow}>{slide.eyebrow}</Text><Text style={styles.title}>{slide.title}</Text><Text style={styles.description}>{slide.description}</Text></View>)}
       </ScrollView>

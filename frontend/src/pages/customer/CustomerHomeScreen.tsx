@@ -1,3 +1,4 @@
+import { ChristmasTrim } from '../../components/ChristmasTrim'
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import { useNavigation } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
@@ -9,7 +10,7 @@ import { SafeAreaView } from 'react-native-safe-area-context'
 import { foodTrucks } from '../../api/mockData'
 import type { FoodTruck } from '../../api/models'
 import { premiumPhotography } from '../../assets/premium/mockPhotography'
-import { trukuAssets } from '../../assets/truku'
+import { getChristmasPose, trukuAssets } from '../../assets/truku'
 import { useSeasonalTheme } from '../../features/seasonal/SeasonalTheme'
 import { useAppState } from '../../hooks/useAppState'
 import type { RootStackParamList } from '../../navigation/types'
@@ -41,7 +42,7 @@ const categories = [
 type IconName = keyof typeof MaterialCommunityIcons.glyphMap
 type TrukuCollection = typeof trukuAssets.standard
 const getPose = (collection: TrukuCollection, key: string) =>
-  collection.actions.find((item) => item.key === key)?.source ?? collection.fullbody
+  collection === trukuAssets.christmas ? getChristmasPose(key) : collection.actions.find((item) => item.key === key)?.source ?? collection.fullbody
 
 function Snowfall() {
   const progress = useRef(new Animated.Value(0)).current
@@ -143,7 +144,7 @@ export function CustomerHomeScreen() {
         </View>
       </SafeAreaView>
 
-      {winter ? <View style={styles.winterRibbon}><MaterialCommunityIcons name="snowflake" size={16} color={P.gold} /><Text style={styles.winterRibbonText}>TRUKU'S CHRISTMAS STREET · 2026</Text><MaterialCommunityIcons name="snowflake" size={16} color={P.gold} /></View> : null}
+      {winter ? <View style={styles.winterRibbon}><ChristmasTrim /><Text style={styles.winterRibbonText}>TRUKU'S CHRISTMAS STREET · 2026</Text><MaterialCommunityIcons name="snowflake" size={16} color={P.gold} /></View> : null}
 
       {/* Archive-approved concept: full-bleed food-truck hero, large official Truku and real UI controls. */}
       <View style={[styles.approvedHeroFrame, winter && styles.approvedWinterFrame, { marginHorizontal: side }]}>
@@ -244,7 +245,7 @@ export function CustomerHomeScreen() {
           <Text style={styles.editorialEyebrow}>{winter ? 'A VERY TRUKU CHRISTMAS' : 'THE STREET FOOD EDIT'}</Text>
           <Text style={styles.editorialTitle}>{winter ? <>트쿠와 걷는 겨울밤,{'\n'}골목이 반짝인다</> : <>우리 동네 맛있는 길,{'\n'}트럭세권에서 시작해</>}</Text>
           <View style={styles.editorialMore}><Text style={styles.editorialMoreText}>이용 가이드</Text><MaterialCommunityIcons name="arrow-right" size={16} color={P.ink} /></View>
-          <Image source={getPose(truku, winter ? 'hello' : 'cooking')} resizeMode="contain" style={styles.editorialTruku} />
+          <Image source={getPose(truku, winter ? 'truck' : 'cooking')} resizeMode="contain" style={styles.editorialTruku} />
         </ImageBackground>
       </Pressable>
       <Text style={[styles.mockNotice, winter && styles.winterSubtitle, { marginHorizontal: side }]}>사진·매장·영업 정보는 화면 검수용 Mock이야. 실제 위치와 영업 여부를 의미하지 않아.</Text>
