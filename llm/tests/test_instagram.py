@@ -1,0 +1,256 @@
+"""SNS 1단계 점검: Instagram 게시 클라이언트. 실제 Meta 호출 없음.
+
+진짜 클라이언트(InstagramClient)에 가짜 네트워크(httpx2.MockTransport)를 끼워
+Meta로 나갈 요청의 순서·내용과 응답 처리를 확인한다. 요청은 밖으로 나가지 않는다.
+기다리는 시간(sleep)도 가짜라서 테스트는 바로 끝난다.
+"""
+
+import traceback
+from urllib.parse import parse_qs
+
+import httpx2
+import pytest
+
+from app.publishing.instagram import (
+    ContainerNotReadyError,
+    InstagramApiError,
+    InstagramClient,
+    InstagramConfig,
+    InstagramConfigError,
+    InstagramNetworkError,
+    PublishResult,
+    PublishUncertainError,
+)
+
+TOKEN = "FAKE_TOKEN_MUST_NOT_LEAK"
+USER = "17840000000000001"
+BASE = "https://graph.facebook.com/v27.0"
+
+
+def config(**changes: str) -> InstagramConfig:
+    values = {"user_id": USER, "host": "graph.facebook.com", "access_token": TOKEN}
+    values.update(changes)
+    return InstagramConfig(**values)
+
+
+class FakeMeta:
+    """정해 둔 응답을 차례로 돌려주고, 받은 요청을 기록한다.
+
+    replies 칸: (HTTP 상태, JSON 본문) 또는 예외(네트워크 끊김 흉내).
+    """
+
+    def __init__(self, *replies: object) -> None:
+        self.replies = list(replies)
+        self.requests: list[httpx2.Request] = []
+        self.sleeps: list[float] = []
+
+    def handler(self, request: httpx2.Request) -> httpx2.Response:
+        self.requests.append(request)
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        status, body = reply
+        return httpx2.Response(status, json=body)
+
+    def client(self, **kwargs: object) -> InstagramClient:
+        http = httpx2.Client(transport=httpx2.MockTransport(self.handler))
+        return InstagramClient(config(), http_client=http, sleep=self.sleeps.append, **kwargs)
+
+    def calls(self) -> list[tuple[str, str]]:
+        """(메서드, 경로+쿼리) 목록. 비교하기 쉽게 기본 주소는 뺀다."""
+        out = []
+        for r in self.requests:
+            url = str(r.url)
+            assert url.startswith(BASE)
+            out.append((r.method, url[len(BASE):]))
+        return out
+
+    def form(self, i: int) -> dict[str, str]:
+        return {k: v[0] for k, v in parse_qs(self.requests[i].content.decode()).items()}
+
+
+def ok_id(value: str) -> tuple[int, dict]:
+    return (200, {"id": value})
+
+
+def status(code: str) -> tuple[int, dict]:
+    return (200, {"status_code": code, "id": "1"})
+
+
+def meta_error(http: int = 400, code: int = 36003, subcode: int = 2207009) -> tuple[int, dict]:
+    return (
+        http,
+        {
+            "error": {
+                "message": "원문 오류 메시지",
+                "type": "OAuthException",
+                "code": code,
+                "error_subcode": subcode,
+                "is_transient": False,
+                "fbtrace_id": "TRACE1",
+            }
+        },
+    )
+
+
+# ---- 설정 ----
+
+
+def test_설정_환경변수에서_읽는다() -> None:
+    env = {"IG_USER_ID": USER, "IG_API_HOST": "graph.instagram.com", "IG_ACCESS_TOKEN": TOKEN}
+    c = InstagramConfig.from_env(env)
+    assert c.base_url == "https://graph.instagram.com/v27.0"
+    assert TOKEN not in repr(c)
+
+
+def test_설정_없으면_변수_이름만_알려준다() -> None:
+    with pytest.raises(InstagramConfigError) as info:
+        InstagramConfig.from_env({"IG_ACCESS_TOKEN": TOKEN})
+    assert "IG_USER_ID" in str(info.value) and "IG_API_HOST" in str(info.value)
+    assert TOKEN not in str(info.value)
+
+
+def test_설정_테스트에서는_실제_환경변수가_없다() -> None:
+    with pytest.raises(InstagramConfigError):
+        InstagramConfig.from_env()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"host": "evil.example.com"},
+        {"user_id": "123/../me"},
+        {"access_token": "  "},
+        {"api_version": "latest"},
+    ],
+)
+def test_설정_잘못된_값은_막는다(changes: dict) -> None:
+    with pytest.raises(InstagramConfigError):
+        config(**changes)
+
+
+# ---- 사진 1장 ----
+
+
+def test_사진_1장_게시_순서와_내용() -> None:
+    meta = FakeMeta(ok_id("111"), status("FINISHED"), ok_id("999"))
+    result = meta.client().post_image("https://img.example.com/a.jpg", "오늘 영업합니다")
+
+    assert result == PublishResult(media_id="999", container_id="111")
+    assert meta.calls() == [
+        ("POST", f"/{USER}/media"),
+        ("GET", "/111?fields=status_code"),
+        ("POST", f"/{USER}/media_publish"),
+    ]
+    assert meta.form(0) == {"image_url": "https://img.example.com/a.jpg", "caption": "오늘 영업합니다"}
+    assert meta.form(2) == {"creation_id": "111"}
+    for r in meta.requests:
+        assert r.headers["Authorization"] == f"Bearer {TOKEN}"
+        assert TOKEN not in str(r.url)
+
+
+def test_처리_중이면_기다렸다가_다시_확인한다() -> None:
+    meta = FakeMeta(ok_id("111"), status("IN_PROGRESS"), status("IN_PROGRESS"), status("FINISHED"), ok_id("999"))
+    meta.client(poll_interval=60, max_wait=300).post_image("https://img.example.com/a.jpg", "글")
+    assert meta.sleeps == [60, 60]
+
+
+def test_기다리는_시간이_지나면_게시하지_않는다() -> None:
+    meta = FakeMeta(ok_id("111"), *[status("IN_PROGRESS")] * 3)
+    with pytest.raises(ContainerNotReadyError) as info:
+        meta.client(poll_interval=60, max_wait=120).post_image("https://img.example.com/a.jpg", "글")
+    assert info.value.timed_out and info.value.container_id == "111"
+    assert meta.sleeps == [60, 60]
+    assert all("media_publish" not in path for _, path in meta.calls())
+
+
+@pytest.mark.parametrize("code", ["ERROR", "EXPIRED", "PUBLISHED"])
+def test_게시할_수_없는_상태면_게시하지_않는다(code: str) -> None:
+    meta = FakeMeta(ok_id("111"), status(code))
+    with pytest.raises(ContainerNotReadyError) as info:
+        meta.client().post_image("https://img.example.com/a.jpg", "글")
+    assert info.value.status_code == code and not info.value.timed_out
+    assert len(meta.requests) == 2
+
+
+# ---- 캐러셀 ----
+
+
+def test_캐러셀_게시_순서와_내용() -> None:
+    meta = FakeMeta(
+        ok_id("201"), status("FINISHED"),
+        ok_id("202"), status("FINISHED"),
+        ok_id("300"), status("FINISHED"),
+        ok_id("999"),
+    )
+    urls = ["https://img.example.com/1.jpg", "https://img.example.com/2.jpg"]
+    result = meta.client().post_carousel(urls, "건대 오늘의 트럭")
+
+    assert result == PublishResult(media_id="999", container_id="300")
+    assert meta.form(0) == {"image_url": urls[0], "is_carousel_item": "true"}  # 사진에는 게시글 없음
+    assert meta.form(2) == {"image_url": urls[1], "is_carousel_item": "true"}
+    assert meta.form(4) == {"media_type": "CAROUSEL", "children": "201,202", "caption": "건대 오늘의 트럭"}
+    assert meta.form(6) == {"creation_id": "300"}
+
+
+@pytest.mark.parametrize("count", [0, 1, 11])
+def test_캐러셀_사진_수가_맞지_않으면_요청하지_않는다(count: int) -> None:
+    meta = FakeMeta()
+    with pytest.raises(ValueError):
+        meta.client().post_carousel(["https://img.example.com/a.jpg"] * count, "글")
+    assert meta.requests == []
+
+
+# ---- 오류 ----
+
+
+def test_Meta_오류는_코드를_담고_원문과_토큰은_메시지에_넣지_않는다() -> None:
+    meta = FakeMeta(meta_error())
+    with pytest.raises(InstagramApiError) as info:
+        meta.client().post_image("https://img.example.com/a.jpg", "글")
+    err = info.value
+    assert (err.http_status, err.code, err.subcode, err.fbtrace_id) == (400, 36003, 2207009, "TRACE1")
+    assert err.meta_message == "원문 오류 메시지"
+    text = "".join(traceback.format_exception(err))
+    assert "원문 오류 메시지" not in str(err)
+    assert TOKEN not in text
+
+
+def test_게시_전_단계의_네트워크_끊김은_네트워크_오류다() -> None:
+    meta = FakeMeta(httpx2.ConnectTimeout("timeout"))
+    with pytest.raises(InstagramNetworkError) as info:
+        meta.client().post_image("https://img.example.com/a.jpg", "글")
+    assert info.value.step == "컨테이너 만들기"
+
+
+def test_컨테이너_ID가_없는_응답은_오류다() -> None:
+    meta = FakeMeta((200, {"ok": True}))
+    with pytest.raises(InstagramApiError):
+        meta.client().post_image("https://img.example.com/a.jpg", "글")
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [httpx2.ReadTimeout("timeout"), (500, {"error": {"code": 1}}), (200, {})],
+    ids=["응답 없음", "서버 오류", "게시물 ID 없음"],
+)
+def test_게시_결과가_불확실하면_다시_보내지_않고_확인_필요로_돌려준다(reply: object) -> None:
+    meta = FakeMeta(ok_id("111"), status("FINISHED"), reply)
+    with pytest.raises(PublishUncertainError) as info:
+        meta.client().post_image("https://img.example.com/a.jpg", "글")
+    assert info.value.container_id == "111"
+    assert [p for _, p in meta.calls()].count(f"/{USER}/media_publish") == 1
+
+
+def test_게시_요청이_거절되면_API_오류다() -> None:
+    meta = FakeMeta(ok_id("111"), status("FINISHED"), meta_error(400, 9, 2207042))
+    with pytest.raises(InstagramApiError) as info:
+        meta.client().post_image("https://img.example.com/a.jpg", "글")
+    assert (info.value.step, info.value.code, info.value.subcode) == ("게시", 9, 2207042)
+
+
+def test_경로에_넣는_ID는_숫자만_허용한다() -> None:
+    meta = FakeMeta()
+    with pytest.raises(ValueError):
+        meta.client().get_status("../me")
+    assert meta.requests == []
