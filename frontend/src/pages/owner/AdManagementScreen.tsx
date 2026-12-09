@@ -18,7 +18,7 @@ export function AdManagementScreen() {
   const { advertisements } = useAppState()
   const [showEmpty, setShowEmpty] = useState(false)
   return <AppScreen title="광고 관리" subtitle="저장한 데모 광고를 확인하고 공유할 수 있습니다.">
-    <BrandHero eyebrow="FOOD TRUCK CAMPAIGNS" title={'우리 가게의 이야기를\\n더 많은 사람에게.'} description="저장한 광고를 한눈에 살펴봐요." variant="sage" />
+    <BrandHero eyebrow="FOOD TRUCK CAMPAIGNS" title={'우리 가게의 이야기를\n더 많은 사람에게.'} description="저장한 광고를 한눈에 살펴봐요." variant="sage" />
     {__DEV__ ? <AppButton variant="ghost" label={showEmpty ? '개발 모드: 광고 목록 보기' : '개발 모드: 빈 목록 보기'} onPress={() => setShowEmpty((value) => !value)} /> : null}
     {showEmpty || advertisements.length === 0 ? <StatusView tone="empty" title="저장한 광고가 없어요" description="첫 광고를 만들어 결과를 승인하면 이곳에 표시됩니다." actionLabel="광고 만들기" onAction={() => navigation.navigate('OwnerAdCreator')} /> : <View style={styles.list}>{advertisements.map((ad) => <Pressable accessibilityRole="button" key={ad.id} onPress={() => navigation.navigate('OwnerAdDetail', { adId: ad.id })}><AppCard style={styles.card}><Image source={ad.imageUri ? { uri: ad.imageUri } : premiumPhotography.menu('redbean')} style={styles.image} /><View style={styles.copy}><View style={styles.badge}><Text style={styles.badgeText}>저장됨 · MOCK</Text></View><Text style={styles.title}>{ad.title}</Text><Text style={styles.meta}>{ad.createdAt} · {ad.featuredName}</Text><Text style={styles.caption} numberOfLines={2}>{ad.instagramCaption}</Text></View></AppCard></Pressable>)}</View>}
     <AppButton label="새 광고 만들기" onPress={() => navigation.navigate('OwnerAdCreator')} />
