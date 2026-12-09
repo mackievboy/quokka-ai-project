@@ -65,7 +65,7 @@ const styles = StyleSheet.create({
   preview: { overflow: 'hidden', borderRadius: 24, backgroundColor: '#FFFEFB', borderWidth: 1, borderColor: '#EFDCC9' },
   reviewPhoto: { height: 236, padding: 15, justifyContent: 'flex-start' },
   reviewPhotoImage: { borderTopLeftRadius: 23, borderTopRightRadius: 23 },
-  photoShade: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(25,15,7,0.17)' },
+  photoShade: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(25,15,7,0.17)' },
   previewCopyPanel: { paddingHorizontal: 19, paddingVertical: 21 },
   demo: { alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, color: '#FFFFFF', backgroundColor: 'rgba(45,29,18,0.78)', fontSize: 9, fontWeight: '900' },
   previewTitle: { color: '#35241B', fontSize: 22, lineHeight: 29, fontWeight: '900' },
