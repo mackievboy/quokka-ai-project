@@ -85,7 +85,7 @@ export function CustomerSearchScreen() {
           <Text style={[styles.heroTitle, compact && styles.heroTitleCompact, season === 'christmas' && styles.holidaySearchText]}>{season === 'christmas' ? <>겨울엔 어디서{'\n'}뭐 먹을까?</> : <>오늘은 어디서{'\n'}뭐 먹을까?</>}</Text>
           <Text style={[styles.heroDescription, season === 'christmas' && styles.holidaySearchText]}>골목의 맛있는 발견,{'\n'}트쿠와 함께 찾아봐!</Text>
         </View>
-        <Image accessibilityLabel="트럭세권 공식 트쿠" source={trukuAssets[season].fullbody} resizeMode="contain" style={[styles.mascot, compact && styles.mascotCompact]} />
+        <Image accessibilityLabel="트럭세권 공식 트쿠" source={trukuAssets[season === 'christmas' ? 'christmas' : 'standard'].fullbody} resizeMode="contain" style={[styles.mascot, compact && styles.mascotCompact]} />
       </View>
 
       <View style={styles.searchBox}>

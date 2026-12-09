@@ -85,7 +85,7 @@ export function CustomerMapScreen() {
           <View style={styles.handle} />
           <View style={styles.panelHeader}>
             <View><Text style={styles.panelEyebrow}>NEAR {region || '지역 미지정'}</Text><Text style={styles.panelTitle}>주변 푸드트럭 {foodTrucks.length}곳</Text></View>
-            <Image accessibilityLabel="길 찾는 트쿠" source={season === 'christmas' ? trukuAssets.christmas.actions[5].source : trukuAssets.standard.actions[4].source} resizeMode="contain" style={styles.mapTruku} />
+            <Image accessibilityLabel="길 찾는 트쿠" source={season === 'christmas' ? trukuAssets.christmas.actions[5]!.source : trukuAssets.standard.actions[4]!.source} resizeMode="contain" style={styles.mapTruku} />
             <Text style={styles.demoText}>DEMO</Text>
           </View>
           <Text accessibilityLiveRegion="polite" style={styles.providerNotice}>{locationMessage}</Text>
