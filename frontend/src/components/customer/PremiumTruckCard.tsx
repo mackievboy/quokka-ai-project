@@ -72,7 +72,7 @@ const styles = StyleSheet.create({
   card: { overflow: 'hidden', borderRadius: 22, borderWidth: 1, borderColor: P.line, backgroundColor: '#FFFFFF', ...premiumShadow },
   compactCard: { minHeight: 150 },
   mainHit: { minHeight: 150, flexDirection: 'row' },
-  photo: { width: 142, minHeight: 150, justifyContent: 'flex-start', padding: 9, backgroundColor: '#FFE7CF' },
+  photo: { width: 142, height: 150, justifyContent: 'flex-start', padding: 9, backgroundColor: '#FFE7CF' },
   compactPhoto: { width: 132 },
   photoCorners: { borderTopLeftRadius: 21, borderBottomLeftRadius: 21 },
   mockTag: { alignSelf: 'flex-start', borderRadius: 7, paddingVertical: 5, paddingHorizontal: 7, backgroundColor: 'rgba(40,23,14,0.76)' },
