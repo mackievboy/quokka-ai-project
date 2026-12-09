@@ -71,7 +71,7 @@ export function CustomerMapScreen() {
               <MaterialCommunityIcons name="tune-variant" size={21} color={premiumColors.ink} />
             </Pressable>
           </View>
-          <View style={styles.mockBadge}><Text style={styles.mockBadgeText}>MOCK MAP · 실제 지도 미연결</Text></View>
+          <View style={styles.mockBadge}><Text style={styles.mockBadgeText}>❄ WINTER MAP · 실제 지도 미연결</Text></View>
         </SafeAreaView>
 
         <Pressable accessibilityRole="button" accessibilityLabel="내 위치 사용" onPress={() => void requestLocation()} style={styles.locateButton}>
