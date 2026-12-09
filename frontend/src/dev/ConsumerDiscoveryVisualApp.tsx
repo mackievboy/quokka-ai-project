@@ -10,7 +10,7 @@ import { TruckDetailScreen } from '../pages/customer/TruckDetailScreen'
 import type { RootStackParamList } from '../navigation/types'
 
 // Browser-only visual test harness; *never* committed to production design branch.
-const Stack = createNativeStackNavigator<RootStackParamList>()
+const Stack = createNativeStackNavigator<RootStackParamList & { CustomerFavorites: undefined }>()
 const initialRoute = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('screen') === 'favorites' ? 'CustomerFavorites' : 'CustomerSearch'
 
 function Placeholder() { return <View><Text>Visual test route placeholder</Text></View> }
