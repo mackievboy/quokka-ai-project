@@ -94,7 +94,7 @@ export function OwnerRegistrationScreen({ navigation }: Props) {
 
   return (
     <AppScreen eyebrow="OWNER APPLICATION · MOCK" title="점주 등록 신청" subtitle="국세청·운영 권한 확인 과정을 화면으로 검증하는 개발용 흐름입니다.">
-      <BrandHero eyebrow="BECOME A TRUCKSEKWON OWNER" title={"우리 동네에서\n맛있는 시작!"} description="가게 정보를 차근차근 준비해요. (Mock)" variant="peach" />
+      <BrandHero eyebrow="BECOME A TRUCKSEKWON OWNER" title={"우리 동네에서\n맛있는 시작!"} description="가게 정보를 차근차근 준비해요. (Mock)" variant="peach" mood="excited" />
       <View style={styles.progress}>{stepLabels.map((label, index) => <View key={label} style={styles.progressItem}><View style={[styles.stepCircle, index <= step && styles.stepCircleActive]}><Text style={[styles.stepNumber, index <= step && styles.stepNumberActive]}>{index + 1}</Text></View><Text style={[styles.stepLabel, index === step && styles.stepLabelActive]}>{label}</Text></View>)}</View>
 
       {step === 0 ? <AppCard style={styles.form}>
