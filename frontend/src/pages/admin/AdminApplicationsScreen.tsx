@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native'
 
 import { AppCard } from '../../components/AppCard'
 import { AppScreen } from '../../components/AppScreen'
+import { BrandHero } from '../../components/BrandHero'
 import { StatusBadge } from '../../components/StatusBadge'
 import { StatusView } from '../../components/StatusView'
 import { isAdminReviewVisible } from '../../features/ownerApplication/model'
@@ -18,6 +19,7 @@ export function AdminApplicationsScreen({ navigation }: Props) {
   const applications = adminApplicationStates.filter(isAdminReviewVisible)
 
   return <AppScreen eyebrow="DEVELOPMENT ONLY" title="예외 신청 목록" subtitle="자동 승인되지 않은 추가 확인 건과 관리자 처리 결과만 표시합니다.">
+    <BrandHero eyebrow="ADMIN · EXCEPTION QUEUE" title={'확인이 필요한 신청을\\n꼼꼼히 살펴봐요.'} description="개발용 예외 심사 목록입니다." variant="violet" />
     {!applications.length ? <StatusView tone="empty" title="확인할 예외 신청이 없어요" description="정상 신청은 사업자·운영 권한 확인 후 자동 승인되며 이 목록에 표시되지 않습니다." actionLabel="점주 등록 흐름 보기" onAction={() => navigation.navigate('OwnerLogin', { intent: 'owner-application' })} /> : <View style={styles.list}>{applications.map((state) => {
       const application = state.application!
       const presentation = ownerStatusPresentation[state.status]
