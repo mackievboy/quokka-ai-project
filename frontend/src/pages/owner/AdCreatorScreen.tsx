@@ -4,6 +4,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { useState } from 'react'
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native'
 
+import { trukuAssets } from '../../assets/truku'
 import { AppButton } from '../../components/AppButton'
 import { AppCard } from '../../components/AppCard'
 import { AppScreen } from '../../components/AppScreen'
@@ -58,7 +59,20 @@ export function AdCreatorScreen() {
     navigation.navigate('OwnerAdReview', { draft })
   }
 
-  return <AppScreen eyebrow="AI AD STUDIO · MOCK" title="오늘의 광고 만들기" subtitle="메뉴와 영업 정보를 입력하면 데모 광고 결과로 이어집니다.">
+  return <AppScreen eyebrow="OWNER · AI AD STUDIO" title="오늘의 광고 만들기" subtitle="우리 푸드트럭의 오늘을 소개할 광고를 준비해 봐요. 현재는 Mock 체험 화면입니다.">
+    <View style={styles.studioHero}>
+      <View style={styles.studioCopy}>
+        <Text style={styles.studioEyebrow}>MAKE YOUR FOOD SHINE</Text>
+        <Text style={styles.studioTitle}>맛있는 사진 한 장,{'\n'}특별한 이야기로.</Text>
+        <Text style={styles.studioDescription}>메뉴 선택부터 문구 확인까지{'\n'}트쿠와 차근차근 시작해요.</Text>
+      </View>
+      <Image source={trukuAssets.standard.fullbody} resizeMode="contain" accessibilityLabel="점주의 광고 제작을 응원하는 트쿠" style={styles.studioMascot} />
+    </View>
+    <View style={styles.steps}>
+      <View style={styles.activeStep}><Text style={styles.activeStepText}>01 메뉴·사진</Text></View>
+      <View style={styles.step}><Text style={styles.stepText}>02 최종 확인</Text></View>
+      <View style={styles.step}><Text style={styles.stepText}>03 데모 결과</Text></View>
+    </View>
     <AppCard style={styles.form}>
       <Text style={styles.section}>1. 오늘 광고할 메뉴</Text>
       <View style={styles.chips}>{menus.map((item) => <Chip key={item} label={item} selected={selectedMenu === item} onPress={() => chooseMenu(item)} />)}</View>
@@ -76,4 +90,16 @@ export function AdCreatorScreen() {
   </AppScreen>
 }
 
-const styles = StyleSheet.create({ form: { gap: spacing.lg }, section: { color: colors.brown, fontSize: 17, fontWeight: '900' }, chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }, upload: { minHeight: 150, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', borderWidth: 1, borderStyle: 'dashed', borderColor: colors.orange, borderRadius: radius.md, backgroundColor: colors.orangeSoft }, image: { width: '100%', height: 190, resizeMode: 'cover' }, plus: { color: colors.orange, fontSize: 34, fontWeight: '900' }, uploadTitle: { color: colors.brown, fontWeight: '900' }, help: { color: colors.brownSoft, marginTop: 4, fontSize: 11 }, error: { color: colors.danger, fontSize: 11, lineHeight: 17 }, notice: { color: colors.brownSoft, fontSize: 11, textAlign: 'center' } })
+const styles = StyleSheet.create({
+  studioHero: { minHeight:185,flexDirection:'row',position:'relative',overflow:'hidden',borderRadius:24,backgroundColor:'#FFE2BD' },
+  studioCopy: { flex:1,zIndex:2,paddingTop:21,paddingLeft:19,paddingBottom:21 },
+  studioEyebrow: { color:'#B55C1B',fontSize:9,fontWeight:'900',letterSpacing:1.1 },
+  studioTitle: { color:'#35241B',marginTop:10,fontSize:21,lineHeight:27,fontWeight:'900',letterSpacing:-0.8 },
+  studioDescription: { color:'#6A4D38',marginTop:11,fontSize:11,lineHeight:17,fontWeight:'700' },
+  studioMascot: { position:'absolute',right:-15,bottom:-18,width:152,height:188 },
+  steps: { flexDirection:'row',gap:7,justifyContent:'space-between' },
+  activeStep: {flex:1,minHeight:39,justifyContent:'center',alignItems:'center',borderRadius:12,backgroundColor:'#FF7300'},
+  activeStepText: {color:'#FFFFFF',fontSize:10,fontWeight:'900'},
+  step: {flex:1,minHeight:39,justifyContent:'center',alignItems:'center',borderRadius:12,backgroundColor:'#FFF0E1'},
+  stepText: {color:'#856A56',fontSize:10,fontWeight:'800'},
+  form: { gap: spacing.lg,backgroundColor:'#FFFCF8',borderRadius:22 }, section: { color: '#35241B',fontSize:18,fontWeight:'900',letterSpacing:-0.5 }, chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }, upload: { minHeight:180,alignItems:'center',justifyContent:'center',overflow:'hidden',borderWidth:1.5,borderStyle:'dashed',borderColor:'#FFB980',borderRadius:19,backgroundColor:'#FFF1DE' }, image: { width:'100%',height:205,resizeMode:'cover' }, plus: { color: colors.orange, fontSize: 34, fontWeight: '900' }, uploadTitle: { color:'#35241B',fontWeight:'900',fontSize:14 }, help: { color: colors.brownSoft, marginTop: 4, fontSize: 11 }, error: { color: colors.danger, fontSize: 11, lineHeight: 17 }, notice: { color:'#846A56',fontSize:10,textAlign:'center',lineHeight:15 } })
