@@ -1,0 +1,171 @@
+{
+  "brief_to_engine_optional": {
+    "job_id": "live-x008-009",
+    "source_sha256": "504af4b68090d0549ca95d5be7c0c23519eda72aeb010478ada532b92622622e",
+    "creative_reference": {
+      "brief_ref": "fixture-brief-1",
+      "content": {
+        "keep": [
+          "butterflied shrimp",
+          "intact tails and shells",
+          "folded white paper tray"
+        ],
+        "visual": [
+          "browned marks on the opened flesh",
+          "orange tails and shells"
+        ],
+        "appeal": "꼬리에서 펼쳐진 구운 살이 먼저 눈에 들어오는 새우구이.",
+        "experience": {
+          "when": [
+            "시장 구경 중",
+            "산책 뒤에",
+            "간식이 생각날 때"
+          ],
+          "who": [
+            "친구와",
+            "혼자"
+          ],
+          "feeling": [
+            "출출해서",
+            "따끈한 게 당겨서",
+            "이 냄새에 이끌려서"
+          ]
+        },
+        "mood": ""
+      }
+    }
+  },
+  "post_request_review_only": {
+    "store": {
+      "name": "트럭세권",
+      "category": "길거리 음식",
+      "menus": [
+        {
+          "name": "새우구이",
+          "price": 5000
+        }
+      ]
+    },
+    "today": {
+      "featured": {
+        "name": "새우구이",
+        "price": 5000,
+        "description": "명동 노점의 펼쳐 구운 새우와 흰 종이 용기. 꼬리와 껍질이 남아 있음. 나무 픽은 별개. 소스 재료와 판매량 미확인."
+      },
+      "place": "한빛공원 입구",
+      "start_at": "2026-12-12T17:00:00+09:00",
+      "end_at": "2026-12-12T21:00:00+09:00"
+    },
+    "image": {
+      "media_type": "image/png",
+      "data": "[BASE64_BYTES_OMITTED_FOR_GITHUB_REVIEW]"
+    },
+    "appeal": "꼬리에서 펼쳐진 구운 살이 먼저 눈에 들어오는 새우구이.",
+    "experience": {
+      "when": [
+        "시장 구경 중",
+        "산책 뒤에",
+        "간식이 생각날 때"
+      ],
+      "who": [
+        "친구와",
+        "혼자"
+      ],
+      "feeling": [
+        "출출해서",
+        "따끈한 게 당겨서",
+        "이 냄새에 이끌려서"
+      ]
+    }
+  },
+  "actual_final_design_context": {
+    "job_id": "live-x008-009",
+    "revision": 1,
+    "product": "새우구이",
+    "source_sha256": "504af4b68090d0549ca95d5be7c0c23519eda72aeb010478ada532b92622622e",
+    "business": {
+      "mark": "트럭세권  예시 정보",
+      "price": "5,000원",
+      "date": "12월 12일(토)",
+      "time": "17:00–21:00",
+      "place": "한빛공원 입구"
+    },
+    "channels": {
+      "sns": {
+        "copy": "한입의 손잡이",
+        "concept": "새우 꼬리의 좁은 끝에는 손가락 두 개가 모이고, 바로 아래에는 넓게 펼친 구운 살이 드러난다. 이 크기 차이에서 제목을 정했다. 검은 망점으로 찍은 손과 컬러로 찍은 새우를 맞대고, ‘손잡이’의 끝획에서 나온 주홍 선이 손가락과 꼬리가 만나는 곳에 닿게 했다. 상품명과 가격은 제목 바로 밑에서 읽힌다.",
+        "image": {
+          "name": "final.png",
+          "media_type": "image/png",
+          "byte_length": 2481455,
+          "width": 1080,
+          "height": 1350,
+          "sha256": "85129d04a0cbec13cb5896329849cdd62151e6a9fe39838d3af3f07182b42f86"
+        }
+      },
+      "landing": {
+        "copy": "손바닥에 도착.",
+        "concept": "기내 방송처럼 들리던 도착을 손바닥으로 느끼게 한다. 판매대의 턱을 넘어오는 종이 용기와 아래에서 받치는 손을 가까이 찍어 방문 직후의 경험을 보여 준다.",
+        "image": {
+          "name": "landing.png",
+          "media_type": "image/png",
+          "byte_length": 2596528,
+          "width": 1254,
+          "height": 1254,
+          "sha256": "0c6b818a87b1e7ac8a164ac0ccf19f295aacee1d22e936e25caeb54507a7cdf0"
+        }
+      }
+    }
+  },
+  "actual_public_jpeg_candidate": {
+    "media_type": "image/jpeg",
+    "byte_length": 85681,
+    "width": 512,
+    "height": 512,
+    "sha256": "20451686a4848d725feafbcef4d1bf0ae5429b92c63f814ec898e742d01a5ede",
+    "derived_from_sha256": "85129d04a0cbec13cb5896329849cdd62151e6a9fe39838d3af3f07182b42f86"
+  },
+  "backend_lifecycle_proposed": {
+    "scope": "proposal_for_backend_review",
+    "submit": {
+      "idempotency_key": "shrimp-demo-20261209",
+      "response_http": 202,
+      "response": {
+        "job_id": "shrimp-demo",
+        "status": "accepted",
+        "channels": {
+          "sns": "pending",
+          "landing": "pending",
+          "thumbnail": "pending"
+        }
+      }
+    },
+    "cancel": {
+      "request": {
+        "job_id": "shrimp-demo",
+        "reason": "owner_requested"
+      },
+      "response": {
+        "job_id": "shrimp-demo",
+        "status": "cancel_requested"
+      }
+    },
+    "retry": {
+      "request": {
+        "job_id": "shrimp-demo",
+        "channel": "landing",
+        "failed_attempt_id": "attempt-1"
+      },
+      "response": {
+        "job_id": "shrimp-demo",
+        "attempt_id": "attempt-2",
+        "status": "accepted",
+        "channels": {
+          "sns": "rendered",
+          "landing": "pending",
+          "thumbnail": "rendered"
+        }
+      }
+    }
+  }
+}
