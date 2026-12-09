@@ -12,11 +12,11 @@
 
 ## LLM · 현재 Draft #54
 
-완성 이미지로 게시글과 랜딩 소개를 작성하려면 `/brief`가 먼저 성공해야 한다. `/brief`가 반환한 `appeal`과 `experience`는 완성 이미지와 함께 `/post`에 전달하는 필수 입력이다.
+/brief를 성공적으로 받고 해당 응답의 `appeal`·`experience`가 현재 `PostRequest` 검증을 통과한 경우에만 `/post`를 호출한다. 디자인 엔진에서 `/brief.content`를 볼지는 선택이다. 원래 의뢰·사진과 같은 `job_id` 및 원본 SHA-256에 연결하고, Backend가 검수된 결과의 원문을 보관한다. `keep`, `visual`, `mood`는 별도의 참고 입력 후보이며 기획과 제작 지시는 엔진이 소유한다. `mood`의 `없음`은 분위기 지정이 없다는 응답이다. `/brief` 오류 또는 `/post` 입력 검증 실패 후에도 완성 이미지·기존 버전을 유지하고 콘텐츠 생성 단계만 보류한다.
 
-`keep`·`visual`·`mood` 등 기획서 내용을 이미지 제작에서 어떻게 활용할지는 LLM·Image 담당이 함께 정한다. 기획서를 연결할 때는 `job_id`와 촬영 원본 SHA-256으로 의뢰를 확인하고, Backend가 보관한 `brief_ref`를 통해 기획서 원문을 유지한다. 이번 X-008·009 실험에서는 기획서를 연결하지 않은 상태에서 이미지 제작과 산출물 회수를 검증했다.
+`/post`의 입력은 `store`, `today`, `image:{media_type,data}`, `appeal`, `experience`다. JPEG/PNG/WebP를 사용하며 디코딩한 바이트는 최대 5 MiB다. 실제 사용한 PNG는 한도 이내였다. 초과 시 원본과 별도 JPEG/WebP를 만들고 작은 글자까지 확인한 뒤 전달하는 방안과, 확인이 어려우면 콘텐츠 단계만 보류하는 방안을 협의한다. `copy`, `concept`, `business`는 현재 요청 필드 밖이므로 버전과 채널을 붙인 별도 JSON으로 유지한다. `examples.json`의 `post_request_shape_only_do_not_send`에는 실행할 수 없는 base64 자리표시자가 있다. Brief `appeal`은 모의 스키마 예제이며 실제 #54 생성 결과는 별도다.
 
-`/post`의 현재 입력은 `store`, `today`, `image:{media_type,data}`, `appeal`, `experience`다. 이미지는 JPEG/PNG/WebP의 표준 Base64이며 디코딩 뒤 최대 5 MiB다. `copy`, `concept`, `business`를 본문에 추가하면 현재 스키마가 거부한다. 최종 카피·콘셉트는 채널 및 버전이 붙은 별도 JSON에 유지한다. 이미지 200 응답의 `issues`를 승인과 분리하고, `IMAGE_UNSUPPORTED_CLAIM` 또는 근거 없는 프로모션이 있으면 해당 결과·원화를 보존한 뒤 승인 정책으로 넘기는 안을 검토한다. `/brief`가 정상이더라도 `PostRequest` 원문 길이 검증에서 실패하는 경계와 이미지 프로모션 조건 검사에는 기존 미해결 리뷰가 있다. [LLM #54](https://github.com/mackievboy/quokka-ai-project/pull/54)
+응답의 `image_read.*`에 가격·과장·프로모션 등 이슈가 있으면 **검수 상태를 보류**하는 운영안을 검토한다. 현재 #54의 이미지 프로모션 조건 누락 및 Brief→Post 문자열 검사 차이는 별도 미해결 리뷰다. 이슈 검출 여부와 게시에서 보류할지의 정책을 분리한다. 영업시간은 동일한 시작·종료값을 사용하고 `~`와 `–` 표기는 새 텍스트 계약에서 협의한다. 이미 납품된 포스터 표기와 공백을 소급 변경하지 않는다. [LLM #54](https://github.com/mackievboy/quokka-ai-project/pull/54)
 
 ## Backend · 역할 및 검토 항목
 
@@ -25,3 +25,7 @@
 Image는 JPEG 파일과 검증 메타데이터를 반환한다. Backend는 업로드 승인·완료 증빙·버전 참조와 공개 적격을 관리한다. Infra는 비공개 R2 쓰기 역할·Gateway·정리 절차를 담당한다. #51·52의 R2 읽기 발급과 JPEG 공개 중계는 기존 계약을 유지한다. 업로드 권한과 완료 영수증은 후속 협의 사항이다. #53의 실환경·URL 정규화 검증 전에는 기존 `thumbnail_url=null` 경계를 유지한다. [Backend #51](https://github.com/mackievboy/quokka-ai-project/pull/51) · [Backend #52](https://github.com/mackievboy/quokka-ai-project/pull/52) · [Frontend #53](https://github.com/mackievboy/quokka-ai-project/pull/53)
 
 리뷰 요청 범위는 Backend의 작업·수정·R2 완료 경계, LLM의 참고입력과 `/post` 호환성, Frontend의 버전별 결과·승인·완성 레터링 표시, Infra의 Linux 런처·서비스 인증·쓰기 및 Gateway 검증이다.
+
+### 공개 썸네일과 저장 상태
+
+앞서 확인한 JPEG는 **글자를 포함한 SNS 전체 프레임을 맞춘 파생 후보**다. 잘라내지 않고 양쪽 여백을 사용했다. #54가 언급한 무문구 원본·공통 베이스 후보와 분리해 팀 의견을 받는다. 공개 이미지는 R2 등록 시 `store_id`, `asset_id`, `content_type`, 길이와 SHA-256이 필요하다. SNS·랜딩 결과의 `rendered`는 엔진의 렌더 완료다. 승인된 쓰기·회수 검증 후의 저장 완료는 별도 상태다. 점주·매장 인가와 입력 버전 지문을 확인한 경우에만 작업 조회·취소·재시도를 접수한다는 제안을 유지한다.
