@@ -2,31 +2,93 @@ import { MaterialCommunityIcons } from '@expo/vector-icons'
 import { useNavigation } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { StatusBar } from 'expo-status-bar'
-import { ImageBackground, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native'
+import { Image, ImageBackground, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { foodTrucks } from '../../api/mockData'
 import type { FoodTruck } from '../../api/models'
 import { premiumPhotography } from '../../assets/premium/mockPhotography'
-import { TrukuIllustration } from '../../components/TrukuIllustration'
+import { trukuAssets } from '../../assets/truku'
 import { useAppState } from '../../hooks/useAppState'
 import type { RootStackParamList } from '../../navigation/types'
-import { premiumColors, premiumShadow, premiumSpacing } from '../../styles/theme'
+import { premiumColors, premiumRadius, premiumShadow, premiumSpacing } from '../../styles/theme'
 
-const categories = [['전체', 'silverware-fork-knife'], ['한식', 'hamburger'], ['분식', 'noodles'], ['디저트', 'cupcake'], ['음료', 'coffee-outline']] as const
-const quickActions = [['메뉴 둘러보기', 'silverware-fork-knife', 'search'], ['내 주변 찾기', 'map-marker-radius-outline', 'map'], ['찜한 푸드트럭', 'heart-outline', 'favorite'], ['이용 가이드', 'book-open-page-variant-outline', 'guide']] as const
+// Customer home: deliberately bright editorial design; no changes to data providers,
+// navigation contracts, owner/admin screens, or production/backend readiness.
+const C = {
+  canvas: '#FFF8F1',
+  cream: '#FFEDDB',
+  hero: '#FFDBAD',
+  heroLight: '#FFF2DF',
+  ink: '#322014',
+  muted: '#7B6150',
+  orange: premiumColors.accent,
+  paper: premiumColors.paper,
+  green: premiumColors.sage,
+  line: '#F0DFD0',
+} as const
 
-function HomeFeaturedCard({ compact, onPress, truck }: { compact: boolean; onPress: () => void; truck: FoodTruck }) {
+const categories = [
+  { title: '전체', icon: 'silverware-fork-knife' },
+  { title: '한식', icon: 'food' },
+  { title: '분식', icon: 'noodles' },
+  { title: '디저트', icon: 'cupcake' },
+  { title: '음료', icon: 'coffee-outline' },
+] as const
+
+type IconName = keyof typeof MaterialCommunityIcons.glyphMap
+
+function CategoryRail({ onSelect, compact }: { onSelect: (category: string) => void; compact: boolean }) {
+  return <View style={styles.categories}>
+    {categories.map((category) => <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={category.title + ' 카테고리 검색'}
+      key={category.title}
+      onPress={() => onSelect(category.title)}
+      style={styles.category}
+    >
+      <View style={[styles.categoryIcon, compact && styles.categoryIconSmall]}>
+        <MaterialCommunityIcons name={category.icon as IconName} size={compact ? 19 : 21} color={C.orange} />
+      </View>
+      <Text style={styles.categoryLabel}>{category.title}</Text>
+    </Pressable>)}
+  </View>
+}
+
+function NearbyCard({ truck, width, onOpen }: { truck: FoodTruck; width: number; onOpen: () => void }) {
   const { favoriteIds, toggleFavorite } = useAppState()
-  const liked = favoriteIds.has(truck.id)
-  return <View style={[styles.featureCard, compact && styles.featureCardCompact]}>
-    <Pressable accessibilityRole="button" accessibilityLabel={`${truck.name} 상세 보기`} onPress={onPress}>
-      <ImageBackground source={premiumPhotography.truck(truck.id)} resizeMode="cover" style={[styles.featureMedia, compact && styles.featureMediaCompact]} imageStyle={styles.featurePhoto}>
-        <View style={styles.mockBadge}><Text style={styles.mockBadgeText}>MOCK</Text></View><Text style={styles.distanceOverlay}>{truck.distance}</Text>
+  const saved = favoriteIds.has(truck.id)
+  return <View style={[styles.truckCard, { width }]}>
+    <Pressable accessibilityRole="button" accessibilityLabel={truck.name + ' 상세 보기'} onPress={onOpen}>
+      <ImageBackground
+        source={premiumPhotography.truck(truck.id)}
+        resizeMode="cover"
+        style={styles.truckPhoto}
+        imageStyle={styles.truckPhotoRounded}
+      >
+        <View style={styles.mockPill}><Text style={styles.mockPillText}>MOCK</Text></View>
+        <View style={styles.distancePill}><MaterialCommunityIcons name="map-marker" size={12} color={C.paper} /><Text style={styles.distanceText}>{truck.distance}</Text></View>
       </ImageBackground>
-      <View style={styles.featureBody}><Text numberOfLines={1} style={styles.featureName}>{truck.name}</Text><View style={styles.featureMeta}><Text style={styles.featureRating}>★ {truck.rating} <Text style={styles.featureReview}>({truck.reviewCount})</Text></Text><Text style={styles.featureStatus}>{truck.open ? '영업 중' : '영업 종료'}</Text></View></View>
+      <View style={styles.truckBody}>
+        <Text numberOfLines={1} style={styles.truckName}>{truck.name}</Text>
+        <Text numberOfLines={1} style={styles.truckArea}>{truck.area}</Text>
+        <View style={styles.truckMeta}>
+          <Text style={styles.rating}>★ {truck.rating.toFixed(1)} <Text style={styles.reviews}>({truck.reviewCount})</Text></Text>
+          <View style={[styles.statusDot, !truck.open && styles.statusDotClosed]} />
+          <Text style={[styles.statusText, !truck.open && styles.statusClosed]}>{truck.open ? '영업 중' : '영업 종료'}</Text>
+        </View>
+      </View>
     </Pressable>
-    <Pressable accessibilityRole="button" accessibilityLabel={liked ? `${truck.name} 찜 해제` : `${truck.name} 찜하기`} hitSlop={8} onPress={() => toggleFavorite(truck.id)} style={styles.featureFavorite}><MaterialCommunityIcons name={liked ? 'heart' : 'heart-outline'} size={21} color={liked ? premiumColors.accent : premiumColors.ink} /></Pressable>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={truck.name + (saved ? ' 찜 해제' : ' 찜하기')}
+      accessibilityState={{ selected: saved }}
+      onPress={() => toggleFavorite(truck.id)}
+      hitSlop={8}
+      style={styles.heart}
+    >
+      <MaterialCommunityIcons name={saved ? 'heart' : 'heart-outline'} color={saved ? C.orange : C.ink} size={21} />
+    </Pressable>
   </View>
 }
 
@@ -34,42 +96,206 @@ export function CustomerHomeScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
   const { width } = useWindowDimensions()
   const compact = width < 360
-  const heroHeight = compact ? 366 : width >= 430 ? 400 : 382
-  const trukuSize = compact ? 108 : width >= 430 ? 132 : 124
-  const openQuickAction = (action: string) => {
-    if (action === 'map') navigation.navigate('CustomerTabs', { screen: 'CustomerMap' })
-    else if (action === 'favorite') navigation.navigate('CustomerTabs', { screen: 'CustomerFavorites' })
-    else if (action === 'guide') navigation.navigate('CustomerInfo', { page: 'guide' })
-    else navigation.navigate('CustomerSearch')
-  }
+  const side = compact ? 14 : 19
+  const cardGap = 12
+  const cardWidth = (width - side * 2 - cardGap) / 2
+  const openSearch = () => navigation.navigate('CustomerSearch')
+  const openMap = () => navigation.navigate('CustomerTabs', { screen: 'CustomerMap' })
+  const openFavorites = () => navigation.navigate('CustomerTabs', { screen: 'CustomerFavorites' })
+  const openGuide = () => navigation.navigate('CustomerInfo', { page: 'guide' })
+
   return <View style={styles.screen}>
-    <StatusBar style="light" />
-    <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
-      <ImageBackground source={premiumPhotography.hero} resizeMode="cover" style={[styles.hero, { height: heroHeight }]} imageStyle={styles.heroImage}>
-        <View style={styles.heroShade} />
-        <SafeAreaView edges={['top', 'left', 'right']} style={styles.heroSafe}>
-          <View style={styles.topline}><View style={styles.brand}><MaterialCommunityIcons name="truck" size={26} color={premiumColors.accent} /><Text style={styles.brandText}>트럭세권</Text></View><Pressable accessibilityRole="button" accessibilityLabel="알림" style={styles.heroIconButton} onPress={() => navigation.navigate('CustomerInfo', { page: 'notifications' })}><MaterialCommunityIcons name="bell-outline" size={23} color={premiumColors.white} /></Pressable></View>
-          <View style={[styles.heroCopy, compact && styles.heroCopyCompact]}><Text style={[styles.heroTitle, compact && styles.heroTitleCompact]}>지금, 우리 동네{`\n`}푸드트럭을 만나보세요!</Text><Text style={styles.heroSubtitle}>거리에서 만나는 특별한 맛</Text></View>
-          <TrukuIllustration mood="hello" size={trukuSize} style={[styles.heroTruku, compact && styles.heroTrukuCompact]} />
-          <View style={styles.photoBadge}><Text style={styles.photoBadgeText}>PHOTO · MOCK CONTENT</Text></View>
-          <Pressable accessibilityRole="button" accessibilityLabel="푸드트럭과 메뉴 검색" style={styles.searchBar} onPress={() => navigation.navigate('CustomerSearch')}><MaterialCommunityIcons name="magnify" size={22} color={premiumColors.ink} /><Text style={styles.searchText}>음식, 메뉴, 매장 검색</Text><MaterialCommunityIcons name="arrow-right" size={20} color={premiumColors.ink} /></Pressable>
-        </SafeAreaView>
-      </ImageBackground>
-      <View style={[styles.categoryPanel, compact && styles.categoryPanelCompact]}>{categories.map(([label, icon]) => <Pressable accessibilityRole="button" accessibilityLabel={`${label} 카테고리 검색`} key={label} onPress={() => navigation.navigate('CustomerSearch', { initialCategory: label })} style={[styles.category, compact && styles.categoryCompact]}><View style={[styles.categoryIcon, compact && styles.categoryIconCompact]}><MaterialCommunityIcons name={icon} size={compact ? 19 : 21} color={premiumColors.accent} /></View><Text style={styles.categoryText}>{label}</Text></Pressable>)}</View>
-      <View style={styles.content}>
-        <View style={styles.sectionHeader}><View style={styles.sectionTitleLine}><Text style={styles.sectionTitle}>지금 가장 인기 있는 푸드트럭</Text><MaterialCommunityIcons name="fire" size={17} color={premiumColors.accent} /></View><Pressable accessibilityRole="button" onPress={() => navigation.navigate('CustomerSearch')}><Text style={styles.more}>전체 보기 ›</Text></Pressable></View>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.truckRow}>{foodTrucks.map((truck) => <HomeFeaturedCard compact={compact} key={truck.id} truck={truck} onPress={() => navigation.navigate('TruckDetail', { truckId: truck.id })} />)}</ScrollView>
-        <View style={styles.quickPanel}>{quickActions.map(([label, icon, action], index) => <Pressable accessibilityRole="button" key={label} onPress={() => openQuickAction(action)} style={[styles.quickAction, index < quickActions.length - 1 && styles.quickDivider]}><View style={styles.quickIcon}><MaterialCommunityIcons name={icon} size={24} color={premiumColors.accent} /></View><Text style={styles.quickLabel}>{label}</Text></Pressable>)}</View>
-        <Text style={styles.mockNotice}>매장·메뉴·영업 정보와 사진은 UI 검증용 Mock입니다.</Text>
+    <StatusBar style="dark" />
+    <ScrollView
+      showsVerticalScrollIndicator={false}
+      contentContainerStyle={styles.scrollContent}
+      accessibilityLabel="트럭세권 소비자 홈"
+    >
+      <SafeAreaView edges={['top', 'left', 'right']} style={styles.safe}>
+        <View style={[styles.topline, { paddingHorizontal: side }]}>
+          <View style={styles.brand}>
+            <View style={styles.brandSymbol}><MaterialCommunityIcons name="truck-fast" color={C.paper} size={22} /></View>
+            <View><Text style={styles.brandName}>트럭세권</Text><Text style={styles.brandCaption}>TRUCKSEKWON</Text></View>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="알림 확인"
+            onPress={() => navigation.navigate('CustomerInfo', { page: 'notifications' })}
+            style={styles.bellButton}
+          ><MaterialCommunityIcons name="bell-outline" color={C.ink} size={23} /></Pressable>
+        </View>
+      </SafeAreaView>
+
+      <View style={[styles.hero, { marginHorizontal: side, height: compact ? 225 : 238 }]}>
+        <View pointerEvents="none" style={styles.heroSun} />
+        <View pointerEvents="none" style={styles.heroCurve} />
+        <View pointerEvents="none" style={styles.heroCircle} />
+        <MaterialCommunityIcons name="star-four-points" size={22} color="#F6A345" style={styles.heroSparkle} />
+        <Image
+          accessibilityLabel="초록색 앞치마를 입고 인사하는 공식 트쿠"
+          source={trukuAssets.standard.fullbody}
+          resizeMode="contain"
+          style={[styles.heroMascot, { width: compact ? 153 : 177, height: compact ? 208 : 225 }]}
+        />
+        <View style={[styles.heroCopy, { left: compact ? 145 : 162, right: 9 }]}>
+          <Text style={[styles.heroEyebrow, compact && styles.heroEyebrowSmall]}>NEARBY FOOD DISCOVERY</Text>
+          <Text style={[styles.heroTitle, compact && styles.heroTitleSmall]}>가까운 곳에,{ '\n' }맛있는 즐거움.</Text>
+          <View style={styles.heroRule} />
+          <Text style={[styles.heroSubtitle, compact && styles.heroSubtitleSmall]}>지금 내 주변의{ '\n' }푸드트럭을 발견해 봐!</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="주변 푸드트럭 지도 열기" onPress={openMap} style={styles.heroLink}>
+            <Text style={styles.heroLinkText}>주변 탐색하기</Text>
+            <MaterialCommunityIcons name="arrow-top-right" size={16} color={C.ink} />
+          </Pressable>
+        </View>
       </View>
+
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="음식 메뉴 푸드트럭 검색"
+        onPress={openSearch}
+        style={[styles.searchBar, { marginHorizontal: side }]}
+      >
+        <View style={styles.searchIcon}><MaterialCommunityIcons name="magnify" size={24} color={C.orange} /></View>
+        <Text style={styles.searchPlaceholder}>어떤 음식이 생각나?</Text>
+        <MaterialCommunityIcons name="arrow-right" size={21} color={C.ink} />
+      </Pressable>
+
+      <CategoryRail compact={compact} onSelect={(category) => navigation.navigate('CustomerSearch', { initialCategory: category })} />
+
+      <View style={[styles.section, { paddingHorizontal: side }]}>
+        <View style={styles.sectionHeader}>
+          <View style={styles.sectionCopy}>
+            <Text style={styles.eyebrow}>NEAR YOU · DEMO</Text>
+            <Text style={[styles.sectionTitle, compact && styles.sectionTitleSmall]}>지금 가까운 푸드트럭</Text>
+            <Text style={styles.sectionSubtitle}>동네에서 발견하는 맛있는 순간</Text>
+          </View>
+          <Pressable accessibilityRole="button" accessibilityLabel="지도에서 주변 푸드트럭 보기" onPress={openMap} style={styles.mapLink}>
+            <Text style={styles.mapLinkText}>지도 보기</Text>
+            <MaterialCommunityIcons name="arrow-top-right" size={15} color={C.orange} />
+          </Pressable>
+        </View>
+
+        <View style={styles.truckGrid}>
+          {foodTrucks.slice(0, 2).map((truck) => <NearbyCard
+            key={truck.id}
+            truck={truck}
+            width={cardWidth}
+            onOpen={() => navigation.navigate('TruckDetail', { truckId: truck.id })}
+          />)}
+        </View>
+      </View>
+
+      <View style={[styles.shortcutPanel, { marginHorizontal: side }]}>
+        {([
+          ['메뉴 찾기', 'silverware-fork-knife', openSearch],
+          ['내 주변', 'map-marker-radius-outline', openMap],
+          ['찜한 트럭', 'heart-outline', openFavorites],
+          ['이용 가이드', 'book-open-page-variant-outline', openGuide],
+        ] as const).map(([label, icon, action], index) => <Pressable
+          key={label}
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          onPress={action}
+          style={[styles.shortcut, index !== 3 && styles.shortcutDivider]}
+        >
+          <View style={styles.shortcutIcon}><MaterialCommunityIcons name={icon as IconName} size={23} color={C.orange} /></View>
+          <Text style={styles.shortcutText}>{label}</Text>
+        </Pressable>)}
+      </View>
+
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="동네 푸드트럭 이용 가이드 보기"
+        onPress={openGuide}
+        style={[styles.editorial, { marginHorizontal: side }]}
+      >
+        <ImageBackground source={premiumPhotography.editorial} resizeMode="cover" style={styles.editorialImage} imageStyle={styles.editorialImageRounded}>
+          <View style={styles.editorialOverlay} />
+          <Text style={styles.editorialEyebrow}>THE STREET FOOD EDIT</Text>
+          <Text style={styles.editorialTitle}>우리 동네 맛있는 길,{'\n'}트럭세권에서 시작해</Text>
+          <View style={styles.editorialMore}><Text style={styles.editorialMoreText}>이용 가이드</Text><MaterialCommunityIcons name="arrow-right" size={16} color={C.ink} /></View>
+        </ImageBackground>
+      </Pressable>
+
+      <Text style={[styles.mockNotice, { marginHorizontal: side }]}>사진·매장·영업 정보는 화면 검수용 Mock이야. 실제 위치와 영업 여부를 의미하지 않아.</Text>
     </ScrollView>
   </View>
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: premiumColors.canvas }, scrollContent: { paddingBottom: premiumSpacing.xxl }, hero: { backgroundColor: '#2A160D' }, heroImage: { width: '100%', height: '100%' }, heroShade: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(26,17,12,0.12)' }, heroSafe: { flex: 1, paddingHorizontal: premiumSpacing.lg },
-  topline: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }, brand: { flexDirection: 'row', alignItems: 'center', gap: 8 }, brandText: { color: premiumColors.white, fontSize: 20, fontWeight: '900', letterSpacing: -0.6 }, heroIconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }, heroCopy: { position: 'absolute', top: 118, left: premiumSpacing.lg, width: 238 }, heroCopyCompact: { top: 114, width: 188 }, heroTitle: { color: premiumColors.white, fontSize: 27, lineHeight: 34, fontWeight: '900', letterSpacing: -1.15, textShadowColor: 'rgba(0,0,0,0.72)', textShadowOffset: { width: 0, height: 2 }, textShadowRadius: 8 }, heroTitleCompact: { fontSize: 22, lineHeight: 28, letterSpacing: -0.8 }, heroSubtitle: { color: 'rgba(255,255,255,0.96)', marginTop: 7, fontSize: 12, fontWeight: '700', textShadowColor: 'rgba(0,0,0,0.68)', textShadowRadius: 5 }, heroTruku: { position: 'absolute', right: -2, bottom: 72 }, heroTrukuCompact: { right: -7, bottom: 68 }, photoBadge: { position: 'absolute', left: premiumSpacing.lg, bottom: 112, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, backgroundColor: 'rgba(53,36,27,0.68)' }, photoBadgeText: { color: premiumColors.white, fontSize: 7, fontWeight: '900', letterSpacing: 1 }, searchBar: { position: 'absolute', left: premiumSpacing.lg, right: premiumSpacing.lg, bottom: 20, minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 17, borderRadius: 16, backgroundColor: 'rgba(255,255,255,0.98)', ...premiumShadow }, searchText: { flex: 1, color: premiumColors.inkMuted, fontSize: 14, fontWeight: '700' },
-  categoryPanel: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: premiumSpacing.lg, paddingTop: 14, paddingBottom: 16, borderBottomLeftRadius: 24, borderBottomRightRadius: 24, backgroundColor: premiumColors.paper, ...premiumShadow }, categoryPanelCompact: { paddingHorizontal: 10 }, category: { width: 58, alignItems: 'center', gap: 6 }, categoryCompact: { width: 52 }, categoryIcon: { width: 46, height: 46, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: premiumColors.borderSoft, borderRadius: 15, backgroundColor: '#FFF9F3' }, categoryIconCompact: { width: 42, height: 42, borderRadius: 14 }, categoryText: { color: premiumColors.ink, fontSize: 10, fontWeight: '800' }, content: { paddingTop: premiumSpacing.lg, gap: premiumSpacing.lg }, sectionHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: premiumSpacing.lg, gap: premiumSpacing.md }, sectionTitleLine: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 5 }, sectionTitle: { flexShrink: 1, color: premiumColors.ink, fontSize: 18, fontWeight: '900', letterSpacing: -0.65 }, more: { color: premiumColors.inkMuted, fontSize: 11, fontWeight: '800' }, truckRow: { paddingHorizontal: premiumSpacing.lg, paddingBottom: 4, gap: 10 },
-  featureCard: { width: 168, overflow: 'hidden', borderWidth: 1, borderColor: premiumColors.borderSoft, borderRadius: 17, backgroundColor: premiumColors.paper, ...premiumShadow }, featureCardCompact: { width: 154 }, featureMedia: { height: 142, overflow: 'hidden', backgroundColor: premiumColors.borderSoft }, featureMediaCompact: { height: 130 }, featurePhoto: { width: '100%', height: '100%', borderTopLeftRadius: 17, borderTopRightRadius: 17 }, mockBadge: { position: 'absolute', top: 9, left: 9, paddingHorizontal: 7, paddingVertical: 4, borderRadius: 999, backgroundColor: 'rgba(53,36,27,0.74)' }, mockBadgeText: { color: premiumColors.white, fontSize: 7, fontWeight: '900', letterSpacing: 0.9 }, distanceOverlay: { position: 'absolute', left: 11, bottom: 9, color: premiumColors.white, fontSize: 11, fontWeight: '900', textShadowColor: '#000', textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 7 }, featureBody: { minHeight: 76, justifyContent: 'center', gap: 7, paddingHorizontal: 12, paddingVertical: 10, paddingRight: 38 }, featureName: { color: premiumColors.ink, fontSize: 14, fontWeight: '900', letterSpacing: -0.45 }, featureMeta: { flexDirection: 'row', alignItems: 'center', gap: 6 }, featureRating: { color: premiumColors.accent, fontSize: 11, fontWeight: '900' }, featureReview: { color: premiumColors.inkMuted, fontWeight: '600' }, featureStatus: { color: premiumColors.sage, fontSize: 10, fontWeight: '900' }, featureFavorite: { position: 'absolute', right: 7, bottom: 18, width: 36, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: 18, backgroundColor: '#FFF3E7' },
-  quickPanel: { flexDirection: 'row', marginHorizontal: premiumSpacing.lg, paddingVertical: 16, borderWidth: 1, borderColor: premiumColors.borderSoft, borderRadius: 20, backgroundColor: premiumColors.paper, ...premiumShadow }, quickAction: { flex: 1, alignItems: 'center', gap: 8, paddingHorizontal: 5 }, quickDivider: { borderRightWidth: 1, borderRightColor: premiumColors.borderSoft }, quickIcon: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: '#FFF0E2' }, quickLabel: { color: premiumColors.ink, fontSize: 10, lineHeight: 14, fontWeight: '800', textAlign: 'center' }, mockNotice: { color: premiumColors.inkMuted, paddingHorizontal: premiumSpacing.lg, fontSize: 10, lineHeight: 15, textAlign: 'center' },
+  screen: { flex: 1, backgroundColor: C.canvas },
+  scrollContent: { paddingBottom: premiumSpacing.xxl, gap: 18 },
+  safe: { backgroundColor: C.canvas },
+  topline: { minHeight: 57, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 4 },
+  brand: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  brandSymbol: { width: 37, height: 37, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: C.orange },
+  brandName: { color: C.ink, fontSize: 19, fontWeight: '900', letterSpacing: -0.8 },
+  brandCaption: { color: C.orange, fontSize: 7, fontWeight: '800', letterSpacing: 2.1 },
+  bellButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 22, backgroundColor: C.paper },
+  hero: { position: 'relative', overflow: 'hidden', borderRadius: 28, backgroundColor: C.hero },
+  heroSun: { position: 'absolute', left: -44, top: -80, width: 265, height: 265, borderRadius: 150, backgroundColor: '#FFECCF' },
+  heroCurve: { position: 'absolute', left: -135, bottom: -185, width: 390, height: 305, borderRadius: 200, backgroundColor: '#FFCC95' },
+  heroCircle: { position: 'absolute', right: -26, top: -40, width: 120, height: 120, borderRadius: 65, backgroundColor: C.heroLight, opacity: 0.6 },
+  heroSparkle: { position: 'absolute', top: 18, left: 20 },
+  heroMascot: { position: 'absolute', bottom: -2, left: -6 },
+  heroCopy: { position: 'absolute', top: 26, bottom: 10, justifyContent: 'flex-start' },
+  heroEyebrow: { color: '#BD5419', fontSize: 8, fontWeight: '900', letterSpacing: 1.0 },
+  heroEyebrowSmall: { fontSize: 7, letterSpacing: 0.45 },
+  heroTitle: { color: C.ink, marginTop: 11, fontSize: 23, lineHeight: 30, fontWeight: '900', letterSpacing: -1.1 },
+  heroTitleSmall: { fontSize: 18.5, lineHeight: 25, letterSpacing: -0.8 },
+  heroRule: { marginTop: 10, width: 52, height: 4, borderRadius: 3, backgroundColor: C.orange },
+  heroSubtitle: { color: '#684B38', marginTop: 11, fontSize: 12, lineHeight: 18, fontWeight: '700' },
+  heroSubtitleSmall: { fontSize: 11, lineHeight: 16 },
+  heroLink: { alignSelf: 'flex-start', minHeight: 36, marginTop: 10, flexDirection: 'row', gap: 3, alignItems: 'center' },
+  heroLinkText: { color: C.ink, fontSize: 11, fontWeight: '900' },
+  searchBar: { minHeight: 58, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 9, paddingRight: 18, borderWidth: 1, borderColor: C.line, borderRadius: 20, backgroundColor: C.paper, ...premiumShadow },
+  searchIcon: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: '#FFF0E4' },
+  searchPlaceholder: { flex: 1, color: C.muted, fontSize: 14, fontWeight: '700' },
+  categories: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 17, paddingBottom: 7 },
+  category: { width: '19%', alignItems: 'center', gap: 7 },
+  categoryIcon: { width: 50, height: 50, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#F4E3D7', borderRadius: 17, backgroundColor: C.paper },
+  categoryIconSmall: { width: 44, height: 44, borderRadius: 15 },
+  categoryLabel: { color: C.ink, fontSize: 11, fontWeight: '800' },
+  section: { gap: 14 },
+  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', gap: 6 },
+  sectionCopy: { flex: 1 },
+  eyebrow: { color: C.orange, marginBottom: 4, fontSize: 9, letterSpacing: 1.25, fontWeight: '900' },
+  sectionTitle: { color: C.ink, fontSize: 21, fontWeight: '900', letterSpacing: -0.8 },
+  sectionTitleSmall: { fontSize: 18 },
+  sectionSubtitle: { color: C.muted, marginTop: 4, fontSize: 11 },
+  mapLink: { flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: 2 },
+  mapLinkText: { color: C.orange, fontSize: 11, fontWeight: '900' },
+  truckGrid: { flexDirection: 'row', gap: 12 },
+  truckCard: { borderRadius: 18, overflow: 'hidden', borderWidth: 1, borderColor: C.line, backgroundColor: C.paper, ...premiumShadow },
+  truckPhoto: { height: 142, justifyContent: 'space-between', alignItems: 'flex-start', padding: 10 },
+  truckPhotoRounded: { borderTopLeftRadius: 18, borderTopRightRadius: 18 },
+  mockPill: { paddingHorizontal: 7, paddingVertical: 4, borderRadius: 6, backgroundColor: 'rgba(42,27,16,0.68)' },
+  mockPillText: { color: C.paper, fontSize: 8, fontWeight: '900', letterSpacing: 0.6 },
+  distancePill: { flexDirection: 'row', alignItems: 'center', gap: 1, paddingHorizontal: 6, paddingVertical: 4, borderRadius: 7, backgroundColor: 'rgba(42,27,16,0.74)' },
+  distanceText: { color: C.paper, fontSize: 10, fontWeight: '900' },
+  truckBody: { minHeight: 94, padding: 10, paddingRight: 11, gap: 5 },
+  truckName: { color: C.ink, fontSize: 13, fontWeight: '900', letterSpacing: -0.4 },
+  truckArea: { color: C.muted, fontSize: 10 },
+  truckMeta: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4, paddingRight: 10 },
+  rating: { color: C.orange, fontSize: 10, fontWeight: '900' },
+  reviews: { color: C.muted, fontWeight: '600' },
+  statusDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: C.green },
+  statusDotClosed: { backgroundColor: '#A59E93' },
+  statusText: { color: C.green, fontSize: 9, fontWeight: '800' },
+  statusClosed: { color: C.muted },
+  heart: { position: 'absolute', top: 10, right: 10, width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: 19, backgroundColor: 'rgba(255,255,255,0.94)' },
+  shortcutPanel: { minHeight: 101, flexDirection: 'row', alignItems: 'stretch', paddingVertical: 15, borderRadius: 21, borderWidth: 1, borderColor: C.line, backgroundColor: C.paper, ...premiumShadow },
+  shortcut: { width: '25%', alignItems: 'center', justifyContent: 'center', gap: 9 },
+  shortcutDivider: { borderRightWidth: 1, borderRightColor: C.line },
+  shortcutIcon: { width: 41, height: 41, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: '#FFF1E6' },
+  shortcutText: { color: C.ink, fontSize: 10, fontWeight: '800' },
+  editorial: { overflow: 'hidden', borderRadius: 22, backgroundColor: C.ink },
+  editorialImage: { height: 205, justifyContent: 'flex-end', padding: 18 },
+  editorialImageRounded: { borderRadius: 22 },
+  editorialOverlay: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(20,14,10,0.45)' },
+  editorialEyebrow: { color: '#FFD0A1', fontSize: 9, fontWeight: '900', letterSpacing: 1.7 },
+  editorialTitle: { color: C.paper, marginTop: 8, fontSize: 22, lineHeight: 29, fontWeight: '900', letterSpacing: -0.7 },
+  editorialMore: { flexDirection: 'row', alignItems: 'center', gap: 5, alignSelf: 'flex-start', marginTop: 14, paddingVertical: 9, paddingHorizontal: 12, borderRadius: 11, backgroundColor: C.paper },
+  editorialMoreText: { color: C.ink, fontSize: 11, fontWeight: '900' },
+  mockNotice: { color: C.muted, paddingVertical: 6, fontSize: 10, lineHeight: 16, textAlign: 'center' },
 })
