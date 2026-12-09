@@ -1,0 +1,53 @@
+name: PR53 isolated web-image visual smoke
+on:
+  push:
+    branches:
+      - codex/pr53-web-visual-20261209
+permissions:
+  contents: read
+jobs:
+  web-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install locked frontend
+        run: npm ci --no-audit --no-fund
+      - name: Install Expo web dependencies (validation runner only)
+        run: npx expo install react-dom react-native-web @expo/metro-runtime --npm
+      - name: Install browser test tool (validation runner only)
+        run: npm install --no-save --package-lock=false playwright@1.58.0
+      - name: Install Chromium browser
+        run: npx playwright install --with-deps chromium
+      - name: Start Expo development Web with isolated fixture
+        run: |
+          EXPO_OFFLINE=1 CI=1 npx expo start --web --port 19006 > /tmp/pr53-expo-web.log 2>&1 &
+          echo $! > /tmp/pr53-expo.pid
+          for i in $(seq 1 120); do
+            if curl --fail --silent http://127.0.0.1:19006/ > /dev/null; then
+              echo "Expo Web is ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          cat /tmp/pr53-expo-web.log
+          exit 1
+      - name: Browser visual assertion - 200/404/null
+        run: node scripts/validate-public-thumbnail-web.cjs
+      - name: Export Expo log
+        if: always()
+        run: cp /tmp/pr53-expo-web.log artifacts/expo.log 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pr53-web-visual-evidence
+          path: frontend/artifacts/
+          if-no-files-found: warn
