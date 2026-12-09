@@ -148,45 +148,51 @@ export function CustomerHomeScreen() {
 
       {winter ? <View style={styles.winterRibbon}><MaterialCommunityIcons name="snowflake" size={16} color={P.gold} /><Text style={styles.winterRibbonText}>TRUKU'S CHRISTMAS STREET · 2026</Text><MaterialCommunityIcons name="snowflake" size={16} color={P.gold} /></View> : null}
 
-      <View style={[styles.hero, winter && styles.christmasHero, { marginHorizontal: side }]}>
-        {winter ? <Snowfall /> : null}
-        <View style={styles.heroTop}>
-          <View style={styles.heroCopy}>
-            <Text style={[styles.heroEyebrow, winter && styles.heroEyebrowWinter]}>{winter ? 'A LITTLE CHRISTMAS MAGIC' : 'DISCOVER THE STREET FOOD'}</Text>
-            <Text style={[styles.heroTitle, compact && styles.heroTitleCompact, winter && styles.heroTitleWinter]}>
-              {winter ? <>트쿠와 함께{'\n'}따뜻한 겨울.</> : <>동네의 맛이,{'\n'}특별해지는 순간.</>}
-            </Text>
-            <View style={[styles.heroRule, winter && styles.heroRuleWinter]} />
-            <Text style={[styles.heroSubtitle, winter && styles.heroSubtitleWinter]}>{winter ? <>눈 내리는 골목에서{'\n'}따뜻한 한 입을 찾아봐.</> : <>오늘도 트쿠와 함께{'\n'}맛있는 골목을 발견해 봐.</>}</Text>
-          </View>
-          <Image accessibilityLabel={winter ? '산타 모자와 크리스마스 옷을 입은 공식 트쿠' : '초록색 앞치마를 입고 인사하는 공식 트쿠'}
-            source={truku.fullbody} resizeMode="contain" style={[styles.heroMascot, compact && styles.heroMascotCompact]} />
-        </View>
-
-        <Pressable accessibilityRole="button" accessibilityLabel="주변 푸드트럭 지도 열기" onPress={openMap} style={styles.truckStage}>
-          <ImageBackground source={premiumPhotography.hero} resizeMode="cover" style={styles.heroTruckImage} imageStyle={styles.heroTruckImageRadius}>
-            <View style={[styles.heroTruckTint, winter && styles.heroTruckTintWinter]} />
-            <View style={styles.truckPhotoFlag}><MaterialCommunityIcons name="truck-outline" size={14} color="#FFFFFF" /><Text style={styles.truckPhotoFlagText}>CONCEPT TRUCK · MOCK</Text></View>
-            <View style={styles.truckPhotoBottom}>
-              <View><Text style={styles.truckPhotoEyebrow}>{winter ? 'CHRISTMAS NIGHT MARKET' : 'OUR LITTLE FOOD TRUCK'}</Text><Text style={styles.truckPhotoTitle}>{winter ? '골목마다 반짝이는 겨울 축제' : '우리 동네 작은 맛집 여행'}</Text></View>
-              <View style={styles.truckPhotoArrow}><MaterialCommunityIcons name="arrow-top-right" size={20} color={P.ink} /></View>
+      {/* Archive-approved concept: full-bleed food-truck hero, large official Truku and real UI controls. */}
+      <View style={[styles.approvedHeroFrame, winter && styles.approvedWinterFrame, { marginHorizontal: side }]}>
+        <ImageBackground
+          source={premiumPhotography.hero}
+          resizeMode="cover"
+          style={[styles.approvedHeroImage, compact && styles.approvedHeroCompact]}
+          imageStyle={styles.approvedHeroPhoto}
+        >
+          <View pointerEvents="none" style={[styles.approvedHeroShade, winter && styles.approvedWinterShade]} />
+          {winter ? <Snowfall /> : null}
+          <View style={styles.approvedTop}>
+            <View style={styles.approvedEyebrowRow}>
+              <MaterialCommunityIcons name={winter ? 'snowflake' : 'truck-fast'} size={17} color={winter ? '#E6BC73' : '#FF9B33'} />
+              <Text style={styles.approvedEyebrow}>{winter ? 'A LITTLE CHRISTMAS MAGIC' : 'STREET FOOD DISCOVERY'}</Text>
             </View>
-          </ImageBackground>
-        </Pressable>
+            {winter ? <Text style={styles.approvedEdition}>CHRISTMAS EDITION 2026</Text> : <Text style={styles.approvedEdition}>TRUKU ORIGINAL</Text>}
+          </View>
+          <View style={styles.approvedHeroCopy}>
+            <Text style={[styles.approvedTitle, compact && styles.approvedTitleCompact]}>
+              {winter ? <>트쿠와 함께{'\n'}따뜻한 겨울을{'\n'}만나보세요.</> : <>지금, 우리 동네{'\n'}푸드트럭을{'\n'}만나보세요.</>}
+            </Text>
+            <View style={[styles.approvedAccentLine, winter && styles.approvedAccentWinter]} />
+            <Text style={styles.approvedSubtitle}>{winter ? '반짝이는 골목에서 만나는 특별한 겨울의 맛' : '거리에서 만나는 특별한 맛, 트럭세권!'}</Text>
+          </View>
+          <Image
+            accessibilityLabel={winter ? '산타 모자와 크리스마스 옷을 입은 공식 트쿠' : '초록색 앞치마를 입고 인사하는 공식 트쿠'}
+            source={truku.fullbody}
+            resizeMode="contain"
+            style={[styles.approvedHeroTruku, compact && styles.approvedHeroTrukuCompact]}
+          />
+          <View style={styles.approvedPhotoNotice}><Text style={styles.approvedPhotoNoticeText}>CONCEPT PHOTO · MOCK</Text></View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="음식 메뉴 푸드트럭 검색"
+            onPress={openSearch}
+            style={styles.approvedSearch}
+          >
+            <MaterialCommunityIcons name="magnify" size={23} color={P.ink} />
+            <Text style={styles.approvedSearchText}>음식, 메뉴, 매장 검색</Text>
+            <MaterialCommunityIcons name="arrow-right" size={21} color={P.ink} />
+          </Pressable>
+        </ImageBackground>
       </View>
 
-      <Pressable accessibilityRole="button" accessibilityLabel="음식 메뉴 푸드트럭 검색" onPress={openSearch} style={[styles.searchBar, winter && styles.searchBarWinter, { marginHorizontal: side }]}>
-        <View style={[styles.searchIcon, winter && styles.searchIconWinter]}><MaterialCommunityIcons name="magnify" size={24} color={winter ? P.forest : P.orange} /></View>
-        <Text style={styles.searchPlaceholder}>어떤 음식이 생각나?</Text><MaterialCommunityIcons name="arrow-right" size={21} color={P.ink} />
-      </Pressable>
-
       <CategoryRail compact={compact} winter={winter} onSelect={(category) => navigation.navigate('CustomerSearch', { initialCategory: category })} />
-
-      <Pressable accessibilityRole="button" accessibilityLabel="트쿠와 함께 푸드트럭 찾기" onPress={openSearch} style={[styles.trukuTip, winter && styles.trukuTipWinter, { marginHorizontal: side }]}>
-        <Image source={getPose(truku, winter ? 'warm-cocoa' : 'search')} resizeMode="contain" style={styles.tipMascot} />
-        <View style={styles.tipCopy}><Text style={[styles.tipLabel, winter && styles.tipLabelWinter]}>{winter ? 'TRUKU’S COCOA BREAK' : 'A LITTLE TIP FROM TRUKU'}</Text><Text style={[styles.tipTitle, winter && styles.winterWhite]}>{winter ? '따끈한 코코아 한 잔 어때?' : '뭐 먹을지 고민이라면?'}</Text><Text style={[styles.tipSubtitle, winter && styles.tipSubtitleWinter]}>{winter ? '트쿠와 함께 겨울 간식을 찾아봐!' : '트쿠가 골목의 맛있는 선택을 도와줄게.'}</Text></View>
-        <MaterialCommunityIcons name="arrow-top-right" size={18} color={winter ? '#F2D6A5' : P.orange} />
-      </Pressable>
 
       <View style={[styles.section, { paddingHorizontal: side }]}>
         <View style={styles.sectionHeader}>
@@ -218,6 +224,12 @@ export function CustomerHomeScreen() {
         </View>
       </View>
 
+      <Pressable accessibilityRole="button" accessibilityLabel="트쿠와 함께 푸드트럭 찾기" onPress={openSearch} style={[styles.trukuTip, winter && styles.trukuTipWinter, { marginHorizontal: side }]}>
+        <Image source={getPose(truku, winter ? 'warm-cocoa' : 'search')} resizeMode="contain" style={styles.tipMascot} />
+        <View style={styles.tipCopy}><Text style={[styles.tipLabel, winter && styles.tipLabelWinter]}>{winter ? 'TRUKU’S COCOA BREAK' : 'A LITTLE TIP FROM TRUKU'}</Text><Text style={[styles.tipTitle, winter && styles.winterWhite]}>{winter ? '따끈한 코코아 한 잔 어때?' : '뭐 먹을지 고민이라면?'}</Text><Text style={[styles.tipSubtitle, winter && styles.tipSubtitleWinter]}>{winter ? '트쿠와 함께 겨울 간식을 찾아봐!' : '트쿠가 골목의 맛있는 선택을 도와줄게.'}</Text></View>
+        <MaterialCommunityIcons name="arrow-top-right" size={18} color={winter ? '#F2D6A5' : P.orange} />
+      </Pressable>
+
       <View style={[styles.shortcutPanel, winter && styles.shortcutPanelWinter, { marginHorizontal: side }]}>
         {([
           ['메뉴 찾기', 'silverware-fork-knife', openSearch],
@@ -244,6 +256,29 @@ export function CustomerHomeScreen() {
 }
 
 const styles = StyleSheet.create({
+  approvedHeroFrame: { borderRadius: 24, overflow: 'hidden', backgroundColor: '#402115', borderWidth: 1, borderColor: '#EFC5A3', ...premiumShadow },
+  approvedWinterFrame: { borderColor: '#AD8754', backgroundColor: '#142D28' },
+  approvedHeroImage: { height: 365, position: 'relative', padding: 16 },
+  approvedHeroCompact: { height: 342, padding: 14 },
+  approvedHeroPhoto: { borderRadius: 23 },
+  approvedHeroShade: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(32,12,4,0.49)' },
+  approvedWinterShade: { backgroundColor: 'rgba(9,31,27,0.72)' },
+  approvedTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', zIndex: 5 },
+  approvedEyebrowRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  approvedEyebrow: { color: '#FFE6C8', fontSize: 8, fontWeight: '900', letterSpacing: 1.25 },
+  approvedEdition: { color: '#F9D8B3', fontSize: 8, fontWeight: '900', letterSpacing: 0.5 },
+  approvedHeroCopy: { position: 'absolute', top: 86, left: 19, zIndex: 3, width: 222 },
+  approvedTitle: { color: '#FFFCF6', fontSize: 28, fontWeight: '900', lineHeight: 36, letterSpacing: -1.4, textShadowColor: 'rgba(18,9,3,0.75)', textShadowRadius: 8 },
+  approvedTitleCompact: { fontSize: 24, lineHeight: 31, width: 190 },
+  approvedAccentLine: { width: 79, height: 4, marginTop: 12, borderRadius: 3, backgroundColor: '#FF922F' },
+  approvedAccentWinter: { backgroundColor: '#E9BD72' },
+  approvedSubtitle: { marginTop: 9, maxWidth: 201, color: '#FFF2E1', fontSize: 11, lineHeight: 17, fontWeight: '800', textShadowColor: 'rgba(15,10,6,0.8)', textShadowRadius: 4 },
+  approvedHeroTruku: { position: 'absolute', bottom: 61, right: -8, width: 188, height: 221, zIndex: 2 },
+  approvedHeroTrukuCompact: { width: 153, height: 190, right: -7, bottom: 58 },
+  approvedPhotoNotice: { position: 'absolute', bottom: 78, left: 18, zIndex: 3 },
+  approvedPhotoNoticeText: { color: '#FFE6C7', fontSize: 8, fontWeight: '900', letterSpacing: 0.8 },
+  approvedSearch: { position: 'absolute', bottom: 14, left: 12, right: 12, height: 53, zIndex: 8, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 17, backgroundColor: '#FFFCF8', ...premiumShadow },
+  approvedSearchText: { color: '#786657', flex: 1, fontSize: 13, fontWeight: '700' },
   screen: { flex: 1, backgroundColor: P.canvas },
   winterScreen: { backgroundColor: '#153B33' },
   scrollContent: { paddingBottom: 36, gap: 16 },
