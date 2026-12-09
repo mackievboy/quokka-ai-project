@@ -2,7 +2,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const { chromium } = require('playwright')
 const pages = [
-  ['home','가까운 곳에,'],
+  ['home','지금, 우리 동네'],
   ['favorites','찜한 푸드트럭'],
   ['profile','내 정보'],
   ['map','주변 푸드트럭'],
