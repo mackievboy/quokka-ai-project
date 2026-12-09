@@ -1,9 +1,9 @@
-name: Truku rich holiday actual screenshots
+name: Approved archive visual fidelity screenshots
 
 on:
   push:
     branches:
-      - design/truku-rich-visual-captures-20261209
+      - design/approved-archive-restore-20261209
 
 permissions:
   contents: read
@@ -50,6 +50,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: truku-rich-visual-screenshots
+          name: approved-archive-real-screens
           path: frontend/artifacts/
           if-no-files-found: warn
