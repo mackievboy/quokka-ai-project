@@ -186,8 +186,8 @@ export function CustomerHomeScreen() {
         </View>
         <View style={styles.trukuDiscoverGrid}>
           {(season === 'christmas'
-            ? [trukuAssets.christmas.actions[2], trukuAssets.christmas.actions[5], trukuAssets.christmas.actions[6]]
-            : [trukuAssets.standard.actions[3], trukuAssets.standard.actions[4], trukuAssets.standard.actions[5]]
+            ? [trukuAssets.christmas.actions[2]!, trukuAssets.christmas.actions[5]!, trukuAssets.christmas.actions[6]!]
+            : [trukuAssets.standard.actions[3]!, trukuAssets.standard.actions[4]!, trukuAssets.standard.actions[5]!]
           ).map((asset, index) => <Pressable accessibilityRole="button" accessibilityLabel={asset.label + ' 트쿠 카드'} key={asset.key} onPress={index === 1 ? openMap : openSearch} style={[styles.trukuDiscoverCard, season === 'christmas' && styles.trukuDiscoverCardHoliday]}>
             <Image source={asset.source} resizeMode="contain" style={styles.trukuDiscoverImage} />
             <Text style={[styles.trukuDiscoverLabel, season === 'christmas' && styles.trukuDiscoverTitleHoliday]}>{season === 'christmas' ? ['선물 찾기', '트리 나들이', '코코아 한 잔'][index] : ['먹거리 검색', '가까운 위치', '오늘의 메뉴'][index]}</Text>
@@ -244,7 +244,7 @@ export function CustomerHomeScreen() {
       >
         <ImageBackground source={premiumPhotography.editorial} resizeMode="cover" style={styles.editorialImage} imageStyle={styles.editorialImageRounded}>
           <View style={styles.editorialOverlay} />
-          <Image source={season === 'christmas' ? trukuAssets.christmas.actions[3].source : trukuAssets.standard.actions[1].source} resizeMode="contain" style={styles.editorialTruku} />
+          <Image source={season === 'christmas' ? trukuAssets.christmas.actions[3]!.source : trukuAssets.standard.actions[1]!.source} resizeMode="contain" style={styles.editorialTruku} />
           <Text style={styles.editorialEyebrow}>THE STREET FOOD EDIT</Text>
           <Text style={styles.editorialTitle}>우리 동네 맛있는 길,{'\n'}트럭세권에서 시작해</Text>
           <View style={styles.editorialMore}><Text style={styles.editorialMoreText}>이용 가이드</Text><MaterialCommunityIcons name="arrow-right" size={16} color={C.ink} /></View>
