@@ -39,7 +39,7 @@ async function run() {
         await page.getByRole('button',{name:'전체'}).click()
         assert.equal(await cards.count(),3,'all filter reset broken')
         await page.getByRole('button',{name:'행복 붕어빵 트럭 상세 보기'}).click()
-        await page.getByText('행복 붕어빵 트럭').first().waitFor({timeout:25000})
+        await page.getByText('디저트 · 푸드트럭').waitFor({timeout:25000})
         await page.getByRole('tab',{name:'매장 정보'}).click()
         await page.getByText('Backend 연동 후 실제 일정이 표시됩니다.').waitFor({timeout:15000})
         await page.getByRole('tab',{name:'메뉴'}).click()
