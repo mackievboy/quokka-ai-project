@@ -29,13 +29,15 @@ const P = {
 function ResultCard({ truck, onOpen }: { truck: FoodTruck; onOpen: () => void }) {
   const { favoriteIds, toggleFavorite } = useAppState()
   const saved = favoriteIds.has(truck.id)
+  const { width: viewportWidth } = useWindowDimensions()
+  const compact = viewportWidth < 360
   return <View style={styles.resultCard}>
     <Pressable style={styles.resultMain} accessibilityRole="button" accessibilityLabel={truck.name + ' 상세 보기'} onPress={onOpen}>
-      <ImageBackground source={premiumPhotography.truck(truck.id)} resizeMode="cover" style={styles.photo} imageStyle={styles.photoImage}>
+      <ImageBackground source={premiumPhotography.truck(truck.id)} resizeMode="cover" style={[styles.photo,compact && styles.photoCompact]} imageStyle={styles.photoImage}>
         <Text style={styles.photoMock}>MOCK</Text>
       </ImageBackground>
       <View style={styles.cardCopy}>
-        <Text numberOfLines={1} style={styles.truckName}>{truck.name}</Text>
+        <Text numberOfLines={2} style={styles.truckName}>{truck.name}</Text>
         <Text numberOfLines={1} style={styles.truckArea}><MaterialCommunityIcons name="map-marker-outline" size={12} color={P.secondary} /> {truck.area}</Text>
         <View style={styles.metaRow}>
           <Text style={styles.rating}>★ {truck.rating.toFixed(1)} <Text style={styles.review}>({truck.reviewCount})</Text></Text>
@@ -147,10 +149,11 @@ const styles = StyleSheet.create({
   resultCard: { borderRadius:20,backgroundColor:P.paper,borderWidth:1,borderColor:P.border,overflow:'hidden',...premiumShadow },
   resultMain: { minHeight:136,flexDirection:'row' },
   photo: { width:132,minHeight:136,justifyContent:'flex-start',alignItems:'flex-start',padding:9,backgroundColor:P.pale },
+  photoCompact: { width:112 },
   photoImage: { borderTopLeftRadius:20,borderBottomLeftRadius:20 },
   photoMock: { overflow:'hidden',color:P.paper,fontSize:8,fontWeight:'900',paddingHorizontal:7,paddingVertical:4,borderRadius:7,backgroundColor:'rgba(46,30,18,0.73)' },
-  cardCopy: { flex:1,justifyContent:'center',gap:8,paddingLeft:13,paddingRight:48,paddingVertical:12 },
-  truckName: { color:P.ink,fontSize:15,fontWeight:'900',letterSpacing:-0.5 },
+  cardCopy: { flex:1,justifyContent:'center',gap:6,paddingLeft:13,paddingRight:12,paddingVertical:12 },
+  truckName: { color:P.ink,fontSize:14,fontWeight:'900',letterSpacing:-0.5,lineHeight:18 },
   truckArea: { color:P.secondary,fontSize:10,fontWeight:'700' },
   metaRow: { flexDirection:'row',flexWrap:'wrap',alignItems:'center',gap:8 },
   rating: { color:P.orange,fontSize:11,fontWeight:'900' },
@@ -159,6 +162,6 @@ const styles = StyleSheet.create({
   closed: { color:P.secondary },
   distanceChip: { alignSelf:'flex-start',flexDirection:'row',alignItems:'center',gap:2,paddingHorizontal:8,paddingVertical:4,borderRadius:10,backgroundColor:'#FFF0E3' },
   distanceText: { color:P.ink,fontSize:10,fontWeight:'900' },
-  favorite: { position:'absolute',top:10,right:9,width:38,height:38,alignItems:'center',justifyContent:'center',borderRadius:19,backgroundColor:'#FFF4E9' },
+  favorite: { position:'absolute',bottom:10,right:9,width:38,height:38,alignItems:'center',justifyContent:'center',borderRadius:19,backgroundColor:'#FFF4E9' },
   notice: { color:P.secondary,fontSize:10,textAlign:'center',lineHeight:15,marginTop:2 },
 })
