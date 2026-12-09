@@ -49,4 +49,9 @@ bash vm.sh verify
 
 VM 배포 디렉터리의 `bash backend-vm.sh prepare`로 Backend 전용 환경 파일과 CA 사본을 `~/.config/quokka-backend-dev/r2-issuer`에 준비한다. Compose 병합 순서는 기본 파일, 기존 공개 조회 설정, `compose.backend-r2.yaml`이다. 마지막 파일에는 `QUOKKA_R2_BACKEND_CONFIG`로 해당 디렉터리를 전달한다. 이 설정은 Backend에 서비스 Bearer를 전달하고 CA를 읽기 전용으로 마운트한다. 토큰이나 CA를 교체할 때는 `prepare`를 다시 실행하고 Backend 컨테이너에 적용한다.
 
-`bash backend-vm.sh verify BASE_COMPOSE [OVERRIDE ...]`는 병합 설정을 검증하고 일회성 Backend 컨테이너에서 내부 발급 API를 호출한다. PR #51 병합본으로 공유 개발 VM에서 Backend → 내부 발급기 → 개발 R2 JPEG 조회를 확인했다. PR #52에서는 개발 Gateway를 통해 같은 이미지 URL이 철회 전 200, 철회 후 404를 반환하는 것을 확인했다.
+`bash backend-vm.sh verify BASE_COMPOSE [OVERRIDE ...]`는 병합 설정을 검증하고 일회성 Backend 컨테이너에서 내부 발급 API를 호출한다.
+
+### 공유 개발 환경 검증 결과
+
+- **Backend → 내부 발급기 → 개발 R2 (2026-12-08)** — PR #51 병합본 `886cd96`으로 공유 개발 VM에서 검증했다. 자격증명 발급과 지정 JPEG 조회가 모두 `200`을 반환했고, `Content-Type`·바이트 길이·SHA-256이 원본과 일치했다. [PR #50의 연동 검증 기록](https://github.com/mackievboy/quokka-ai-project/pull/50#issuecomment-7502045252)
+- **개발 Gateway 이미지 중계 (2026-12-09)** — 이미지 철회 전에는 공개 URL이 `200`을 반환했고, 중계된 JPEG의 SHA-256이 원본과 일치했다. 철회 후 같은 URL의 일반 GET과 조건부 GET은 모두 `404 IMAGE_NOT_FOUND`를 반환했다. 철회 전후 응답에서 `Cache-Control: no-store`를 확인했다. [PR #52의 공유 개발 환경 검증](https://github.com/mackievboy/quokka-ai-project/pull/52)
