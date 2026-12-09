@@ -1,0 +1,28 @@
+name: quokka-r2-issuer
+
+services:
+  r2-issuer:
+    image: ${QUOKKA_R2_ISSUER_IMAGE:?Set QUOKKA_R2_ISSUER_IMAGE}
+    env_file:
+      - path: ${QUOKKA_R2_ISSUER_CONFIG:?Set QUOKKA_R2_ISSUER_CONFIG}/issuer.env
+        format: raw
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - type: bind
+        source: ${QUOKKA_R2_ISSUER_CONFIG}/tls
+        target: /run/issuer-tls
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - backend
+
+networks:
+  backend:
+    name: ${QUOKKA_R2_ISSUER_NETWORK:-quokka-backend-dev_default}
+    external: true
