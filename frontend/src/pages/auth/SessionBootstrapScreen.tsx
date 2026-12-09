@@ -1,10 +1,11 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { useEffect } from 'react'
-import { Image, StyleSheet, Text, View } from 'react-native'
+import { StyleSheet, Text, View } from 'react-native'
 
 import { useAppState } from '../../hooks/useAppState'
 import type { RootStackParamList } from '../../navigation/types'
 import { colors, spacing } from '../../styles/theme'
+import { TrukuIllustration } from '../../components/TrukuIllustration'
 
 type Props = NativeStackScreenProps<RootStackParamList, 'SessionBootstrap'>
 
@@ -19,8 +20,8 @@ export function SessionBootstrapScreen({ navigation }: Props) {
 
   return (
     <View style={styles.screen}>
-      <Image source={require('../../assets/quokka-foodtruck-hero.png')} style={styles.image} />
-      <Text style={styles.title}>Quokka Foodtruck</Text>
+      <TrukuIllustration mood="hello" size={165} />
+      <Text style={styles.winter}>❄ WINTER FOOD TRUCK · 2026</Text><Text style={styles.title}>트럭세권</Text>
       <Text style={styles.description}>저장된 계정과 앱 설정을 확인하고 있어요.</Text>
       <View style={styles.track}><View style={styles.fill} /></View>
     </View>
@@ -28,8 +29,8 @@ export function SessionBootstrapScreen({ navigation }: Props) {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.xl, backgroundColor: colors.background },
-  image: { width: 112, height: 112, borderRadius: 56 },
+  screen: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.xl, backgroundColor: '#FFF7EE' },
+  winter: { color: '#B65A43', fontSize: 10, letterSpacing: 1.5, fontWeight: '900', marginTop: 5 },
   title: { color: colors.brown, marginTop: spacing.lg, fontSize: 24, fontWeight: '900' },
   description: { color: colors.brownSoft, marginTop: spacing.sm, fontSize: 13, textAlign: 'center' },
   track: { width: 120, height: 6, marginTop: spacing.xl, overflow: 'hidden', borderRadius: 99, backgroundColor: colors.orangeSoft },

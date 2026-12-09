@@ -12,8 +12,11 @@ import { CustomerSearchScreen } from '../pages/customer/CustomerSearchScreen'
 import { CustomerFavoritesScreen } from '../pages/customer/CustomerFavoritesScreen'
 import { CustomerProfileScreen } from '../pages/customer/CustomerProfileScreen'
 import { CustomerInfoScreen } from '../pages/customer/CustomerInfoScreen'
+import { PublicReadPreviewScreen } from '../pages/customer/PublicReadPreviewScreen'
+import { TruckDetailScreen } from '../pages/customer/TruckDetailScreen'
 import { OnboardingScreen } from '../pages/customer/OnboardingScreen'
 import { SplashScreen } from '../pages/customer/SplashScreen'
+import { SessionBootstrapScreen } from '../pages/auth/SessionBootstrapScreen'
 import { OwnerLoginScreen } from '../pages/auth/OwnerLoginScreen'
 import { OwnerRegistrationScreen } from '../pages/auth/OwnerRegistrationScreen'
 import { OwnerApplicationStatusScreen } from '../pages/auth/OwnerApplicationStatusScreen'
@@ -24,15 +27,46 @@ import { MenuManagementScreen } from '../pages/owner/MenuManagementScreen'
 import { ScheduleManagementScreen } from '../pages/owner/ScheduleManagementScreen'
 import { AdManagementScreen } from '../pages/owner/AdManagementScreen'
 import { AdCreatorScreen } from '../pages/owner/AdCreatorScreen'
+import { AdDetailScreen } from '../pages/owner/AdDetailScreen'
+import { AdResultScreen } from '../pages/owner/AdResultScreen'
+import { AdGeneratingScreen } from '../pages/owner/AdGeneratingScreen'
+import { AdReviewScreen } from '../pages/owner/AdReviewScreen'
 import { OwnerProfileSettingsScreen } from '../pages/owner/OwnerProfileSettingsScreen'
+import { UIStateGalleryScreen } from '../pages/owner/UIStateGalleryScreen'
 import { OwnerAccessRequiredScreen } from '../pages/owner/OwnerAccessRequiredScreen'
 import { AdminDashboardScreen } from '../pages/admin/AdminDashboardScreen'
+import { AdminApplicationDetailScreen } from '../pages/admin/AdminApplicationDetailScreen'
 import { AdminApplicationsScreen } from '../pages/admin/AdminApplicationsScreen'
 import { AdminAdReviewsScreen } from '../pages/admin/AdminAdReviewsScreen'
+import { AdminAdReviewDetailScreen } from '../pages/admin/AdminAdReviewDetailScreen'
 import { PublicLandingScreen } from '../pages/landing/PublicLandingScreen'
+import { foodTrucks } from '../api/mockData'
 import { TrukuIllustration } from '../components/TrukuIllustration'
+import { TrukuHomeConceptScreen } from '../pages/dev/TrukuHomeConceptScreen'
+import { TrukuGalleryScreen } from '../pages/dev/TrukuGalleryScreen'
 
 const Stack = createNativeStackNavigator()
+const exampleDraft = {featuredName:'붕어빵 (팥)',price:2000,description:'겉은 바삭하고 속은 따뜻한 팥붕어빵',imageUri:null,tone:'따뜻하고 맛있어 보이게',promotion:''}
+const initialParamsByScreen: Record<string, object> = {
+  CustomerInfo: {page:'guide'},
+  CustomerInfoNotifications: {page:'notifications'},
+  CustomerInfoNotificationSettings: {page:'notification-settings'},
+  CustomerInfoSupport: {page:'support'},
+  CustomerInfoAppInfo: {page:'app-info'},
+  CustomerInfoPrivacy: {page:'privacy'},
+  CustomerInfoTerms: {page:'terms'},
+  TruckDetail: {truckId:foodTrucks[0]?.id ?? 'happy-bungeo'},
+  PublicLanding: {truckId:foodTrucks[0]?.id ?? 'happy-bungeo'},
+  PublicLandingInvalid: {invalid:true},
+  OwnerAdReview: {draft:exampleDraft},
+  OwnerAdGenerating: {draft:exampleDraft},
+  OwnerAdResult: {draft:exampleDraft},
+  OwnerAdResultFailed: {draft:exampleDraft,failed:true},
+  OwnerAdDetail: {adId:'ad-demo-1'},
+  AdminApplicationDetail: {applicationId:'missing-demo-id'},
+  AdminAdReviewDetail: {reviewId:'missing-demo-id'},
+}
+
 const pages = [
   ['고객 홈', 'CustomerHome', CustomerHomeScreen],
   ['고객 지도', 'CustomerMap', CustomerMapScreen],
@@ -58,6 +92,26 @@ const pages = [
   ['관리자 신청 목록', 'AdminApplications', AdminApplicationsScreen],
   ['관리자 광고 심사', 'AdminAdReviews', AdminAdReviewsScreen],
   ['공유 랜딩', 'PublicLanding', PublicLandingScreen],
+  ['공유 랜딩 오류', 'PublicLandingInvalid', PublicLandingScreen],
+  ['가이드·알림', 'CustomerInfoNotifications', CustomerInfoScreen],
+  ['가이드·알림 설정', 'CustomerInfoNotificationSettings', CustomerInfoScreen],
+  ['가이드·고객센터', 'CustomerInfoSupport', CustomerInfoScreen],
+  ['가이드·앱 정보', 'CustomerInfoAppInfo', CustomerInfoScreen],
+  ['가이드·개인정보', 'CustomerInfoPrivacy', CustomerInfoScreen],
+  ['가이드·이용약관', 'CustomerInfoTerms', CustomerInfoScreen],
+  ['상세 푸드트럭', 'TruckDetail', TruckDetailScreen],
+  ['개발 공개 조회', 'PublicReadPreview', PublicReadPreviewScreen],
+  ['초기 세션 로딩', 'SessionBootstrap', SessionBootstrapScreen],
+  ['트쿠 원본 갤러리', 'TrukuGallery', TrukuGalleryScreen],
+  ['트쿠 홈 개념', 'TrukuHomeConcept', TrukuHomeConceptScreen],
+  ['광고 검토', 'OwnerAdReview', AdReviewScreen],
+  ['광고 생성 중', 'OwnerAdGenerating', AdGeneratingScreen],
+  ['광고 생성 결과', 'OwnerAdResult', AdResultScreen],
+  ['광고 생성 실패', 'OwnerAdResultFailed', AdResultScreen],
+  ['광고 상세', 'OwnerAdDetail', AdDetailScreen],
+  ['공통 상태 갤러리', 'UIStateGallery', UIStateGalleryScreen],
+  ['관리자 신청 상세', 'AdminApplicationDetail', AdminApplicationDetailScreen],
+  ['관리자 광고 상세', 'AdminAdReviewDetail', AdminAdReviewDetailScreen],
 ] as const
 
 const states = [
@@ -91,7 +145,7 @@ export default function ChristmasAllScreensVisualApp() {
   return <SafeAreaProvider><AppStateProvider><SeasonalThemeProvider><NavigationContainer>
     <Stack.Navigator initialRouteName="CaptureMenu" screenOptions={{headerShown:false}}>
       <Stack.Screen name="CaptureMenu" component={Menu as any}/>
-      {pages.map(([,name,component]) => <Stack.Screen key={name} name={name} component={component as any}/>)}
+      {pages.map(([,name,component]) => <Stack.Screen key={name} name={name} component={component as any} initialParams={initialParamsByScreen[name]}/>)}
       {states.map(([,],i) => <Stack.Screen key={i} name={'State'+i} component={()=><PreviewState index={i}/>}/>)}
     </Stack.Navigator>
   </NavigationContainer></SeasonalThemeProvider></AppStateProvider></SafeAreaProvider>

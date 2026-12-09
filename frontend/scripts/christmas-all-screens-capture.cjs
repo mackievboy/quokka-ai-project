@@ -12,6 +12,17 @@ const cases=[
   ['owner-profile','사업자 프로필'],['owner-access','사업자 권한 없음'],
   ['admin-dashboard','관리자 대시보드'],['admin-applications','관리자 신청 목록'],
   ['admin-ad-reviews','관리자 광고 심사'],['public-landing','공유 랜딩'],
+  ['public-landing-invalid','공유 랜딩 오류'],
+  ['customer-notifications','가이드·알림'],['customer-notifications-settings','가이드·알림 설정'],
+  ['customer-support','가이드·고객센터'],['customer-about','가이드·앱 정보'],
+  ['customer-privacy','가이드·개인정보'],['customer-terms','가이드·이용약관'],
+  ['truck-detail','상세 푸드트럭'],['public-read','개발 공개 조회'],
+  ['session-bootstrap','초기 세션 로딩'],['truku-gallery','트쿠 원본 갤러리'],
+  ['truku-concept','트쿠 홈 개념'],['owner-ad-review','광고 검토'],
+  ['owner-ad-generating','광고 생성 중'],['owner-ad-result','광고 생성 결과'],
+  ['owner-ad-failed','광고 생성 실패'],['owner-ad-detail','광고 상세'],
+  ['state-gallery','공통 상태 갤러리'],['admin-application-detail','관리자 신청 상세'],
+  ['admin-ad-detail','관리자 광고 상세'],
   ['state-loading','로딩 중'],['state-empty','검색 결과 없음'],
   ['state-network','네트워크 오류'],['state-timeout','시간 초과'],
   ['state-server','서버 오류'],['state-503','서비스 점검'],
@@ -33,7 +44,7 @@ async function capture(browser, key, label, width=390){
     }))
     const path='artifacts/christmas-'+key+'-'+width+'.png'
     await page.screenshot({path,fullPage:true})
-    return {key,width,path,...result,errors,ok:!errors.length&&!result.overflow&&!result.brokenImages}
+    return {key,width,path,...result,errors,ok:!errors.length&&!result.overflow&&!result.brokenImages&&result.textLength>0}
   }catch(e){
     const path='artifacts/christmas-'+key+'-'+width+'-FAILED.png'
     try{await page.screenshot({path,fullPage:true})}catch{}

@@ -97,7 +97,7 @@ function ResponsiveTrukuHero({ width }: { width: number }) {
       <View pointerEvents="none" style={[styles.heroRule, { top: 23 * scale, right: 10 * scale, width: 34 * scale }]} />
 
       <View style={[styles.heroCopy, { top: 21 * scale, left: copyLeft, width: copyWidth }]}>
-        <Text maxFontSizeMultiplier={1.2} style={[styles.eyebrow, { fontSize: 7.5 * scale, letterSpacing: 1.55 * scale }]}>NEARBY FOOD DISCOVERY</Text>
+        <Text maxFontSizeMultiplier={1.2} style={[styles.eyebrow, { fontSize: 7.5 * scale, letterSpacing: 1.55 * scale }]}>❄ WINTER FOOD DISCOVERY</Text>
         <View style={{ marginTop: 8 * scale }}>
           <Text maxFontSizeMultiplier={1.2} style={[styles.heroTitle, { fontSize: 29 * scale, lineHeight: 32 * scale }]}>가까운 곳에,</Text>
           <View style={styles.heroTitleAccentRow}>
@@ -119,9 +119,9 @@ function ResponsiveTrukuHero({ width }: { width: number }) {
         <View style={[styles.burstRay, styles.burstRayBottom, { width: 13 * scale, height: 5 * scale }]} />
       </View>
       <Image
-        accessibilityLabel="초록 앞치마를 입고 엄지손가락을 든 공식 트쿠"
+        accessibilityLabel="산타 모자를 쓴 공식 크리스마스 트쿠"
         resizeMode="contain"
-        source={trukuAssets.standard.fullbody}
+        source={trukuAssets.christmas.fullbody}
         style={[styles.truku, { left: 3 * scale, bottom: 0, width: 185 * scale, height: 218 * scale }]}
       />
     </View>

@@ -11,7 +11,7 @@ const variantLabels: Record<TrukuVariant, string> = {
 }
 
 export function TrukuGalleryScreen() {
-  const [variant, setVariant] = useState<TrukuVariant>('standard')
+  const [variant, setVariant] = useState<TrukuVariant>('christmas')
   const collection = trukuAssets[variant]
   const seasonal = variant === 'christmas'
 
@@ -19,7 +19,7 @@ export function TrukuGalleryScreen() {
     <SafeAreaView style={styles.safe}>
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <View style={styles.header}>
-          <View style={styles.devBadge}><Text style={styles.devBadgeText}>DEVELOPMENT ONLY</Text></View>
+          <View style={styles.devBadge}><Text style={styles.devBadgeText}>❄ WINTER ASSET LIBRARY · DEV</Text></View>
           <Text style={styles.title}>트쿠 캐릭터 갤러리</Text>
           <Text style={styles.description}>공식 마스코트의 비율·투명 배경·작은 액션 이미지 품질을 확인하는 개발 전용 화면입니다.</Text>
         </View>
@@ -45,7 +45,7 @@ export function TrukuGalleryScreen() {
           <View style={styles.fullbodyCopy}>
             <Text style={styles.eyebrow}>{seasonal ? 'SEASONAL ASSET' : 'DEFAULT ASSET'}</Text>
             <Text style={styles.cardTitle}>{variantLabels[variant]} 기본 전신</Text>
-            <Text style={styles.cardDescription}>{seasonal ? '12월 이벤트와 시즌 배너에만 사용합니다.' : '일반 서비스에서 우선 사용하는 기본 캐릭터입니다.'}</Text>
+            <Text style={styles.cardDescription}>{seasonal ? '12월 15일 발표용 크리스마스 UI 전반에 사용합니다.' : '일반 서비스에서 우선 사용하는 기본 캐릭터입니다.'}</Text>
           </View>
           <Image accessibilityLabel={`${variantLabels[variant]} 트쿠 기본 전신`} resizeMode="contain" source={collection.fullbody} style={styles.fullbodyImage} />
         </View>
@@ -72,7 +72,7 @@ export function TrukuGalleryScreen() {
 
         <View style={styles.notice}>
           <Text style={styles.noticeTitle}>에셋 사용 경계</Text>
-          <Text style={styles.noticeText}>일반형이 기본이며 크리스마스형은 시즌 전용입니다. 작은 액션 이미지는 상태 안내용으로만 사용하고 큰 히어로 이미지로 확대하지 않습니다.</Text>
+          <Text style={styles.noticeText}>발표 화면은 크리스마스형이 기본이며 일반형은 원본 비교 전용입니다. 작은 액션 이미지는 상태 안내용으로만 사용하고 큰 히어로 이미지로 확대하지 않습니다.</Text>
         </View>
       </ScrollView>
     </SafeAreaView>
