@@ -32,18 +32,18 @@ export function AppButton({ label, loading, style, variant = 'primary', ...props
 
 const styles = StyleSheet.create({
   base: {
-    minHeight: 52,
+    minHeight: 54,
     paddingHorizontal: spacing.lg,
     justifyContent: 'center',
     alignItems: 'center',
-    borderRadius: 14,
+    borderRadius: 16,
   },
   primary: { backgroundColor: colors.orange },
-  secondary: { backgroundColor: colors.orangeSoft, borderWidth: 1, borderColor: '#FFD3B3' },
-  ghost: { backgroundColor: colors.white, borderWidth: 1, borderColor: colors.line },
+  secondary: { backgroundColor: '#FFF0E2', borderWidth: 1, borderColor: '#FFD5B3' },
+  ghost: { backgroundColor: '#FFFEFB', borderWidth: 1, borderColor: '#EBD8C7' },
   green: { backgroundColor: colors.greenSoft },
   pressed: { opacity: 0.82, transform: [{ scale: 0.99 }] },
   disabled: { opacity: 0.45 },
-  label: { color: colors.white, fontSize: 15, fontWeight: '900' },
+  label: { color: colors.white, fontSize: 14, fontWeight: '900', letterSpacing: -0.35 },
   darkLabel: { color: colors.brown },
 })
