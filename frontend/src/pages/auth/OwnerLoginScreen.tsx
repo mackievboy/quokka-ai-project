@@ -1,6 +1,6 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useEffect, useRef, useState } from 'react'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
@@ -66,6 +66,7 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
 
   return (
     <SafeAreaView style={styles.screen}>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
       <View style={styles.visual}><TrukuIllustration mood="hello" size={210} /></View>
       <View style={styles.copy}>
         <Text style={styles.eyebrow}>간편 로그인</Text>
@@ -90,16 +91,18 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
         <Text style={styles.mock}>1차 지원 대상은 카카오입니다. 실제 OAuth는 연결되지 않았으며 버튼을 누르면 계정별 상태가 분리된 Mock 일반 계정으로 진행합니다.</Text>
       </View>
       <Pressable accessibilityRole="button" onPress={continueAsGuest}><Text style={styles.customer}>로그인 없이 계속 둘러보기</Text></Pressable>
+      </ScrollView>
     </SafeAreaView>
   )
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, padding: spacing.xl, backgroundColor: colors.background },
-  visual: { height: 210, alignItems: 'center', justifyContent: 'flex-end', marginTop: spacing.md, overflow: 'hidden', borderRadius: radius.lg, backgroundColor: colors.orangeSoft },
+  screen: { flex: 1, backgroundColor: colors.background },
+  content: { flexGrow: 1, padding: spacing.xl, paddingBottom: 45 },
+  visual: { height: 210, alignItems: 'center', justifyContent: 'flex-end', marginTop: spacing.md, overflow: 'hidden', borderRadius: 26, borderWidth: 1, borderColor: '#F2DBBC', backgroundColor: '#FFEBCE' },
   copy: { marginTop: spacing.xl },
   eyebrow: { color: colors.orange, fontSize: 12, fontWeight: '900' },
-  title: { color: colors.brown, marginTop: spacing.sm, fontSize: 29, lineHeight: 36, fontWeight: '900' },
+  title: { color: colors.brown, marginTop: spacing.sm, fontSize: 29, lineHeight: 37, fontWeight: '900', letterSpacing: -0.9 },
   description: { color: colors.brownSoft, marginTop: spacing.md, fontSize: 14 },
   buttons: { gap: spacing.sm, marginTop: spacing.xl },
   provider: { minHeight: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.sm, borderWidth: 1, borderColor: colors.line, borderRadius: radius.md },

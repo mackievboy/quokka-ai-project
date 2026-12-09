@@ -69,11 +69,11 @@ export function OwnerDashboardScreen() {
 }
 
 const styles = StyleSheet.create({
-  header: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md },
+  header: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md, padding: 19, overflow: 'hidden', borderRadius: 26, borderWidth: 1, borderColor: '#F1D8BE', backgroundColor: '#FFEAD3' },
   heading: { flex: 1, minWidth: 0 },
   headerActions: { flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
   eyebrow: { color: colors.orange, marginBottom: spacing.xs, fontSize: 12, fontWeight: '800' },
-  title: { flexShrink: 1, color: colors.brown, fontSize: 22, fontWeight: '900', letterSpacing: -0.55, lineHeight: 28 },
+  title: { flexShrink: 1, color: colors.brown, fontSize: 24, fontWeight: '900', letterSpacing: -0.9, lineHeight: 31 },
   subtitle: { color: colors.brownSoft, marginTop: spacing.sm, fontSize: 14, lineHeight: 21 },
   settingsButton: { width: 46, height: 46, flexShrink: 0, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.line, borderRadius: 23, backgroundColor: colors.white },
   settingsButtonPressed: { opacity: 0.78, transform: [{ scale: 0.97 }] },
@@ -85,7 +85,7 @@ const styles = StyleSheet.create({
   metricValue: { color: colors.brown, marginTop: spacing.sm, fontSize: 32, fontWeight: '900' },
   metricUnit: { color: colors.brownSoft, fontSize: 11 },
   shortcuts: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-  shortcut: { width: '48%', minHeight: 100, alignItems: 'center', justifyContent: 'center', gap: spacing.sm, borderWidth: 1, borderColor: colors.line, borderRadius: radius.md, backgroundColor: colors.white },
+  shortcut: { width: '48%', minHeight: 112, alignItems: 'center', justifyContent: 'center', gap: spacing.sm, borderWidth: 1, borderColor: '#E9D9CA', borderRadius: 20, backgroundColor: colors.white },
   shortcutIcon: { width: 46, height: 46, alignItems: 'center', justifyContent: 'center', borderRadius: 23, backgroundColor: colors.orangeSoft },
   shortcutText: { color: colors.brown, fontSize: 13, fontWeight: '900' },
   notice: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },

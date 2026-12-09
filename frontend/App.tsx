@@ -8,6 +8,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context'
 import type { ComponentProps } from 'react'
 
 import { AppStateProvider, useAppState } from './src/hooks/useAppState'
+import { SeasonalThemeProvider } from './src/features/seasonal/SeasonalTheme'
 import { isOwnerApproved } from './src/features/ownerApplication/model'
 import type { CustomerTabParamList, OwnerTabParamList, RootStackParamList } from './src/navigation/types'
 import { AdminApplicationsScreen } from './src/pages/admin/AdminApplicationsScreen'
@@ -144,6 +145,7 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <AppStateProvider>
+        <SeasonalThemeProvider>
         <NavigationContainer theme={navigationTheme} linking={linking}>
           <StatusBar style="dark" />
           <RootStack.Navigator screenOptions={{ headerShadowVisible: false, headerStyle: { backgroundColor: colors.background }, headerTintColor: colors.brown, headerTitleStyle: { fontWeight: '900' }, contentStyle: { backgroundColor: colors.background } }}>
@@ -178,6 +180,7 @@ export default function App() {
             <RootStack.Screen name="AdminAdReviewDetail" component={AdminAdReviewDetailRoute} options={{ title: '' }} />
           </RootStack.Navigator>
         </NavigationContainer>
+        </SeasonalThemeProvider>
       </AppStateProvider>
     </SafeAreaProvider>
   )

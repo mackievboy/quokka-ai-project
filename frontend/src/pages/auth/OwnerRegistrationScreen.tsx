@@ -44,11 +44,11 @@ export function OwnerRegistrationScreen({ navigation }: Props) {
   const submitLockRef = useRef(false)
 
   if (!account) {
-    return <AppScreen title="점주 등록 신청"><StatusView tone="locked" title="카카오 로그인이 필요합니다" description="소비자 탐색은 로그인 없이 이용할 수 있고, 점주 등록은 카카오 Mock 계정 로그인 후 진행합니다." actionLabel="카카오 로그인" onAction={() => navigation.replace('OwnerLogin', { intent: 'owner-application' })} /></AppScreen>
+    return <AppScreen eyebrow="OWNER ONBOARDING" title="점주 등록 신청"><StatusView tone="locked" title="카카오 로그인이 필요합니다" description="소비자 탐색은 로그인 없이 이용할 수 있고, 점주 등록은 카카오 Mock 계정 로그인 후 진행합니다." actionLabel="카카오 로그인" onAction={() => navigation.replace('OwnerLogin', { intent: 'owner-application' })} /></AppScreen>
   }
 
   if (isOwnerApproved(ownerApplicationStatus)) {
-    return <AppScreen title="점주 등록 신청"><StatusView tone="success" title="이미 승인된 점주입니다" description="점주 대시보드에서 등록 사업자 정보와 매장·광고를 확인할 수 있습니다." actionLabel="점주 대시보드" onAction={() => navigation.replace('OwnerTabs')} /></AppScreen>
+    return <AppScreen eyebrow="OWNER ONBOARDING" title="점주 등록 신청"><StatusView tone="success" title="이미 승인된 점주입니다" description="점주 대시보드에서 등록 사업자 정보와 매장·광고를 확인할 수 있습니다." actionLabel="점주 대시보드" onAction={() => navigation.replace('OwnerTabs')} /></AppScreen>
   }
 
   const validateBusiness = () => {

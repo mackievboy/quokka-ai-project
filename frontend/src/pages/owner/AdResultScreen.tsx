@@ -49,8 +49,8 @@ export function AdResultScreen({ navigation, route }: Props) {
     saveLockRef.current = false
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
   }, [])
-  if (route.params.existingAdId && !existing) return <AppScreen title="광고 수정"><StatusView tone="error" title="수정할 광고를 찾을 수 없어요" description="삭제됐거나 잘못된 광고 ID입니다." actionLabel="광고 목록" onAction={() => navigation.replace('OwnerTabs', { screen: 'OwnerAds' })} /></AppScreen>
-  if (route.params.failed) return <AppScreen title="광고 생성 실패"><StatusView tone="error" title="데모 광고를 만들지 못했어요" description="입력값은 유지했습니다. 다시 시도하거나 입력 화면으로 돌아갈 수 있습니다." actionLabel="다시 시도" onAction={() => navigation.replace('OwnerAdGenerating', { draft, attempt: 2 })} secondaryActionLabel="입력 수정" onSecondaryAction={() => navigation.replace('OwnerAdCreator')} /></AppScreen>
+  if (route.params.existingAdId && !existing) return <AppScreen eyebrow="OWNER / AD EDITOR" title="광고 수정"><StatusView tone="error" title="수정할 광고를 찾을 수 없어요" description="삭제됐거나 잘못된 광고 ID입니다." actionLabel="광고 목록" onAction={() => navigation.replace('OwnerTabs', { screen: 'OwnerAds' })} /></AppScreen>
+  if (route.params.failed) return <AppScreen eyebrow="OWNER / AD EDITOR" title="광고 생성 실패"><StatusView tone="error" title="데모 광고를 만들지 못했어요" description="입력값은 유지했습니다. 다시 시도하거나 입력 화면으로 돌아갈 수 있습니다." actionLabel="다시 시도" onAction={() => navigation.replace('OwnerAdGenerating', { draft, attempt: 2 })} secondaryActionLabel="입력 수정" onSecondaryAction={() => navigation.replace('OwnerAdCreator')} /></AppScreen>
   const reset = () => { setTitle(originals.title); setPromo(originals.promo); setCaption(originals.caption); setHashtags(originals.hashtags) }
   const save = () => {
     if (outputIssues.length || saveLockRef.current) return

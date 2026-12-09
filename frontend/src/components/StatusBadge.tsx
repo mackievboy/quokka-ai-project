@@ -12,7 +12,7 @@ export function StatusBadge({ label, tone = 'orange' }: StatusBadgeProps) {
 }
 
 const styles = StyleSheet.create({
-  badge: { alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 5, borderRadius: radius.pill },
+  badge: { alignSelf: 'flex-start', paddingHorizontal: 11, paddingVertical: 6, borderRadius: radius.pill, borderWidth: 1, borderColor: '#FFFFFFB0' },
   orange: { backgroundColor: colors.orangeSoft },
   green: { backgroundColor: colors.greenSoft },
   red: { backgroundColor: '#FCE8E5' },

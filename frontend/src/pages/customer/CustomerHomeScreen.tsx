@@ -10,6 +10,7 @@ import type { FoodTruck } from '../../api/models'
 import { premiumPhotography } from '../../assets/premium/mockPhotography'
 import { trukuAssets } from '../../assets/truku'
 import { useAppState } from '../../hooks/useAppState'
+import { useSeasonalTheme } from '../../features/seasonal/SeasonalTheme'
 import type { RootStackParamList } from '../../navigation/types'
 import { premiumColors, premiumRadius, premiumShadow, premiumSpacing } from '../../styles/theme'
 
@@ -95,6 +96,7 @@ function NearbyCard({ truck, width, onOpen }: { truck: FoodTruck; width: number;
 export function CustomerHomeScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
   const { width } = useWindowDimensions()
+  const { season, toggleSeason } = useSeasonalTheme()
   const compact = width < 360
   const side = compact ? 14 : 19
   const cardGap = 12
@@ -117,6 +119,9 @@ export function CustomerHomeScreen() {
             <View style={styles.brandSymbol}><MaterialCommunityIcons name="truck-fast" color={C.paper} size={22} /></View>
             <View><Text style={styles.brandName}>트럭세권</Text><Text style={styles.brandCaption}>TRUCKSEKWON</Text></View>
           </View>
+          <Pressable accessibilityRole="button" accessibilityLabel={season === 'christmas' ? '기본 디자인으로 전환' : '크리스마스 디자인으로 전환'} onPress={toggleSeason} style={styles.seasonButton}>
+            <MaterialCommunityIcons name={season === 'christmas' ? 'pine-tree' : 'gift-outline'} size={21} color={season === 'christmas' ? '#24734F' : C.orange} />
+          </Pressable>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="알림 확인"
@@ -126,10 +131,11 @@ export function CustomerHomeScreen() {
         </View>
       </SafeAreaView>
 
-      <View style={[styles.hero, { marginHorizontal: side, height: compact ? 225 : 238 }]}>
+      <View style={[styles.hero, season === 'christmas' && styles.christmasHero, { marginHorizontal: side, height: compact ? 225 : 238 }]}>
         <View pointerEvents="none" style={styles.heroSun} />
         <View pointerEvents="none" style={styles.heroCurve} />
         <View pointerEvents="none" style={styles.heroCircle} />
+        {season === 'christmas' ? <View pointerEvents="none" style={styles.holidayLabel}><Text style={styles.holidayLabelText}>WINTER · MOCK EDITION ❄</Text></View> : null}
         <MaterialCommunityIcons name="star-four-points" size={22} color="#F6A345" style={styles.heroSparkle} />
         <Image
           accessibilityLabel="초록색 앞치마를 입고 인사하는 공식 트쿠"
@@ -139,7 +145,7 @@ export function CustomerHomeScreen() {
         />
         <View style={[styles.heroCopy, { left: compact ? 145 : 162, right: 9 }]}>
           <Text style={[styles.heroEyebrow, compact && styles.heroEyebrowSmall]}>NEARBY FOOD DISCOVERY</Text>
-          <Text style={[styles.heroTitle, compact && styles.heroTitleSmall]}>가까운 곳에,{ '\n' }맛있는 즐거움.</Text>
+          <Text style={[styles.heroTitle, compact && styles.heroTitleSmall]}>{season === 'christmas' ? <>오늘의 거리엔,{ '\n' }따뜻한 맛이.</> : <>가까운 곳에,{ '\n' }맛있는 즐거움.</>}</Text>
           <View style={styles.heroRule} />
           <Text style={[styles.heroSubtitle, compact && styles.heroSubtitleSmall]}>지금 내 주변의{ '\n' }푸드트럭을 발견해 봐!</Text>
           <Pressable accessibilityRole="button" accessibilityLabel="주변 푸드트럭 지도 열기" onPress={openMap} style={styles.heroLink}>
@@ -298,4 +304,8 @@ const styles = StyleSheet.create({
   editorialMore: { flexDirection: 'row', alignItems: 'center', gap: 5, alignSelf: 'flex-start', marginTop: 14, paddingVertical: 9, paddingHorizontal: 12, borderRadius: 11, backgroundColor: C.paper },
   editorialMoreText: { color: C.ink, fontSize: 11, fontWeight: '900' },
   mockNotice: { color: C.muted, paddingVertical: 6, fontSize: 10, lineHeight: 16, textAlign: 'center' },
+  seasonButton: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center', marginRight: 5, borderRadius: 21, borderWidth: 1, borderColor: '#F0DCC6', backgroundColor: '#FFFFFF' },
+  christmasHero: { backgroundColor: '#DDEDE3', borderColor: '#A6CFB5' },
+  holidayLabel: { position: 'absolute', top: 12, right: 12, zIndex: 3, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 99, backgroundColor: '#FFFFFFCC' },
+  holidayLabelText: { color: '#286348', fontSize: 8, fontWeight: '900', letterSpacing: 0.4 },
 })

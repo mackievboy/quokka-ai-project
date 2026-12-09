@@ -31,11 +31,11 @@ export function SplashScreen({ navigation }: Props) {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32, backgroundColor: colors.background },
+  screen: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32, backgroundColor: '#FFF2E4' },
   brandRow: { flexDirection: 'row', alignItems: 'center', gap: 9, marginTop: 6 },
   brand: { color: colors.brown, fontSize: 31, lineHeight: 38, fontWeight: '900', letterSpacing: -1.2 },
   brandAccent: { color: colors.orange, marginTop: 2, fontSize: 12, lineHeight: 18, fontWeight: '900', letterSpacing: 3.2 },
   tagline: { color: colors.brownSoft, marginTop: 16, fontSize: 14, fontWeight: '700' },
-  loader: { width: 92, height: 6, marginTop: 42, overflow: 'hidden', borderRadius: 99, backgroundColor: colors.orangeSoft },
+  loader: { width: 118, height: 6, marginTop: 42, overflow: 'hidden', borderRadius: 99, backgroundColor: '#FAD9B8' },
   loaderFill: { width: '72%', height: '100%', borderRadius: 99, backgroundColor: colors.orange },
 })

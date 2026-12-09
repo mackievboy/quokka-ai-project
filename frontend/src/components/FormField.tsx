@@ -31,9 +31,9 @@ export function FormField({ error, helper, label, optional, style, ...props }: F
 
 const styles = StyleSheet.create({
   group: { gap: spacing.sm },
-  label: { color: colors.brown, fontSize: 13, fontWeight: '900' },
-  optional: { color: colors.brownSoft, fontSize: 11, fontWeight: '700' },
-  input: { minHeight: 52, paddingHorizontal: 15, borderWidth: 1, borderColor: colors.line, borderRadius: 14, color: colors.brown, backgroundColor: colors.white, fontSize: 14 },
+  label: { color: colors.brown, fontSize: 12, fontWeight: '900', letterSpacing: -0.2 },
+  optional: { color: colors.brownSoft, fontSize: 10, fontWeight: '700' },
+  input: { minHeight: 54, paddingHorizontal: 16, borderWidth: 1, borderColor: '#E9D9CA', borderRadius: 16, color: colors.brown, backgroundColor: '#FFFFFF', fontSize: 14 },
   inputError: { borderColor: colors.danger },
   multiline: { minHeight: 96, paddingTop: 14, textAlignVertical: 'top' },
   error: { color: colors.danger, fontSize: 11, lineHeight: 16 },

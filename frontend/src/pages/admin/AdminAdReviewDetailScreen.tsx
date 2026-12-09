@@ -24,7 +24,7 @@ export function AdminAdReviewDetailScreen({ navigation, route }: Props) {
   const [failNext, setFailNext] = useState(false)
   const processingRef = useRef(false)
   const review = adminAdReviews.find((item) => item.id === route.params.reviewId)
-  if (!review) return <AppScreen title="광고 심사"><StatusView tone="error" title="심사 항목을 찾을 수 없어요" description="잘못된 링크이거나 이미 삭제된 광고입니다." actionLabel="목록으로" onAction={() => navigation.replace('AdminAdReviews')} /></AppScreen>
+  if (!review) return <AppScreen eyebrow="ADMIN / AD DETAIL" title="광고 심사"><StatusView tone="error" title="심사 항목을 찾을 수 없어요" description="잘못된 링크이거나 이미 삭제된 광고입니다." actionLabel="목록으로" onAction={() => navigation.replace('AdminAdReviews')} /></AppScreen>
 
   const finish = async (next: Exclude<Decision, null>) => {
     if (processingRef.current || review.status !== 'pending' || (next === 'reject' && !reason.trim())) return
@@ -43,7 +43,7 @@ export function AdminAdReviewDetailScreen({ navigation, route }: Props) {
     setProcessState('idle')
   }
 
-  if (processState === 'processing') return <AppScreen title="광고 심사"><StatusView tone="loading" title="처리 중입니다" description="중복 승인을 방지하기 위해 잠시 기다려 주세요." /></AppScreen>
+  if (processState === 'processing') return <AppScreen eyebrow="ADMIN / AD DETAIL" title="광고 심사"><StatusView tone="loading" title="처리 중입니다" description="중복 승인을 방지하기 위해 잠시 기다려 주세요." /></AppScreen>
 
   return <AppScreen eyebrow="ADMIN AD REVIEW · MOCK" title={review.title} subtitle="광고 이미지와 문구 배치를 확인하는 개발용 미리보기입니다.">
     <View style={styles.preview}><Text style={styles.demo}>DEMO AD</Text><Text style={styles.previewTitle}>{review.title}</Text><Text style={styles.previewCopy}>{review.promoCopy}</Text></View>

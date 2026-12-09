@@ -43,7 +43,7 @@ export function TruckManagementScreen() {
   }
 
   return (
-    <AppScreen title="매장·푸드트럭 관리" subtitle="소비자에게 보일 대표 정보를 관리하세요.">
+    <AppScreen eyebrow="OWNER / MY TRUCK" title="매장·푸드트럭 관리" subtitle="소비자에게 보일 대표 정보를 관리하세요.">
       <Pressable style={styles.imageBox} onPress={pickImage}>
         <Image source={imageUri ? { uri: imageUri } : require('../../assets/quokka-foodtruck-hero.png')} style={styles.image} />
         <View style={styles.editBadge}><MaterialCommunityIcons name="camera" size={20} color={colors.white} /><Text style={styles.editText}>사진 변경</Text></View>
@@ -63,7 +63,7 @@ export function TruckManagementScreen() {
 }
 
 const styles = StyleSheet.create({
-  imageBox: { height: 220, overflow: 'hidden', borderRadius: radius.lg, backgroundColor: colors.orangeSoft },
+  imageBox: { height: 242, overflow: 'hidden', borderRadius: 24, borderWidth: 1, borderColor: '#F0D9C1', backgroundColor: '#FFE6CB' },
   image: { width: '100%', height: '100%', resizeMode: 'cover' },
   editBadge: { position: 'absolute', right: 12, bottom: 12, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 8, borderRadius: radius.pill, backgroundColor: colors.brown },
   editText: { color: colors.white, fontSize: 11, fontWeight: '800' },

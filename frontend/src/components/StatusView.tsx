@@ -31,6 +31,7 @@ function resolveMood(tone: StatusTone, title: string): TrukuMood {
 export function StatusView({ actionLabel, description, illustration, onAction, onSecondaryAction, secondaryActionLabel, title, tone = 'info' }: StatusViewProps) {
   return (
     <View style={styles.container} accessibilityRole="summary">
+      <Text style={styles.eyebrow}>TRUCKSEKWON · EXPERIENCE</Text>
       <TrukuIllustration mood={illustration ?? resolveMood(tone, title)} size={150} />
       {tone === 'loading' ? <ActivityIndicator color={colors.orange} style={styles.spinner} /> : null}
       <Text style={styles.title}>{title}</Text>
@@ -42,7 +43,8 @@ export function StatusView({ actionLabel, description, illustration, onAction, o
 }
 
 const styles = StyleSheet.create({
-  container: { minHeight: 330, alignItems: 'center', justifyContent: 'center', padding: spacing.xl, borderWidth: 1, borderColor: colors.line, borderRadius: radius.lg, backgroundColor: colors.white },
+  container: { minHeight: 350, alignItems: 'center', justifyContent: 'center', padding: spacing.xl, borderWidth: 1, borderColor: '#F0DCC6', borderRadius: 24, backgroundColor: '#FFF9F1' },
+  eyebrow: { color: colors.orangeDark, fontSize: 9, fontWeight: '900', letterSpacing: 1.2, marginBottom: spacing.sm },
   spinner: { marginTop: -8, marginBottom: 4 },
   title: { color: colors.brown, marginTop: spacing.sm, fontSize: 21, fontWeight: '900', letterSpacing: -0.6, textAlign: 'center' },
   description: { maxWidth: 310, color: colors.brownSoft, marginTop: spacing.sm, fontSize: 13, lineHeight: 20, textAlign: 'center' },

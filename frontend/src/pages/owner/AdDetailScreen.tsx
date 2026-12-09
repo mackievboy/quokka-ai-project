@@ -18,7 +18,7 @@ export function AdDetailScreen({ navigation, route }: Props) {
   const { advertisements, deleteAdvertisement } = useAppState()
   const [confirmDelete, setConfirmDelete] = useState(false)
   const ad = advertisements.find((item) => item.id === route.params.adId)
-  if (!ad) return <AppScreen title="광고 상세"><StatusView tone="error" title="광고를 찾을 수 없어요" description="삭제됐거나 잘못된 광고 ID입니다. 다른 광고로 대체하지 않습니다." actionLabel="광고 목록" onAction={() => navigation.replace('OwnerTabs', { screen: 'OwnerAds' })} /></AppScreen>
+  if (!ad) return <AppScreen eyebrow="OWNER / AD DETAIL" title="광고 상세"><StatusView tone="error" title="광고를 찾을 수 없어요" description="삭제됐거나 잘못된 광고 ID입니다. 다른 광고로 대체하지 않습니다." actionLabel="광고 목록" onAction={() => navigation.replace('OwnerTabs', { screen: 'OwnerAds' })} /></AppScreen>
   const shareText = `${ad.title}\n${ad.instagramCaption}\n${ad.hashtags.join(' ')}`
   return <AppScreen eyebrow="SAVED MOCK AD" title={ad.title} subtitle="로컬 상태에 저장된 데모 광고입니다.">
     <View style={styles.preview}><Image source={ad.imageUri ? { uri: ad.imageUri } : premiumPhotography.menu('redbean')} style={styles.image} /><View style={styles.overlay}><Text style={styles.title}>{ad.title}</Text><Text style={styles.promo}>{ad.promoCopy}</Text></View></View>

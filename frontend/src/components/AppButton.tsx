@@ -1,6 +1,6 @@
 import { ActivityIndicator, Pressable, StyleSheet, Text, type PressableProps } from 'react-native'
 
-import { colors, radius, spacing } from '../styles/theme'
+import { colors, premiumColors, premiumRadius, premiumSpacing } from '../styles/theme'
 
 interface AppButtonProps extends PressableProps {
   label: string
@@ -11,15 +11,15 @@ interface AppButtonProps extends PressableProps {
 export function AppButton({ label, loading, style, variant = 'primary', ...props }: AppButtonProps) {
   return (
     <Pressable
+      {...props}
       accessibilityRole="button"
+      accessibilityState={{ disabled: !!props.disabled || !!loading }}
+      disabled={!!props.disabled || !!loading}
       style={({ pressed }) => [
-        styles.base,
-        styles[variant],
-        pressed && styles.pressed,
-        props.disabled && styles.disabled,
+        styles.base, styles[variant], pressed && styles.pressed,
+        (props.disabled || loading) && styles.disabled,
         typeof style === 'function' ? style({ pressed }) : style,
       ]}
-      {...props}
     >
       {loading ? (
         <ActivityIndicator color={variant === 'primary' ? colors.white : colors.brown} />
@@ -31,19 +31,13 @@ export function AppButton({ label, loading, style, variant = 'primary', ...props
 }
 
 const styles = StyleSheet.create({
-  base: {
-    minHeight: 52,
-    paddingHorizontal: spacing.lg,
-    justifyContent: 'center',
-    alignItems: 'center',
-    borderRadius: 14,
-  },
-  primary: { backgroundColor: colors.orange },
-  secondary: { backgroundColor: colors.orangeSoft, borderWidth: 1, borderColor: '#FFD3B3' },
-  ghost: { backgroundColor: colors.white, borderWidth: 1, borderColor: colors.line },
-  green: { backgroundColor: colors.greenSoft },
-  pressed: { opacity: 0.82, transform: [{ scale: 0.99 }] },
-  disabled: { opacity: 0.45 },
-  label: { color: colors.white, fontSize: 15, fontWeight: '900' },
-  darkLabel: { color: colors.brown },
+  base: { minHeight: 54, paddingHorizontal: premiumSpacing.lg, justifyContent: 'center', alignItems: 'center', borderRadius: premiumRadius.control },
+  primary: { backgroundColor: premiumColors.accent },
+  secondary: { backgroundColor: '#FFE7CE', borderWidth: 1, borderColor: '#F4D2AF' },
+  ghost: { backgroundColor: premiumColors.paper, borderWidth: 1, borderColor: premiumColors.border },
+  green: { backgroundColor: premiumColors.sageSoft, borderWidth: 1, borderColor: '#CEE4C1' },
+  pressed: { opacity: 0.84, transform: [{ scale: 0.992 }] },
+  disabled: { opacity: 0.46 },
+  label: { color: premiumColors.white, fontSize: 14, fontWeight: '900', letterSpacing: -0.2 },
+  darkLabel: { color: premiumColors.ink },
 })

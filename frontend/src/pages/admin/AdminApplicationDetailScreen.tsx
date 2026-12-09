@@ -25,7 +25,7 @@ export function AdminApplicationDetailScreen({ navigation, route }: Props) {
   const [failed, setFailed] = useState(false)
   const target = adminApplicationStates.find((state) => state.application?.id === route.params.applicationId)
 
-  if (!target?.application) return <AppScreen title="신청 상세"><StatusView tone="error" title="신청서를 찾을 수 없어요" description="잘못된 신청 ID이거나 이 계정에 저장된 예외 신청 정보가 없습니다." actionLabel="신청 목록" onAction={() => navigation.replace('AdminApplications')} /></AppScreen>
+  if (!target?.application) return <AppScreen eyebrow="ADMIN / REVIEW DETAIL" title="신청 상세"><StatusView tone="error" title="신청서를 찾을 수 없어요" description="잘못된 신청 ID이거나 이 계정에 저장된 예외 신청 정보가 없습니다." actionLabel="신청 목록" onAction={() => navigation.replace('AdminApplications')} /></AppScreen>
 
   const application = target.application
   const presentation = ownerStatusPresentation[target.status]
@@ -41,8 +41,8 @@ export function AdminApplicationDetailScreen({ navigation, route }: Props) {
     setProcessing(false)
   }
 
-  if (processing) return <AppScreen title="심사 처리"><StatusView tone="loading" title="심사 결과를 반영하고 있어요" description="중복 처리를 막기 위해 버튼을 잠시 비활성화했습니다." /></AppScreen>
-  if (failed) return <AppScreen title="심사 처리 실패"><StatusView tone="error" title="심사 결과를 반영하지 못했어요" description="신청 상태는 변경되지 않았습니다." actionLabel="다시 검토" onAction={() => setFailed(false)} /></AppScreen>
+  if (processing) return <AppScreen eyebrow="ADMIN / REVIEW DETAIL" title="심사 처리"><StatusView tone="loading" title="심사 결과를 반영하고 있어요" description="중복 처리를 막기 위해 버튼을 잠시 비활성화했습니다." /></AppScreen>
+  if (failed) return <AppScreen eyebrow="ADMIN / REVIEW DETAIL" title="심사 처리 실패"><StatusView tone="error" title="심사 결과를 반영하지 못했어요" description="신청 상태는 변경되지 않았습니다." actionLabel="다시 검토" onAction={() => setFailed(false)} /></AppScreen>
 
   return <AppScreen eyebrow="ADMIN EXCEPTION REVIEW · MOCK" title={application.businessName} subtitle="자동 승인 예외 건만 처리하는 개발용 관리자 화면입니다.">
     <AppCard style={styles.top}><StatusBadge label={presentation.label} tone={presentation.tone} /><Text style={styles.id}>신청 ID · {application.id.slice(-12)}</Text></AppCard>

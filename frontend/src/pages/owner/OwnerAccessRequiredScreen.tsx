@@ -17,5 +17,5 @@ export function OwnerAccessRequiredScreen() {
     if (signedOut) navigation.replace('OwnerLogin', { intent: 'owner-application' })
     else navigation.replace('OwnerApplicationStatus')
   }
-  return <AppScreen title="점주 전용"><StatusView tone="locked" title={title} description={description} actionLabel={signedOut ? '카카오 로그인' : '점주 신청 상태 확인'} onAction={handleAction} secondaryActionLabel="소비자 화면으로" onSecondaryAction={() => navigation.replace('CustomerTabs')} /></AppScreen>
+  return <AppScreen eyebrow="OWNER / ACCESS" title="점주 전용"><StatusView tone="locked" title={title} description={description} actionLabel={signedOut ? '카카오 로그인' : '점주 신청 상태 확인'} onAction={handleAction} secondaryActionLabel="소비자 화면으로" onSecondaryAction={() => navigation.replace('CustomerTabs')} /></AppScreen>
 }
