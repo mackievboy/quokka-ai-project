@@ -1,0 +1,40 @@
+name: Premium UI quality gate
+
+on:
+  push:
+    branches:
+      - design/full-premium-experience-20261209
+  pull_request:
+    paths:
+      - 'frontend/**'
+      - '.github/workflows/premium-ui-quality.yml'
+
+jobs:
+  frontend:
+    name: Frontend typecheck and regressions
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Existing frontend regressions
+        run: |
+          npm run test:premium-consumer-ui
+          npm run test:ad-validation
+          npm run test:owner-state
+          npm run test:nine-features
+          npm run test:public-read-ui
+          npm run test:public-read-adapter
+          npm run test:http-client
+      - name: Check Android export
+        run: npm run export:android
