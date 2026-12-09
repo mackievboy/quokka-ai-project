@@ -10,16 +10,16 @@ export function WinterAccent({ compact = false, mood = 'hello' }: { compact?: bo
   return <View style={[styles.card, compact && styles.compact]}>
     <MaterialCommunityIcons name="snowflake" size={compact ? 16 : 20} color="#B65C43" />
     <View style={styles.copy}>
-      <Text style={styles.eyebrow}>TRUKU'S CHRISTMAS STREET</Text>
-      {!compact ? <Text style={styles.title}>골목마다 따뜻한 겨울의 맛</Text> : null}
+      <Text style={styles.eyebrow}>TRUKU'S WINTER STREET</Text>
+      {!compact ? <Text style={styles.title}>골목마다 따뜻한 겨울 한 입</Text> : null}
     </View>
-    <TrukuIllustration mood={mood} size={compact ? 42 : 62} />
+    <TrukuIllustration mood={mood} size={compact ? 37 : 62} />
   </View>
 }
 
 const styles = StyleSheet.create({
   card: { minHeight: 70, paddingLeft: 16, paddingRight: 8, paddingVertical: 5, borderWidth: 1, borderColor: '#F0D6B9', borderRadius: 17, backgroundColor: '#FFF0DF', flexDirection: 'row', alignItems: 'center', gap: 10 },
-  compact: { minHeight: 47, paddingLeft: 11, paddingRight: 7, paddingVertical: 1, borderRadius: 13 },
+  compact: { minHeight: 42, paddingLeft: 11, paddingRight: 7, paddingVertical: 0, borderRadius: 12, backgroundColor: '#FFF7ED', borderColor: '#F3E2CF' },
   copy: { flex: 1, minWidth: 0 },
   eyebrow: { color: '#B55032', fontSize: 9, fontWeight: '900', letterSpacing: 0.7 },
   title: { color: '#42271D', fontSize: 13, fontWeight: '800', marginTop: 4 },
