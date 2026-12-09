@@ -1,0 +1,38 @@
+name: Full premium UI regression gate
+on:
+  push:
+    branches: [design/full-app-premium-cohesion-20261209]
+permissions:
+  contents: read
+jobs:
+  frontend-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install locked deps
+        run: npm ci --no-audit --no-fund
+      - name: TypeScript typecheck
+        run: npm run typecheck
+      - name: Owner and advertising contract tests
+        run: |
+          npm run test:ad-validation
+          npm run test:owner-state
+          npm run test:nine-features
+      - name: Consumer UI and read contracts
+        run: |
+          npm run test:premium-consumer-ui
+          npm run test:public-read-adapter
+          npm run test:http-client
+      - name: Android JS export
+        run: npm run export:android
+      - name: Verify no whitespace errors
+        run: git diff --check HEAD~1 HEAD
