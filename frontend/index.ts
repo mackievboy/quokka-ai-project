@@ -1,5 +1,5 @@
 import { registerRootComponent } from 'expo'
 
-import App from './src/dev/FullPremiumVisualApp'
+import App from './App'
 
 registerRootComponent(App)
