@@ -45,7 +45,7 @@ export function TruckDetailScreen({ navigation, route }: Props) {
               <Pressable accessibilityRole="button" accessibilityLabel="푸드트럭 공유" onPress={() => void Share.share({ message: `${truck.name}\nquokkafoodtruck://trucks/${truck.id}` })} style={styles.heroButton}><MaterialCommunityIcons name="share-variant-outline" size={22} color={premiumColors.white} /></Pressable>
             </View>
           </SafeAreaView>
-          <View style={styles.photoMeta}><View><Text style={styles.heroLabel}>TRUCKSEKWON · FOOD STORY</Text><Text style={styles.mockPhoto}>사진은 Mock 시안입니다</Text></View><Text style={styles.photoCount}>1 / 1</Text></View>
+          <View style={styles.photoMeta}><View><Text style={styles.heroLabel}>TRUCKSEKWON · FOOD STORY</Text><Text style={styles.mockPhoto}>MOCK PHOTO · 사진은 시안입니다</Text></View><Text style={styles.photoCount}>1 / 1</Text></View>
         </ImageBackground>
 
         <View style={styles.sheet}>
