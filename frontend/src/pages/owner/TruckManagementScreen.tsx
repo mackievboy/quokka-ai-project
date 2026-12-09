@@ -45,7 +45,7 @@ export function TruckManagementScreen() {
 
   return (
     <AppScreen title="매장·푸드트럭 관리" subtitle="소비자에게 보일 대표 정보를 관리하세요.">
-    <BrandHero eyebrow="YOUR STREET FOOD STORY" title={'우리 매장의\\n첫인상을 예쁘게.'} description="사진 한 장으로 맛있는 기억을 남겨요." />
+    <BrandHero eyebrow="YOUR STREET FOOD STORY" title={'우리 매장의\n첫인상을 예쁘게.'} description="사진 한 장으로 맛있는 기억을 남겨요." />
       <Pressable style={styles.imageBox} onPress={pickImage}>
         <Image source={imageUri ? { uri: imageUri } : require('../../assets/quokka-foodtruck-hero.png')} style={styles.image} />
         <View style={styles.editBadge}><MaterialCommunityIcons name="camera" size={20} color={colors.white} /><Text style={styles.editText}>사진 변경</Text></View>
