@@ -20,6 +20,7 @@ from app.publishing.instagram import (
     InstagramConfig,
     InstagramConfigError,
     InstagramNetworkError,
+    PublishingLimit,
     PublishResult,
     PublishUncertainError,
 )
@@ -436,3 +437,54 @@ def test_경로에_넣는_ID는_숫자만_허용한다() -> None:
     with pytest.raises(ValueError):
         meta.client().get_status("../me")
     assert meta.requests == []
+
+
+# ---- 2단계: 남은 게시 한도 ----
+
+
+def limit_reply(used: object = 2, total: object = 50, window: object = 86400) -> tuple[int, dict]:
+    return (200, {"data": [{"quota_usage": used, "config": {"quota_total": total, "quota_duration": window}}]})
+
+
+def test_한도_조회_요청과_결과() -> None:
+    meta = FakeMeta(limit_reply(used=48, total=50))
+    limit = meta.client().get_publishing_limit()
+
+    assert limit == PublishingLimit(used=48, total=50, window_seconds=86400)
+    assert limit.remaining == 2
+    assert meta.calls() == [("GET", f"/{USER}/content_publishing_limit?fields=quota_usage%2Cconfig")]
+    assert meta.requests[0].headers["Authorization"] == f"Bearer {TOKEN}"
+
+
+def test_한도를_넘게_쓴_값이_와도_남은_수는_0이다() -> None:
+    limit = FakeMeta(limit_reply(used=52, total=50)).client().get_publishing_limit()
+    assert limit.remaining == 0
+
+
+def test_한도가_100으로_오면_그대로_쓴다() -> None:
+    limit = FakeMeta(limit_reply(used=0, total=100)).client().get_publishing_limit()
+    assert limit.total == 100 and limit.remaining == 100
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        (200, {"data": []}),
+        (200, {}),
+        limit_reply(used="2"),
+        limit_reply(total=None),
+        limit_reply(window=True),
+        limit_reply(used=-1),
+    ],
+    ids=["빈 목록", "data 없음", "문자 숫자", "한도 없음", "참거짓", "음수"],
+)
+def test_한도_응답_모양이_다르면_오류다(reply: tuple[int, dict]) -> None:
+    with pytest.raises(InstagramApiError) as info:
+        FakeMeta(reply).client().get_publishing_limit()
+    assert info.value.step == "한도 조회"
+
+
+def test_한도_조회_권한_오류는_API_오류다() -> None:
+    with pytest.raises(InstagramApiError) as info:
+        FakeMeta(meta_error(400, 10, 0)).client().get_publishing_limit()
+    assert info.value.code == 10

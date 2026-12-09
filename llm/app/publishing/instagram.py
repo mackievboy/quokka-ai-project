@@ -1,7 +1,8 @@
 """Instagram 게시 클라이언트 (서비스 공식 비즈니스 계정).
 
-1단계 범위: Meta Graph API로 사진 1장 게시와 캐러셀 게시를 실제로 수행하는 부분만 만든다.
-한도 조회·보내기 전 검사·게시글 조립·오류 세분화·결과 Schema는 다음 단계에서 붙인다.
+1단계: Meta Graph API로 사진 1장 게시와 캐러셀 게시를 실제로 수행한다.
+2단계: 남은 게시 한도 조회(get_publishing_limit).
+보내기 전 검사·게시글 조립·오류 세분화·결과 Schema는 다음 단계에서 붙인다.
 
 흐름 (Meta 문서 2026-12-09 확인, Graph API v27.0)
   사진 1장
@@ -188,6 +189,19 @@ class PublishResult:
     container_id: str  # 게시에 쓴 컨테이너 ID (대조용)
 
 
+@dataclass(frozen=True)
+class PublishingLimit:
+    """지금 계정의 게시 한도. Meta가 직전 window_seconds(보통 24시간) 동안 센 값이다."""
+
+    used: int  # 이미 쓴 게시 수 (캐러셀도 1건)
+    total: int  # 한도 (문서상 50 또는 100이라 어긋나서, 실제 값은 이것으로 확인한다)
+    window_seconds: int  # 세는 기간 (86400 = 24시간, 고정 시각이 아니라 계속 움직이는 기간)
+
+    @property
+    def remaining(self) -> int:
+        return max(self.total - self.used, 0)
+
+
 class InstagramClient:
     """http_client·sleep·clock은 확인용으로 가짜 네트워크·가짜 대기·가짜 시계를 끼울 때만 넘긴다.
 
@@ -367,6 +381,30 @@ class InstagramClient:
         if media_id is None:
             raise PublishUncertainError(container_id, f"HTTP {response.status_code}, 게시물 ID 확인 못 함")
         return PublishResult(media_id=media_id, container_id=container_id)
+
+    def get_publishing_limit(self) -> PublishingLimit:
+        """남은 게시 한도 조회 (2단계). 게시 한도를 쓰지 않는 읽기 요청이다.
+
+        GET /{ig_user_id}/content_publishing_limit?fields=quota_usage,config
+        → {"data": [{"quota_usage": 2, "config": {"quota_total": 50, "quota_duration": 86400}}]}
+        한도가 남았는지 보고 게시를 막을지·미룰지는 Backend가 정한다. 여기서는 값만 돌려준다.
+        """
+        step = "한도 조회"
+        body = self._request(
+            step,
+            "GET",
+            f"/{self._config.user_id}/content_publishing_limit",
+            params={"fields": "quota_usage,config"},
+        )
+        data = body.get("data")
+        item = data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else {}
+        conf = item.get("config") if isinstance(item.get("config"), dict) else {}
+        used = _int_or_none(item.get("quota_usage"))
+        total = _int_or_none(conf.get("quota_total"))
+        window = _int_or_none(conf.get("quota_duration"))
+        if used is None or total is None or window is None or min(used, total, window) < 0:
+            raise InstagramApiError(step, 200, meta_message="한도 값이 없거나 숫자가 아님")
+        return PublishingLimit(used=used, total=total, window_seconds=window)
 
     # ---- 내부 ----
 
