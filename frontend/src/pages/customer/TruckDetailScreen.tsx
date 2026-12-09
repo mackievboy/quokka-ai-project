@@ -73,7 +73,7 @@ export function TruckDetailScreen({ navigation, route }: Props) {
               {truck.menus.map((menu) => (
                 <View key={menu.id} style={styles.menuRow}>
                   <Image source={premiumPhotography.menu(menu.id)} resizeMode="cover" style={styles.menuImage} />
-                  <View style={styles.menuCopy}><Text style={styles.menuName}>{menu.name}</Text><Text style={styles.menuCaption}>UI 확인용 Mock 참고 이미지</Text></View>
+                  <View style={styles.menuCopy}><Text style={styles.menuName}>{menu.name}</Text><Text style={styles.menuCaption}>예시 사진</Text></View>
                   <Text style={styles.menuPrice}>{menu.price.toLocaleString()}원</Text>
                 </View>
               ))}
