@@ -4,73 +4,91 @@ import { ImageBackground, Pressable, StyleSheet, Text, View } from 'react-native
 import type { FoodTruck } from '../../api/models'
 import { premiumPhotography } from '../../assets/premium/mockPhotography'
 import { useAppState } from '../../hooks/useAppState'
-import { premiumColors, premiumRadius, premiumShadow, premiumSpacing } from '../../styles/theme'
+import { premiumColors, premiumShadow } from '../../styles/theme'
 
+// Shared search/favorites card. One unified media/editorial pattern, independent
+// image and favorite actions, and no synthetic backend success or map availability.
 interface PremiumTruckCardProps {
   compact?: boolean
   onPress: () => void
   truck: FoodTruck
 }
 
+const P = {
+  ink: '#322014',
+  muted: '#81685A',
+  cream: '#FFF8F1',
+  line: '#F0E1D4',
+  orange: premiumColors.accent,
+  sage: premiumColors.sage,
+} as const
+
 export function PremiumTruckCard({ compact = false, onPress, truck }: PremiumTruckCardProps) {
   const { favoriteIds, toggleFavorite } = useAppState()
   const liked = favoriteIds.has(truck.id)
-
-  return (
-    <View style={[styles.shell, compact ? styles.compactShell : styles.featureShell]}>
-      <Pressable accessibilityRole="button" accessibilityLabel={`${truck.name} 상세 보기`} onPress={onPress} style={compact && styles.compactContent}>
-        <ImageBackground source={premiumPhotography.truck(truck.id)} resizeMode="cover" style={[styles.media, compact && styles.compactMedia]} imageStyle={styles.photo}>
-          <View style={styles.photoShade} />
-          <View style={styles.mockBadge}><Text style={styles.mockBadgeText}>MOCK</Text></View>
-          {!compact ? <Text style={styles.distanceOverlay}>{truck.distance}</Text> : null}
-        </ImageBackground>
-        <View style={[styles.body, compact && styles.compactBody]}>
-          <Text numberOfLines={1} style={styles.name}>{truck.name}</Text>
-          <View style={styles.metaLine}>
-            <Text style={styles.rating}>★ {truck.rating} <Text style={styles.review}>({truck.reviewCount})</Text></Text>
-            <Text style={styles.dot}>·</Text>
-            <Text style={[styles.status, !truck.open && styles.closed]}>{truck.open ? '영업 중' : '영업 종료'}</Text>
-            {compact ? <Text style={styles.distance}>{truck.distance}</Text> : null}
-          </View>
-          {compact ? <Text numberOfLines={1} style={styles.area}>{truck.area}</Text> : null}
-        </View>
-      </Pressable>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={liked ? `${truck.name} 찜 해제` : `${truck.name} 찜하기`}
-        hitSlop={8}
-        onPress={() => toggleFavorite(truck.id)}
-        style={[styles.favorite, compact && styles.compactFavorite]}
+  return <View style={[styles.card, compact && styles.compactCard]}>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={truck.name + ' 상세 보기'}
+      style={styles.mainHit}
+      onPress={onPress}
+    >
+      <ImageBackground
+        source={premiumPhotography.truck(truck.id)}
+        resizeMode="cover"
+        style={[styles.photo, compact && styles.compactPhoto]}
+        imageStyle={styles.photoCorners}
       >
-        <MaterialCommunityIcons name={liked ? 'heart' : 'heart-outline'} size={22} color={liked ? premiumColors.accent : premiumColors.ink} />
-      </Pressable>
-    </View>
-  )
+        <View style={styles.mockTag}><Text style={styles.mockText}>MOCK</Text></View>
+        {!compact ? <View style={styles.photoDistance}><MaterialCommunityIcons name="map-marker" size={11} color="#fff" /><Text style={styles.photoDistanceText}>{truck.distance}</Text></View> : null}
+      </ImageBackground>
+      <View style={styles.body}>
+        <Text numberOfLines={1} style={styles.category}>{truck.category}  ·  STREET FOOD</Text>
+        <Text numberOfLines={1} style={styles.name}>{truck.name}</Text>
+        <View style={styles.locationRow}><MaterialCommunityIcons name="map-marker-outline" size={14} color={P.muted} /><Text numberOfLines={1} style={styles.location}>{truck.area} · {truck.distance}</Text></View>
+        <View style={styles.meta}>
+          <MaterialCommunityIcons name="star" size={13} color={P.orange} />
+          <Text style={styles.rating}>{truck.rating.toFixed(1)}</Text>
+          <Text style={styles.review}>({truck.reviewCount})</Text>
+          <View style={styles.metaDot} />
+          <Text style={[styles.open, !truck.open && styles.closed]}>{truck.open ? '영업 중' : '영업 종료'}</Text>
+        </View>
+      </View>
+    </Pressable>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={truck.name + (liked ? ' 찜 해제' : ' 찜하기')}
+      accessibilityState={{ selected: liked }}
+      hitSlop={8}
+      onPress={() => toggleFavorite(truck.id)}
+      style={styles.favorite}
+    >
+      <MaterialCommunityIcons name={liked ? 'heart' : 'heart-outline'} size={21} color={liked ? P.orange : P.ink} />
+    </Pressable>
+  </View>
 }
 
 const styles = StyleSheet.create({
-  shell: { overflow: 'hidden', borderWidth: 1, borderColor: premiumColors.borderSoft, borderRadius: premiumRadius.card, backgroundColor: premiumColors.paper, ...premiumShadow },
-  featureShell: { width: 184 },
-  compactShell: { width: '100%', minHeight: 104 },
-  compactContent: { flexDirection: 'row', minHeight: 104 },
-  media: { height: 152, overflow: 'hidden', backgroundColor: premiumColors.borderSoft },
-  compactMedia: { width: 104, height: 104 },
-  photo: { width: '100%', height: '100%', borderTopLeftRadius: premiumRadius.card, borderTopRightRadius: premiumRadius.card },
-  photoShade: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(18, 17, 15, 0.02)' },
-  mockBadge: { position: 'absolute', top: 10, left: 10, paddingHorizontal: 7, paddingVertical: 4, borderRadius: premiumRadius.pill, backgroundColor: 'rgba(25, 23, 20, 0.72)' },
-  mockBadgeText: { color: premiumColors.white, fontSize: 8, fontWeight: '900', letterSpacing: 1 },
-  distanceOverlay: { position: 'absolute', left: 12, bottom: 10, color: premiumColors.white, fontSize: 11, fontWeight: '800', textShadowColor: '#000', textShadowRadius: 8 },
-  body: { padding: premiumSpacing.md, gap: premiumSpacing.xs },
-  compactBody: { flex: 1, justifyContent: 'center', paddingHorizontal: premiumSpacing.md, paddingRight: 46 },
-  name: { color: premiumColors.ink, fontSize: 15, fontWeight: '900', letterSpacing: -0.35 },
-  metaLine: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4 },
-  rating: { color: premiumColors.accent, fontSize: 12, fontWeight: '900' },
-  review: { color: premiumColors.inkMuted, fontWeight: '600' },
-  dot: { color: premiumColors.border },
-  status: { color: premiumColors.sage, fontSize: 11, fontWeight: '800' },
-  closed: { color: premiumColors.inkMuted },
-  distance: { color: premiumColors.inkMuted, marginLeft: 2, fontSize: 11 },
-  area: { color: premiumColors.inkMuted, fontSize: 11 },
-  favorite: { position: 'absolute', right: 10, top: 10, width: 36, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.92)' },
-  compactFavorite: { top: 34, minWidth: 44, minHeight: 44, backgroundColor: 'transparent' },
+  card: { overflow: 'hidden', borderRadius: 22, borderWidth: 1, borderColor: P.line, backgroundColor: '#FFFFFF', ...premiumShadow },
+  compactCard: { minHeight: 150 },
+  mainHit: { minHeight: 150, flexDirection: 'row' },
+  photo: { width: 142, minHeight: 150, justifyContent: 'flex-start', padding: 9, backgroundColor: '#FFE7CF' },
+  compactPhoto: { width: 132 },
+  photoCorners: { borderTopLeftRadius: 21, borderBottomLeftRadius: 21 },
+  mockTag: { alignSelf: 'flex-start', borderRadius: 7, paddingVertical: 5, paddingHorizontal: 7, backgroundColor: 'rgba(40,23,14,0.76)' },
+  mockText: { color: '#FFFFFF', letterSpacing: 0.8, fontSize: 8, fontWeight: '900' },
+  photoDistance: { position: 'absolute', left: 10, bottom: 10, flexDirection: 'row', gap: 2, padding: 5, borderRadius: 7, backgroundColor: 'rgba(40,23,14,0.76)' },
+  photoDistanceText: { color: '#FFFFFF', fontSize: 10, fontWeight: '800' },
+  body: { minWidth: 0, flex: 1, justifyContent: 'center', paddingLeft: 14, paddingRight: 43, paddingVertical: 10, gap: 6 },
+  category: { color: '#C36020', fontSize: 8, fontWeight: '900', letterSpacing: 0.7 },
+  name: { color: P.ink, fontSize: 17, fontWeight: '900', letterSpacing: -0.65 },
+  locationRow: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  location: { flexShrink: 1, color: P.muted, fontSize: 10, lineHeight: 14 },
+  meta: { flexDirection: 'row', alignItems: 'center', gap: 3, flexWrap: 'wrap', marginTop: 4 },
+  rating: { color: P.ink, fontSize: 11, fontWeight: '900' },
+  review: { color: P.muted, fontSize: 10 },
+  metaDot: { width: 4, height: 4, borderRadius: 2, marginHorizontal: 3, backgroundColor: P.line },
+  open: { color: P.sage, fontSize: 10, fontWeight: '900' },
+  closed: { color: P.muted },
+  favorite: { position: 'absolute', right: 9, top: 10, width: 38, height: 38, justifyContent: 'center', alignItems: 'center', borderRadius: 19, backgroundColor: '#FFF3E9' },
 })
