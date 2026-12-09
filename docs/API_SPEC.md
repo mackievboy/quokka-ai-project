@@ -50,7 +50,7 @@ Base URL, API version prefix, 운영 hostname은 **협의 필요**다. 아래 pa
 | `is_open` | 공개 영업 정보로 상태를 판단할 수 없음 | `false`: 현재 영업 중이 아님 |
 | `distance_m` | 좌표가 없거나 거리를 계산하지 않음 | `0`: 실제 계산 결과 0m |
 | `price` | 가격 정보 없음 | `0`: 0원 |
-| `thumbnail_url` | 현재 이미지 publication 경계 미구현 | 해당 없음 |
+| `thumbnail_url` | 이미지 없음 또는 URL 반환 비활성화 | 해당 없음 |
 | `description` | 설명 없음 | 해당 없음 |
 | `display_location` | 표시할 공개 위치 없음 | 해당 없음 |
 
@@ -142,7 +142,7 @@ Backend에 없는 평점, 리뷰 수, 영업 시간, 이미지 URL은 Frontend�
 | `id` | UUID string | 불가 | 공개 매장 ID |
 | `name` | string | 불가 | 1~100자 |
 | `category` | `{code,name}` | 불가 | code 1~64자, name 1~100자 |
-| `thumbnail_url` | null | 필수 null | 이미지 공개 경계 미구현 |
+| `thumbnail_url` | HTTPS URL / null | 가능 | 필수 필드, 기본 null, 소비자 준비 후 활성화 |
 | `is_open` | boolean | 가능 | true/false/null 의미는 공통 규칙 참조 |
 | `display_location` | `DisplayLocation` | 가능 | 현재→다음→기본 지역 우선 후보 |
 | `distance_m` | integer | 가능 | 0 이상 정수 |
@@ -314,3 +314,11 @@ SQL source는 전역 조건·정렬·keyset 후 limit+1을 조회하고 선택 �
 실제 카탈로그 원천·공개 좌표 정책·전역 SQL 실행 계획/부하·환경별 timeout budget은 활성화 전 검토 대상이다.
 메뉴는 기본 query 검증 → 제한된 공개 부모 조회 → 부모404 우선 → cursor 검증 → 메뉴 page 조회 순서를 유지한다.
 공급자는 명시적 주입형 후보이며 기본 `app.main:app`은 공개 Router를 활성화하지 않는다.
+
+## 대표 이미지 중계 개발 후보 (2026-12-07)
+
+변경 목적·소비자·상태별 응답과 전환 계약은 [공개 조회 계약 §15](../shared/contracts/public-read.md#15-대표-이미지-중계-전환안-2026-12-07)를 따른다. 사용자 승인 범위에서 Backend·Supabase와 이 공동 문서를 수정했으며 Frontend(mackievboy)·Infra(seolwoom) 검토 후 활성화한다.
+
+`GET /stores/{store_id}/thumbnails/{asset_id}`는 적격 JPEG 200, 철회·교체·비공개·다른 매장 404, 의존 서비스 장애 503을 반환하며 모두 no-store다. 목록·상세의 기존 필수 `thumbnail_url`은 opt-in 후 HTTPS URL 또는 null이다. 기본은 계속 null이며 URL 전환 전 소비자 검증이 필요하다.
+
+구현·설정·검증 명령·적용 제한은 [Backend 중계 안내](../backend/docs/thumbnail-relay.md)를 참조한다. 기본 `app.main`에 새 경로가 자동 등록되지는 않는다.

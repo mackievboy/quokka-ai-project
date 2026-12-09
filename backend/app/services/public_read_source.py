@@ -118,8 +118,12 @@ class PublicReadRuntime:
     source: PublicReadSource | PublicReadPageSource
     cursor_codec: CursorCodec
     source_timeout: float = 5.0
+    thumbnail_origin: str | None = None
 
     def __post_init__(self):
+        if self.thumbnail_origin is not None:
+            from app.core.thumbnails import public_origin
+            object.__setattr__(self, "thumbnail_origin", public_origin(self.thumbnail_origin))
         if (type(self.source_timeout) not in (int, float)
                 or not math.isfinite(self.source_timeout) or self.source_timeout <= 0):
             raise ValueError("A finite positive source timeout is required.")

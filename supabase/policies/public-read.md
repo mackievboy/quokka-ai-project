@@ -138,3 +138,16 @@ Supabase 연결 특성, 전역 쿼리 실행 계획/대규모 부하, 실제 cat
 근거: [PostgreSQL RLS](https://www.postgresql.org/docs/current/ddl-rowsecurity.html),
 [컬럼과 테이블 권한](https://www.postgresql.org/docs/current/ddl-priv.html),
 [Supabase 역할](https://supabase.com/docs/guides/database/postgres/roles).
+
+## 대표 이미지 추가 후보의 적용·복구 검토 (2026-12-07)
+
+실제 정책은 [202612070001_thumbnail_relay.sql](../migrations/202612070001_thumbnail_relay.sql) 한 곳에서 관리한다. 이 파일은 설명이며 별도 적용 SQL이 아니다. 기존 적용 Migration은 수정하지 않는다. 대상은 기존 공개 조회 Schema가 있는 개발 DB이며 공유·운영 DB 적용은 실행하지 않았다.
+
+- 목적/영향: 대표 참조와 image_assets/FORCE RLS·복합 FK·불변 자산 trigger, 이미지 전용 제한 그룹/LOGIN을 추가한다. 기존 stores 행의 참조는 null이며 데이터 변환이나 기존 공개 조건 완화는 없다.
+- 기존 quokka_public_read에는 참조 UUID 컬럼만 추가한다. quokka_public_image_reader는 별도 비밀번호를 안전한 채널로 공급해야 하며 Migration의 LOGIN 비밀번호는 NULL이다. 원격 서버 비밀번호를 Git이나 SQL 이력에 넣지 않는다.
+- 이미지 역할의 stores 공개 정책은 image_assets를 역참조하지 않아 RLS 순환을 피한다. assets는 공개 부모의 현재 참조·저장 완료·적격·미철회·미삭제를 모두 만족해야 보인다. 쓰기/DDL/일반 사용자 Data API 권한은 추가하지 않는다.
+- 배포 전 역할명/기존 권한/Schema 충돌, 제약 생성 잠금과 실행 계획, 생산자의 JPEG·SHA-256 보증을 검토한다. 작성 순서와 기존 Schema 업그레이드는 격리 localhost PostgreSQL에서 검증했다.
+- 중요 전환: 기존 public_read_dev 감사는 새 컬럼 권한을 의도적으로 거부한다. Migration과 thumbnail_dev factory를 조율해 함께 전환해야 한다. URL 플래그 false만으로 기존 factory가 새 Schema를 수용하는 것은 아니다.
+- 적용 순서: 사전 백업/대상 확인 → 기존 Schema 위 새 Migration 단일 transaction → 이미지 LOGIN 비밀 설정과 검증된 TLS 연결 → 새 factory 시작 감사 → Gateway 중계/캐시 우회 → 가상 객체 검증 → Frontend 준비 후 URL 활성화. 적용일·대상 식별·SQL 해시·검증 결과는 실제 실행한 뒤 이력에 추가한다.
+- 복구: URL 플래그를 꺼 null 반환부터 복원한다. 전체 이전 factory 복귀는 추가 GRANT·정책·FK·자산을 점검한 별도 승인 복구가 필요하다. 신규 자산 데이터를 임의 DROP/DELETE하는 역 Migration은 제공하지 않는다. tombstone·R2 정리/보관 정책은 별도 협의한다.
+- Backend/DB 검토 jins091125, URL 소비자 mackievboy, 운영·TLS·Gateway 검토 seolwoom. 활성화 전 팀 검토를 사용자 파일 수정 승인으로 대체하지 않는다.

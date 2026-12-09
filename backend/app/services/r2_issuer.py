@@ -125,11 +125,11 @@ class R2IssuerClient:
         if client is not None:
             try:
                 await client.aclose()
-            except (Exception, asyncio.CancelledError) as error:
+            except asyncio.CancelledError:
+                raise
+            except Exception:
                 if exc_type is not None:
                     return False
-                if isinstance(error, asyncio.CancelledError):
-                    raise
                 raise R2IssuerError("client_error") from None
 
     async def issue_read(self, store_id: str, asset_id: str, *, remaining_seconds: float | None = None) -> R2ReadCredentials:

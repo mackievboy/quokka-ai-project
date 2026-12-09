@@ -215,3 +215,15 @@ regions          1 ─── N business_sessions (region_code, nullable)
 - Seed는 순수 가상 데이터의 일회 INSERT다. 운영 데이터, Auth 사용자 생성, 사업자번호 컬럼은 포함하지 않는다.
 - 임시 localhost PostgreSQL 17.12에서 DDL rollback·충돌·제약·RLS·열 권한·실제 제한 로그인과 목록 73페이지의 기존 계산 정합성을 검증했다.
 - 지정 Supabase 적용 결과는 [적용 이력](../supabase/policies/public-read.md)에 기록했다. 가상 행은 category 1, region 2, catalog version 1, store 4, menu 6, session 6개다.
+
+## 대표 이미지 참조의 추가 Migration 후보 (2026-12-07)
+
+목적은 공개 대표 이미지의 매장 소속과 철회를 DB에서 보장하는 것이다. Backend(jins091125) 소유이며 공개 참조 소비자 Frontend(mackievboy), 저장소·발급기·Gateway 검토 Infra(seolwoom)의 리뷰 대상이다. 사용자 승인을 받아 작성했으며 공유/운영 DB에는 적용하지 않았다.
+
+[추가 Migration](../supabase/migrations/202612070001_thumbnail_relay.sql)은 기존 공개 조회 Schema 이후 적용하는 개발 후보다. `stores.thumbnail_asset_id`는 nullable UUID이며 기존 행은 null로 유지된다. `(stores.id,thumbnail_asset_id)` 복합 FK가 `image_assets(store_id,id)`를 참조해 타 매장 연결을 막는다.
+
+`image_assets`는 UUID id/매장 FK, 고정 store_thumbnail kind, UUID로 생성하는 R2 JPEG object_key, content_type/byte_length/SHA-256/width/height, stored_at, is_public_eligible, revoked_at/deleted_at/created_at을 갖는다. 새 행은 비공개이며 저장 완료 없이 공개 적격으로 바꿀 수 없다. kind·소속·식별자·콘텐츠 메타데이터는 불변이다. 저장 완료 시각은 한 번만 설정하며 철회/삭제 시각은 되돌릴 수 없다. 이미지 교체는 새 asset UUID와 R2 key를 발급한다.
+
+과거 URL의 재사용을 막기 위해 자산 행의 물리 삭제를 차단하고 tombstone을 남기는 후보 제약을 포함한다. 영구 보관 정책 확정을 의미하지 않으며 개인정보 없는 식별자 기록의 보관·정리 방식은 별도 검토 대상이다. R2 원본 덮어쓰기 금지는 생산자/Infra 운영 경계이며 DB만으로 원격 객체를 불변으로 만들 수 없다. 잘못 바뀐 원격 바이트는 SHA-256 불일치로 중계를 거부한다.
+
+정책 원본은 Migration, 역할·적용/복구 검토는 [RLS 안내](../supabase/policies/public-read.md), 외부 의미는 [공개 조회 계약](../shared/contracts/public-read.md)이다. 업로드·점주 쓰기 권한은 추가하지 않는다.

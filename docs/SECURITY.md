@@ -111,7 +111,7 @@ RLS는 행 접근을 제한하지만 column 공개를 자동 제한하지 않는
 - 공개 자격 철회 후 시작되는 새 요청은 즉시 차단해야 한다. 요청 간 positive permission cache는 두지 않는다.
 - 조회 도중 철회가 발생했을 때 현재 transaction 결과를 끝까지 반환할지 취소할지는 isolation·SLO와 함께 합의한다. 어느 경우에도 이후 요청에 오래된 공개 판단을 재사용하지 않는다.
 - cursor는 권한 증표가 아니다. cursor가 유효해도 매 page에서 현재 공개 자격을 다시 확인한다.
-- 비공개 전환과 동시에 이미지 object가 있었다면 CDN/Object Storage 공개 URL을 어떻게 철회할지도 이미지 publication 계약에서 별도로 정한다. 현재 `thumbnail_url`은 null이다.
+- 기본 `thumbnail_url`은 null이며 대표 이미지 중계 개발 후보의 활성화·철회·캐시 경계는 아래 보안 검토와 공개 조회 계약 §15를 따른다.
 
 ### 7. Cursor secret과 버전 관리
 
@@ -186,3 +186,16 @@ RLS는 행 접근을 제한하지만 column 공개를 자동 제한하지 않는
 - 제한 로그인 비밀값은 별도로 생성해 Git 제외 `backend/.env.public-read`에 로컬 사용자 ACL로 저장했다. 기존 `.env`·관리 계정은 변경하지 않았다.
 - Schema USAGE 없이 객체 SELECT ACL만 있는 기본 통계뷰는 실제 조회가 거부된다. 점검기는 Schema와 객체 권한을 함께 검사하며, Supabase 전역 grant를 변경하거나 확장 Schema 접근을 추가하지 않았다.
 - 실제 제한 계정에서 비공개 부모/자식·컬럼 차단, 0/null, 7종 쓰기/DDL/역할 상승 거부와 API 23개를 확인했다. 기본 Data API 세 역할에도 새 업무 테이블 권한이 없음을 확인했다.
+
+## 대표 이미지 중계 보안 검토 (2026-12-07 개발 후보)
+
+목적은 공개 JSON 역할에서 R2 식별자·자격증명을 분리하면서 이미지 철회가 새 요청에 반영되도록 하는 것이다. Backend(jins091125)·Infra(seolwoom)가 역할·TLS·로그·Gateway 캐시를, Frontend(mackievboy)가 URL 오류 처리를 검토한다. 공개 계약과 활성화 조건은 [계약 §15](../shared/contracts/public-read.md#15-대표-이미지-중계-전환안-2026-12-07)에 있다.
+
+- JSON 읽기 역할에는 image_assets의 id/store_id와 stores.thumbnail_asset_id만 추가한다. 별도 quokka_public_image_reader는 이미지 중계용 제한 그룹의 필요한 컬럼만 읽고 RLS를 우회하지 않는다. anon/authenticated/service_role에 새 자산 권한을 부여하지 않는다.
+- 시작과 요청마다 역할·상속·접근 가능한 컬럼·FORCE RLS를 점검한다. DB 조회는 짧은 readonly transaction에서 끝낸 후 발급기/R2를 호출한다. 응답 직전 새 DB snapshot으로 다시 검증해 읽는 도중 철회된 바이트를 버린다. 최종 검사 이후의 동시 변경까지 네트워크 전송과 원자적으로 묶는 보장은 없다.
+- 발급기 HTTPS는 지정 CA와 호스트명 검증·서비스 Bearer를 유지한다. R2는 고정 account endpoint와 UUID 생성 key만 사용하며 HTTPS 인증서 검증, GET 전용 SigV4, auto region을 적용한다. 임의 URL·redirect·환경 proxy·쿠키를 허용하지 않는다.
+- 실제 바이트 수 상한, 승인된 길이·SHA-256·JPEG 경계 및 Content-Type을 확인한다. 저장 전 실제 JPEG 디코딩 검증은 생산자 책임이며 이 GET 경로는 업로드나 디코더를 구현하지 않는다.
+- R2 요청 중 httpx/httpcore 로그를 해당 async context에서 억제한다. 애플리케이션 오류에는 내부 예외를 싣지 않는다. Infra의 접근 로그·APM·Gateway에서도 Authorization·발급 응답·R2 key/호스트·DB 연결 문자열을 수집하지 않도록 검토해야 한다.
+- no-store, nosniff를 적용하고 ETag/304/공유 캐시를 사용하지 않는다. Gateway에서 오류 응답과 조건부 요청도 캐시 우회해야 한다. 공개 이미지 동시성/호출 빈도와 운영 예산은 Infra와 추가 검토한다.
+
+격리 PostgreSQL에서 실제 제한 역할·컬럼 음성 검사·부모 공개 RLS·타 매장 FK 차단·철회 검증을 수행했다. 공유 VM·실제 R2·Gateway·브라우저의 종합 검증을 완료한 상태로 해석하지 않는다.
