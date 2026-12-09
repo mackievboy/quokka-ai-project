@@ -3,18 +3,59 @@ import { useNavigation, useRoute } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { StatusBar } from 'expo-status-bar'
 import { useMemo, useState } from 'react'
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { Image, ImageBackground, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { categories, foodTrucks } from '../../api/mockData'
-import { PremiumTruckCard } from '../../components/customer/PremiumTruckCard'
+import type { FoodTruck } from '../../api/models'
+import { premiumPhotography } from '../../assets/premium/mockPhotography'
+import { trukuAssets } from '../../assets/truku'
 import { StatusView } from '../../components/StatusView'
+import { useAppState } from '../../hooks/useAppState'
 import type { RootStackParamList } from '../../navigation/types'
-import { premiumColors, premiumRadius, premiumSpacing } from '../../styles/theme'
+import { premiumColors, premiumShadow } from '../../styles/theme'
+
+const P = {
+  ivory: '#FFF8F1',
+  orange: premiumColors.accent,
+  ink: '#352419',
+  secondary: '#765B48',
+  border: '#F1E1D3',
+  pale: '#FFE8CF',
+  paper: '#FFFFFF',
+  green: premiumColors.sage,
+} as const
+
+function ResultCard({ truck, onOpen }: { truck: FoodTruck; onOpen: () => void }) {
+  const { favoriteIds, toggleFavorite } = useAppState()
+  const saved = favoriteIds.has(truck.id)
+  return <View style={styles.resultCard}>
+    <Pressable style={styles.resultMain} accessibilityRole="button" accessibilityLabel={truck.name + ' 상세 보기'} onPress={onOpen}>
+      <ImageBackground source={premiumPhotography.truck(truck.id)} resizeMode="cover" style={styles.photo} imageStyle={styles.photoImage}>
+        <Text style={styles.photoMock}>MOCK</Text>
+      </ImageBackground>
+      <View style={styles.cardCopy}>
+        <Text numberOfLines={1} style={styles.truckName}>{truck.name}</Text>
+        <Text numberOfLines={1} style={styles.truckArea}><MaterialCommunityIcons name="map-marker-outline" size={12} color={P.secondary} /> {truck.area}</Text>
+        <View style={styles.metaRow}>
+          <Text style={styles.rating}>★ {truck.rating.toFixed(1)} <Text style={styles.review}>({truck.reviewCount})</Text></Text>
+          <Text style={[styles.open, !truck.open && styles.closed]}>{truck.open ? '영업 중' : '영업 종료'}</Text>
+        </View>
+        <View style={styles.distanceChip}><MaterialCommunityIcons name="map-marker" size={12} color={P.orange} /><Text style={styles.distanceText}>{truck.distance}</Text></View>
+      </View>
+    </Pressable>
+    <Pressable accessibilityRole="button" accessibilityLabel={truck.name + (saved ? ' 찜 해제' : ' 찜하기')} accessibilityState={{ selected: saved }}
+      onPress={() => toggleFavorite(truck.id)} style={styles.favorite}>
+      <MaterialCommunityIcons name={saved ? 'heart' : 'heart-outline'} size={21} color={saved ? P.orange : P.ink} />
+    </Pressable>
+  </View>
+}
 
 export function CustomerSearchScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
   const route = useRoute()
+  const { width } = useWindowDimensions()
+  const compact = width < 360
   const params = route.params as RootStackParamList['CustomerSearch']
   const initial = categories.find((item) => item === params?.initialCategory) ?? '전체'
   const [query, setQuery] = useState('')
@@ -24,73 +65,100 @@ export function CustomerSearchScreen() {
     [category, query],
   )
 
-  return (
-    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
-      <StatusBar style="dark" />
-      <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.content}>
-        <View style={styles.headingRow}>
-          {route.name === 'CustomerSearch' && navigation.canGoBack() ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={() => navigation.goBack()} style={styles.backButton}>
-              <MaterialCommunityIcons name="chevron-left" size={28} color={premiumColors.ink} />
-            </Pressable>
-          ) : null}
-          <View style={styles.headingCopy}><Text style={styles.eyebrow}>FIND YOUR TASTE</Text><Text style={styles.title}>푸드트럭 검색</Text></View>
+  return <SafeAreaView style={styles.safe} edges={['top','left','right']}>
+    <StatusBar style="dark" />
+    <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.content}>
+      <View style={styles.top}>
+        {route.name === 'CustomerSearch' && navigation.canGoBack() ? <Pressable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={() => navigation.goBack()} style={styles.back}><MaterialCommunityIcons name="arrow-left" size={22} color={P.ink} /></Pressable> : null}
+        <Text style={styles.topTitle}>푸드트럭 찾기</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel="지도에서 푸드트럭 찾기" onPress={() => navigation.navigate('CustomerTabs', { screen: 'CustomerMap' })} style={styles.mapIcon}><MaterialCommunityIcons name="map-outline" size={24} color={P.ink} /></Pressable>
+      </View>
+
+      <View style={[styles.hero, compact && styles.heroCompact]}>
+        <View style={styles.heroOrb} />
+        <View style={styles.heroCopy}>
+          <Text style={styles.eyebrow}>FIND YOUR LITTLE JOY</Text>
+          <Text style={[styles.heroTitle, compact && styles.heroTitleCompact]}>오늘은 어디서{'\n'}뭐 먹을까?</Text>
+          <Text style={styles.heroDescription}>골목의 맛있는 발견,{'\n'}트쿠와 함께 찾아봐!</Text>
         </View>
-        <View style={styles.searchBox}>
-          <MaterialCommunityIcons name="magnify" size={22} color={premiumColors.ink} />
-          <TextInput
-            accessibilityLabel="푸드트럭과 메뉴 검색어"
-            value={query}
-            onChangeText={setQuery}
-            placeholder="붕어빵, 타코야키, 커피"
-            placeholderTextColor={premiumColors.inkMuted}
-            returnKeyType="search"
-            style={styles.input}
-          />
-          {query ? <Pressable accessibilityRole="button" accessibilityLabel="검색어 지우기" onPress={() => setQuery('')}><MaterialCommunityIcons name="close-circle" size={19} color={premiumColors.border} /></Pressable> : null}
-        </View>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
-          {categories.map((item) => (
-            <Pressable accessibilityRole="button" key={item} onPress={() => setCategory(item)} style={[styles.filter, category === item && styles.filterSelected]}>
-              <Text style={[styles.filterText, category === item && styles.filterTextSelected]}>{item}</Text>
-            </Pressable>
-          ))}
-        </ScrollView>
-        <View style={styles.resultHeader}>
-          <Text style={styles.resultTitle}>{query.trim() ? `'${query.trim()}' ` : ''}검색 결과</Text>
-          <Text style={styles.resultCount}>{filtered.length}곳 · MOCK</Text>
-        </View>
-        <View style={styles.list}>
-          {filtered.length ? filtered.map((truck) => (
-            <PremiumTruckCard compact key={truck.id} truck={truck} onPress={() => navigation.navigate('TruckDetail', { truckId: truck.id })} />
-          )) : (
-            <StatusView tone="empty" title="검색 결과가 없어요" description="다른 메뉴나 푸드트럭 이름을 입력하거나 카테고리를 바꿔 보세요." actionLabel="검색 초기화" onAction={() => { setQuery(''); setCategory('전체') }} />
-          )}
-        </View>
-        <Text style={styles.demoNotice}>현재 결과는 Backend 미연동 상태의 데모 데이터이며 실제 영업 정보가 아닙니다.</Text>
+        <Image accessibilityLabel="트럭세권 공식 트쿠" source={trukuAssets.standard.fullbody} resizeMode="contain" style={[styles.mascot, compact && styles.mascotCompact]} />
+      </View>
+
+      <View style={styles.searchBox}>
+        <MaterialCommunityIcons name="magnify" size={23} color={P.orange} />
+        <TextInput accessibilityLabel="푸드트럭과 메뉴 검색어" value={query} onChangeText={setQuery} placeholder="메뉴, 푸드트럭을 검색해 봐" placeholderTextColor={P.secondary} returnKeyType="search" style={styles.input} />
+        {query ? <Pressable accessibilityRole="button" accessibilityLabel="검색어 지우기" onPress={() => setQuery('')}><MaterialCommunityIcons name="close-circle" size={19} color={P.secondary} /></Pressable> : null}
+      </View>
+
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
+        {categories.map((item) => <Pressable accessibilityRole="button" key={item} accessibilityState={{ selected: category === item }} onPress={() => setCategory(item)} style={[styles.filter, category === item && styles.filterSelected]}>
+          <Text style={[styles.filterText, category === item && styles.filterTextSelected]}>{item}</Text>
+        </Pressable>)}
       </ScrollView>
-    </SafeAreaView>
-  )
+
+      <View style={styles.resultHeading}>
+        <View>
+          <Text style={styles.resultEyebrow}>NEARBY FOOD TRUCKS</Text>
+          <Text style={styles.resultsTitle}>{query.trim() ? `'${query.trim()}' 검색 결과` : '지금 발견할 푸드트럭'}</Text>
+          <Text style={styles.resultSub}>오늘의 맛을 골라봐</Text>
+        </View>
+        <Text style={styles.count}>{filtered.length}곳 · MOCK</Text>
+      </View>
+
+      <View style={styles.list}>
+        {filtered.length ? filtered.map((truck) => <ResultCard key={truck.id} truck={truck} onOpen={() => navigation.navigate('TruckDetail', { truckId: truck.id })} />) :
+          <StatusView tone="empty" title="검색 결과가 없어요" description="다른 메뉴나 푸드트럭 이름을 입력하거나 카테고리를 바꿔 보세요." actionLabel="검색 초기화" onAction={() => { setQuery(''); setCategory('전체') }} />}
+      </View>
+      <Text style={styles.notice}>매장·사진·영업 정보는 디자인 검수용 Mock이며 실제 영업 상태가 아닙니다.</Text>
+    </ScrollView>
+  </SafeAreaView>
 }
 
 const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: premiumColors.canvas },
-  content: { paddingHorizontal: premiumSpacing.lg, paddingBottom: premiumSpacing.xxl, gap: premiumSpacing.lg },
-  headingRow: { minHeight: 62, flexDirection: 'row', alignItems: 'center', gap: premiumSpacing.sm },
-  backButton: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center', marginLeft: -8 },
-  headingCopy: { flex: 1 },
-  eyebrow: { color: premiumColors.accent, marginBottom: 2, fontSize: 9, fontWeight: '900', letterSpacing: 1.4 },
-  title: { color: premiumColors.ink, fontSize: 27, fontWeight: '900', letterSpacing: -0.9 },
-  searchBox: { minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: premiumSpacing.sm, paddingHorizontal: premiumSpacing.md, borderWidth: 1, borderColor: premiumColors.border, borderRadius: premiumRadius.control, backgroundColor: premiumColors.paper },
-  input: { flex: 1, color: premiumColors.ink, fontSize: 15, fontWeight: '600' },
-  filters: { gap: premiumSpacing.sm },
-  filter: { paddingHorizontal: premiumSpacing.lg, paddingVertical: 10, borderWidth: 1, borderColor: premiumColors.border, borderRadius: premiumRadius.pill, backgroundColor: 'transparent' },
-  filterSelected: { borderColor: premiumColors.ink, backgroundColor: premiumColors.ink },
-  filterText: { color: premiumColors.inkMuted, fontSize: 12, fontWeight: '700' },
-  filterTextSelected: { color: premiumColors.white },
-  resultHeader: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', marginTop: premiumSpacing.xs },
-  resultTitle: { flex: 1, color: premiumColors.ink, fontSize: 17, fontWeight: '900', letterSpacing: -0.5 },
-  resultCount: { color: premiumColors.inkMuted, fontSize: 10, fontWeight: '700' },
-  list: { gap: premiumSpacing.md },
-  demoNotice: { color: premiumColors.inkMuted, fontSize: 10, lineHeight: 15, textAlign: 'center' },
+  safe: { flex:1, backgroundColor:P.ivory },
+  content: { gap:17, paddingHorizontal:18, paddingBottom:40 },
+  top: { minHeight:55, flexDirection:'row', alignItems:'center', justifyContent:'space-between', gap:8 },
+  back: { width:40,height:40,alignItems:'center',justifyContent:'center',borderRadius:20,backgroundColor:P.paper },
+  topTitle: { flex:1,color:P.ink,fontSize:18,fontWeight:'900',letterSpacing:-0.7 },
+  mapIcon: { width:44,height:44,alignItems:'center',justifyContent:'center',borderRadius:22,backgroundColor:P.paper },
+  hero: { height:184,borderRadius:24,backgroundColor:'#FFDFB8',overflow:'hidden',flexDirection:'row',position:'relative' },
+  heroCompact: { height:170 },
+  heroOrb: { position:'absolute',left:-100,top:-135,width:300,height:300,borderRadius:150,backgroundColor:'#FFF0D9' },
+  heroCopy: { width:'67%',zIndex:2,paddingTop:23,paddingLeft:19 },
+  eyebrow: { color:'#B85B21',fontSize:8,letterSpacing:1.1,fontWeight:'900' },
+  heroTitle: { color:P.ink,fontSize:25,lineHeight:31,letterSpacing:-1.1,marginTop:8,fontWeight:'900' },
+  heroTitleCompact: { fontSize:21,lineHeight:27 },
+  heroDescription: { color:'#75523B',fontSize:11,lineHeight:16,fontWeight:'700',marginTop:10 },
+  mascot: { position:'absolute',right:-6,bottom:-11,width:155,height:175,zIndex:1 },
+  mascotCompact: { width:138,height:158 },
+  searchBox: { height:58,flexDirection:'row',alignItems:'center',gap:12,paddingHorizontal:17,borderRadius:18,backgroundColor:P.paper,borderWidth:1,borderColor:P.border,...premiumShadow },
+  input: { flex:1,color:P.ink,fontSize:14,fontWeight:'700' },
+  filters: { gap:8,paddingVertical:2 },
+  filter: { minHeight:41,justifyContent:'center',paddingHorizontal:18,borderRadius:24,backgroundColor:P.paper,borderWidth:1,borderColor:P.border },
+  filterSelected: { backgroundColor:P.orange,borderColor:P.orange },
+  filterText: { color:P.secondary,fontSize:12,fontWeight:'800' },
+  filterTextSelected: { color:P.paper },
+  resultHeading: { flexDirection:'row',alignItems:'flex-end',justifyContent:'space-between',gap:10,paddingTop:5 },
+  resultEyebrow: { color:P.orange,fontSize:8,letterSpacing:1.3,fontWeight:'900' },
+  resultsTitle: { color:P.ink,fontSize:20,fontWeight:'900',letterSpacing:-0.8,marginTop:5 },
+  resultSub: { color:P.secondary,fontSize:11,marginTop:3 },
+  count: { color:P.secondary,fontSize:10,fontWeight:'800',paddingBottom:5 },
+  list: { gap:12 },
+  resultCard: { borderRadius:20,backgroundColor:P.paper,borderWidth:1,borderColor:P.border,overflow:'hidden',...premiumShadow },
+  resultMain: { minHeight:136,flexDirection:'row' },
+  photo: { width:132,minHeight:136,justifyContent:'flex-start',alignItems:'flex-start',padding:9,backgroundColor:P.pale },
+  photoImage: { borderTopLeftRadius:20,borderBottomLeftRadius:20 },
+  photoMock: { overflow:'hidden',color:P.paper,fontSize:8,fontWeight:'900',paddingHorizontal:7,paddingVertical:4,borderRadius:7,backgroundColor:'rgba(46,30,18,0.73)' },
+  cardCopy: { flex:1,justifyContent:'center',gap:8,paddingLeft:13,paddingRight:48,paddingVertical:12 },
+  truckName: { color:P.ink,fontSize:15,fontWeight:'900',letterSpacing:-0.5 },
+  truckArea: { color:P.secondary,fontSize:10,fontWeight:'700' },
+  metaRow: { flexDirection:'row',flexWrap:'wrap',alignItems:'center',gap:8 },
+  rating: { color:P.orange,fontSize:11,fontWeight:'900' },
+  review: { color:P.secondary,fontSize:10,fontWeight:'600' },
+  open: { color:P.green,fontSize:10,fontWeight:'800' },
+  closed: { color:P.secondary },
+  distanceChip: { alignSelf:'flex-start',flexDirection:'row',alignItems:'center',gap:2,paddingHorizontal:8,paddingVertical:4,borderRadius:10,backgroundColor:'#FFF0E3' },
+  distanceText: { color:P.ink,fontSize:10,fontWeight:'900' },
+  favorite: { position:'absolute',top:10,right:9,width:38,height:38,alignItems:'center',justifyContent:'center',borderRadius:19,backgroundColor:'#FFF4E9' },
+  notice: { color:P.secondary,fontSize:10,textAlign:'center',lineHeight:15,marginTop:2 },
 })
