@@ -52,7 +52,7 @@ export function CustomerProfileScreen() {
       <StatusBar style="dark" />
       <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.content}>
         <View style={styles.header}>
-          <View><Text style={styles.eyebrow}>MY TRUCKSEKWON</Text><Text style={styles.title}>내 정보</Text></View>
+          <View><Text style={styles.eyebrow}>MY TRUCKSEKWON</Text><Text style={styles.title}>내 정보</Text></View><TrukuIllustration mood="excited" size={48} />
           <Pressable accessibilityRole="button" accessibilityLabel="계정 설정" onPress={() => account ? navigation.navigate('AccountSettings') : navigation.navigate('CustomerInfo', { page: 'app-info' })} style={styles.settingsButton}>
             <MaterialCommunityIcons name="cog-outline" size={23} color={premiumColors.ink} />
           </Pressable>

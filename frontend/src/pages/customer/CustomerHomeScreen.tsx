@@ -2,31 +2,32 @@ import { MaterialCommunityIcons } from '@expo/vector-icons'
 import { useNavigation } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { StatusBar } from 'expo-status-bar'
-import { Image, ImageBackground, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native'
+import { useEffect, useRef } from 'react'
+import { Animated, Easing, Image, ImageBackground, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { foodTrucks } from '../../api/mockData'
 import type { FoodTruck } from '../../api/models'
 import { premiumPhotography } from '../../assets/premium/mockPhotography'
 import { trukuAssets } from '../../assets/truku'
-import { useAppState } from '../../hooks/useAppState'
 import { useSeasonalTheme } from '../../features/seasonal/SeasonalTheme'
+import { useAppState } from '../../hooks/useAppState'
 import type { RootStackParamList } from '../../navigation/types'
-import { premiumColors, premiumRadius, premiumShadow, premiumSpacing } from '../../styles/theme'
+import { premiumColors, premiumShadow } from '../../styles/theme'
 
-// Customer home: deliberately bright editorial design; no changes to data providers,
-// navigation contracts, owner/admin screens, or production/backend readiness.
-const C = {
-  canvas: '#FFF8F1',
-  cream: '#FFEDDB',
-  hero: '#FFDBAD',
-  heroLight: '#FFF2DF',
-  ink: '#322014',
-  muted: '#7B6150',
+const P = {
+  canvas: '#FFF9F3',
+  paper: '#FFFFFF',
+  ink: '#312119',
+  muted: '#826858',
   orange: premiumColors.accent,
-  paper: premiumColors.paper,
-  green: premiumColors.sage,
-  line: '#F0DFD0',
+  coral: '#FFCE9D',
+  cream: '#FFF0DD',
+  border: '#F0DDC9',
+  forest: '#173E34',
+  winterText: '#FFF8E9',
+  sage: '#427A5A',
+  gold: '#C99C4D',
 } as const
 
 const categories = [
@@ -38,20 +39,50 @@ const categories = [
 ] as const
 
 type IconName = keyof typeof MaterialCommunityIcons.glyphMap
+type TrukuCollection = typeof trukuAssets.standard
+const getPose = (collection: TrukuCollection, key: string) =>
+  collection.actions.find((item) => item.key === key)?.source ?? collection.fullbody
 
-function CategoryRail({ onSelect, compact }: { onSelect: (category: string) => void; compact: boolean }) {
-  return <View style={styles.categories}>
-    {categories.map((category) => <Pressable
+function Snowfall() {
+  const progress = useRef(new Animated.Value(0)).current
+  useEffect(() => {
+    const animation = Animated.loop(Animated.timing(progress, { toValue: 1, duration: 6800, easing: Easing.linear, useNativeDriver: true }))
+    animation.start()
+    return () => animation.stop()
+  }, [progress])
+  const flakes = [
+    [4, -14, 16, 0], [17, 26, 10, 1], [29, -9, 12, 2], [42, 72, 15, 3],
+    [55, 12, 9, 4], [67, -16, 16, 5], [78, 35, 11, 6], [88, 3, 13, 7],
+    [9, 124, 10, 8], [35, 145, 13, 9], [60, 115, 11, 10], [96, 118, 12, 11],
+  ] as const
+  return (
+    <View pointerEvents="none" style={styles.snowLayer}>
+      {flakes.map(([left, top, size, index]) => (
+        <Animated.Text key={index} style={{
+          position: 'absolute', left: left + '%', top, color: '#FFFFFF', opacity: 0.67,
+          fontSize: size, textShadowColor: '#FFFFFF88', textShadowRadius: 4,
+          transform: [{ translateY: progress.interpolate({ inputRange: [0, 1], outputRange: [0, 125 + (index % 4) * 27] }) }],
+        }}>✦</Animated.Text>
+      ))}
+    </View>
+  )
+}
+
+function CategoryRail({ onSelect, compact, winter }: { onSelect: (category: string) => void; compact: boolean; winter: boolean }) {
+  return <View style={[styles.categories, winter && styles.winterCategories]}>
+    {categories.map((category, index) => <Pressable
       accessibilityRole="button"
       accessibilityLabel={category.title + ' 카테고리 검색'}
       key={category.title}
       onPress={() => onSelect(category.title)}
       style={styles.category}
     >
-      <View style={[styles.categoryIcon, compact && styles.categoryIconSmall]}>
-        <MaterialCommunityIcons name={category.icon as IconName} size={compact ? 19 : 21} color={C.orange} />
+      {winter ? <View style={styles.ornamentHanger}><View style={styles.ornamentLoop} /><View style={styles.ornamentString} /></View> : null}
+      <View style={[styles.categoryIcon, compact && styles.categoryIconSmall, winter && styles.ornament, winter && { backgroundColor: index % 3 === 0 ? '#AC3C3F' : index % 3 === 1 ? '#285D49' : '#D29B4C' }]}>
+        {winter ? <Text style={styles.ornamentGlint}>✦</Text> : null}
+        <MaterialCommunityIcons name={category.icon as IconName} size={compact ? 19 : 21} color={winter ? '#FFFFFF' : P.orange} />
       </View>
-      <Text style={styles.categoryLabel}>{category.title}</Text>
+      <Text style={[styles.categoryLabel, winter && styles.categoryLabelWinter]}>{category.title}</Text>
     </Pressable>)}
   </View>
 }
@@ -61,14 +92,9 @@ function NearbyCard({ truck, width, onOpen }: { truck: FoodTruck; width: number;
   const saved = favoriteIds.has(truck.id)
   return <View style={[styles.truckCard, { width }]}>
     <Pressable accessibilityRole="button" accessibilityLabel={truck.name + ' 상세 보기'} onPress={onOpen}>
-      <ImageBackground
-        source={premiumPhotography.truck(truck.id)}
-        resizeMode="cover"
-        style={styles.truckPhoto}
-        imageStyle={styles.truckPhotoRounded}
-      >
+      <ImageBackground source={premiumPhotography.truck(truck.id)} resizeMode="cover" style={styles.truckPhoto} imageStyle={styles.truckPhotoRounded}>
         <View style={styles.mockPill}><Text style={styles.mockPillText}>MOCK</Text></View>
-        <View style={styles.distancePill}><MaterialCommunityIcons name="map-marker" size={12} color={C.paper} /><Text style={styles.distanceText}>{truck.distance}</Text></View>
+        <View style={styles.distancePill}><MaterialCommunityIcons name="map-marker" size={12} color={P.paper} /><Text style={styles.distanceText}>{truck.distance}</Text></View>
       </ImageBackground>
       <View style={styles.truckBody}>
         <Text numberOfLines={1} style={styles.truckName}>{truck.name}</Text>
@@ -80,15 +106,9 @@ function NearbyCard({ truck, width, onOpen }: { truck: FoodTruck; width: number;
         </View>
       </View>
     </Pressable>
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={truck.name + (saved ? ' 찜 해제' : ' 찜하기')}
-      accessibilityState={{ selected: saved }}
-      onPress={() => toggleFavorite(truck.id)}
-      hitSlop={8}
-      style={styles.heart}
-    >
-      <MaterialCommunityIcons name={saved ? 'heart' : 'heart-outline'} color={saved ? C.orange : C.ink} size={21} />
+    <Pressable accessibilityRole="button" accessibilityLabel={truck.name + (saved ? ' 찜 해제' : ' 찜하기')} accessibilityState={{ selected: saved }}
+      onPress={() => toggleFavorite(truck.id)} hitSlop={8} style={styles.heart}>
+      <MaterialCommunityIcons name={saved ? 'heart' : 'heart-outline'} color={saved ? P.orange : P.ink} size={21} />
     </Pressable>
   </View>
 }
@@ -97,215 +117,264 @@ export function CustomerHomeScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
   const { width } = useWindowDimensions()
   const { season, toggleSeason } = useSeasonalTheme()
+  const winter = season === 'christmas'
+  const truku = winter ? trukuAssets.christmas : trukuAssets.standard
   const compact = width < 360
   const side = compact ? 14 : 19
-  const cardGap = 12
-  const cardWidth = (width - side * 2 - cardGap) / 2
+  const cardWidth = (width - side * 2 - 12) / 2
   const openSearch = () => navigation.navigate('CustomerSearch')
   const openMap = () => navigation.navigate('CustomerTabs', { screen: 'CustomerMap' })
   const openFavorites = () => navigation.navigate('CustomerTabs', { screen: 'CustomerFavorites' })
   const openGuide = () => navigation.navigate('CustomerInfo', { page: 'guide' })
 
-  return <View style={styles.screen}>
-    <StatusBar style="dark" />
-    <ScrollView
-      showsVerticalScrollIndicator={false}
-      contentContainerStyle={styles.scrollContent}
-      accessibilityLabel="트럭세권 소비자 홈"
-    >
-      <SafeAreaView edges={['top', 'left', 'right']} style={styles.safe}>
+  return <View style={[styles.screen, winter && styles.winterScreen]}>
+    <StatusBar style={winter ? 'light' : 'dark'} />
+    <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent} accessibilityLabel="트럭세권 소비자 홈">
+      <SafeAreaView edges={['top', 'left', 'right']} style={winter ? styles.winterSafe : styles.safe}>
         <View style={[styles.topline, { paddingHorizontal: side }]}>
           <View style={styles.brand}>
-            <View style={styles.brandSymbol}><MaterialCommunityIcons name="truck-fast" color={C.paper} size={22} /></View>
-            <View><Text style={styles.brandName}>트럭세권</Text><Text style={styles.brandCaption}>TRUCKSEKWON</Text></View>
+            <View style={[styles.brandSymbol, winter && styles.winterBrandSymbol]}><MaterialCommunityIcons name="truck-fast" color={P.paper} size={22} /></View>
+            <View><Text style={[styles.brandName, winter && styles.winterWhite]}>트럭세권</Text><Text style={[styles.brandCaption, winter && styles.winterCaption]}>TRUCKSEKWON</Text></View>
           </View>
-          <Pressable accessibilityRole="button" accessibilityLabel={season === 'christmas' ? '기본 디자인으로 전환' : '크리스마스 디자인으로 전환'} onPress={toggleSeason} style={styles.seasonButton}>
-            <MaterialCommunityIcons name={season === 'christmas' ? 'pine-tree' : 'gift-outline'} size={21} color={season === 'christmas' ? '#24734F' : C.orange} />
+          <Pressable accessibilityRole="button" accessibilityLabel={winter ? '기본 디자인으로 전환' : '크리스마스 디자인으로 전환'} onPress={toggleSeason} style={[styles.seasonButton, winter && styles.seasonButtonWinter]}>
+            <MaterialCommunityIcons name={winter ? 'weather-sunny' : 'gift-outline'} size={21} color={winter ? P.winterText : P.orange} />
+            <Text style={[styles.seasonText, winter && styles.winterWhite]}>{winter ? '기본' : 'XMAS'}</Text>
           </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="알림 확인"
-            onPress={() => navigation.navigate('CustomerInfo', { page: 'notifications' })}
-            style={styles.bellButton}
-          ><MaterialCommunityIcons name="bell-outline" color={C.ink} size={23} /></Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel="알림 확인" onPress={() => navigation.navigate('CustomerInfo', { page: 'notifications' })} style={[styles.bellButton, winter && styles.winterBell]}>
+            <MaterialCommunityIcons name="bell-outline" color={winter ? P.winterText : P.ink} size={23} />
+          </Pressable>
         </View>
       </SafeAreaView>
 
-      <View style={[styles.hero, season === 'christmas' && styles.christmasHero, { marginHorizontal: side, height: compact ? 225 : 238 }]}>
-        <View pointerEvents="none" style={styles.heroSun} />
-        <View pointerEvents="none" style={styles.heroCurve} />
-        <View pointerEvents="none" style={styles.heroCircle} />
-        {season === 'christmas' ? <View pointerEvents="none" style={styles.holidayLabel}><Text style={styles.holidayLabelText}>WINTER · MOCK EDITION ❄</Text></View> : null}
-        <MaterialCommunityIcons name="star-four-points" size={22} color="#F6A345" style={styles.heroSparkle} />
-        <Image
-          accessibilityLabel="초록색 앞치마를 입고 인사하는 공식 트쿠"
-          source={trukuAssets.standard.fullbody}
-          resizeMode="contain"
-          style={[styles.heroMascot, { width: compact ? 153 : 177, height: compact ? 208 : 225 }]}
-        />
-        <View style={[styles.heroCopy, { left: compact ? 145 : 162, right: 9 }]}>
-          <Text style={[styles.heroEyebrow, compact && styles.heroEyebrowSmall]}>NEARBY FOOD DISCOVERY</Text>
-          <Text style={[styles.heroTitle, compact && styles.heroTitleSmall]}>{season === 'christmas' ? <>오늘의 거리엔,{ '\n' }따뜻한 맛이.</> : <>가까운 곳에,{ '\n' }맛있는 즐거움.</>}</Text>
-          <View style={styles.heroRule} />
-          <Text style={[styles.heroSubtitle, compact && styles.heroSubtitleSmall]}>지금 내 주변의{ '\n' }푸드트럭을 발견해 봐!</Text>
-          <Pressable accessibilityRole="button" accessibilityLabel="주변 푸드트럭 지도 열기" onPress={openMap} style={styles.heroLink}>
-            <Text style={styles.heroLinkText}>주변 탐색하기</Text>
-            <MaterialCommunityIcons name="arrow-top-right" size={16} color={C.ink} />
-          </Pressable>
+      {winter ? <View style={styles.winterRibbon}><MaterialCommunityIcons name="snowflake" size={16} color={P.gold} /><Text style={styles.winterRibbonText}>TRUKU'S CHRISTMAS STREET · 2026</Text><MaterialCommunityIcons name="snowflake" size={16} color={P.gold} /></View> : null}
+
+      <View style={[styles.hero, winter && styles.christmasHero, { marginHorizontal: side }]}>
+        {winter ? <Snowfall /> : null}
+        <View style={styles.heroTop}>
+          <View style={styles.heroCopy}>
+            <Text style={[styles.heroEyebrow, winter && styles.heroEyebrowWinter]}>{winter ? 'A LITTLE CHRISTMAS MAGIC' : 'DISCOVER THE STREET FOOD'}</Text>
+            <Text style={[styles.heroTitle, compact && styles.heroTitleCompact, winter && styles.heroTitleWinter]}>
+              {winter ? <>트쿠와 함께{'\n'}따뜻한 겨울.</> : <>동네의 맛이,{'\n'}특별해지는 순간.</>}
+            </Text>
+            <View style={[styles.heroRule, winter && styles.heroRuleWinter]} />
+            <Text style={[styles.heroSubtitle, winter && styles.heroSubtitleWinter]}>{winter ? <>눈 내리는 골목에서{'\n'}따뜻한 한 입을 찾아봐.</> : <>오늘도 트쿠와 함께{'\n'}맛있는 골목을 발견해 봐.</>}</Text>
+          </View>
+          <Image accessibilityLabel={winter ? '산타 모자와 크리스마스 옷을 입은 공식 트쿠' : '초록색 앞치마를 입고 인사하는 공식 트쿠'}
+            source={truku.fullbody} resizeMode="contain" style={[styles.heroMascot, compact && styles.heroMascotCompact]} />
         </View>
+
+        <Pressable accessibilityRole="button" accessibilityLabel="주변 푸드트럭 지도 열기" onPress={openMap} style={styles.truckStage}>
+          <ImageBackground source={require('../../assets/quokka-foodtruck-hero.png')} resizeMode="cover" style={styles.heroTruckImage} imageStyle={styles.heroTruckImageRadius}>
+            <View style={[styles.heroTruckTint, winter && styles.heroTruckTintWinter]} />
+            <View style={styles.truckPhotoFlag}><MaterialCommunityIcons name="truck-outline" size={14} color="#FFFFFF" /><Text style={styles.truckPhotoFlagText}>CONCEPT TRUCK · MOCK</Text></View>
+            <View style={styles.truckPhotoBottom}>
+              <View><Text style={styles.truckPhotoEyebrow}>{winter ? 'CHRISTMAS NIGHT MARKET' : 'OUR LITTLE FOOD TRUCK'}</Text><Text style={styles.truckPhotoTitle}>{winter ? '골목마다 반짝이는 겨울 축제' : '우리 동네 작은 맛집 여행'}</Text></View>
+              <View style={styles.truckPhotoArrow}><MaterialCommunityIcons name="arrow-top-right" size={20} color={P.ink} /></View>
+            </View>
+          </ImageBackground>
+        </Pressable>
       </View>
 
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="음식 메뉴 푸드트럭 검색"
-        onPress={openSearch}
-        style={[styles.searchBar, { marginHorizontal: side }]}
-      >
-        <View style={styles.searchIcon}><MaterialCommunityIcons name="magnify" size={24} color={C.orange} /></View>
-        <Text style={styles.searchPlaceholder}>어떤 음식이 생각나?</Text>
-        <MaterialCommunityIcons name="arrow-right" size={21} color={C.ink} />
+      <Pressable accessibilityRole="button" accessibilityLabel="음식 메뉴 푸드트럭 검색" onPress={openSearch} style={[styles.searchBar, winter && styles.searchBarWinter, { marginHorizontal: side }]}>
+        <View style={[styles.searchIcon, winter && styles.searchIconWinter]}><MaterialCommunityIcons name="magnify" size={24} color={winter ? P.forest : P.orange} /></View>
+        <Text style={styles.searchPlaceholder}>어떤 음식이 생각나?</Text><MaterialCommunityIcons name="arrow-right" size={21} color={P.ink} />
       </Pressable>
 
-      <CategoryRail compact={compact} onSelect={(category) => navigation.navigate('CustomerSearch', { initialCategory: category })} />
+      <CategoryRail compact={compact} winter={winter} onSelect={(category) => navigation.navigate('CustomerSearch', { initialCategory: category })} />
+
+      <Pressable accessibilityRole="button" accessibilityLabel="트쿠와 함께 푸드트럭 찾기" onPress={openSearch} style={[styles.trukuTip, winter && styles.trukuTipWinter, { marginHorizontal: side }]}>
+        <Image source={getPose(truku, winter ? 'warm-cocoa' : 'search')} resizeMode="contain" style={styles.tipMascot} />
+        <View style={styles.tipCopy}><Text style={[styles.tipLabel, winter && styles.tipLabelWinter]}>{winter ? 'TRUKU’S COCOA BREAK' : 'A LITTLE TIP FROM TRUKU'}</Text><Text style={[styles.tipTitle, winter && styles.winterWhite]}>{winter ? '따끈한 코코아 한 잔 어때?' : '뭐 먹을지 고민이라면?'}</Text><Text style={[styles.tipSubtitle, winter && styles.tipSubtitleWinter]}>{winter ? '트쿠와 함께 겨울 간식을 찾아봐!' : '트쿠가 골목의 맛있는 선택을 도와줄게.'}</Text></View>
+        <MaterialCommunityIcons name="arrow-top-right" size={18} color={winter ? '#F2D6A5' : P.orange} />
+      </Pressable>
 
       <View style={[styles.section, { paddingHorizontal: side }]}>
         <View style={styles.sectionHeader}>
-          <View style={styles.sectionCopy}>
-            <Text style={styles.eyebrow}>NEAR YOU · DEMO</Text>
-            <Text style={[styles.sectionTitle, compact && styles.sectionTitleSmall]}>지금 가까운 푸드트럭</Text>
-            <Text style={styles.sectionSubtitle}>동네에서 발견하는 맛있는 순간</Text>
+          <View style={styles.sectionCopy}><Text style={[styles.eyebrow, winter && styles.winterEyebrow]}>NEAR YOU · DEMO</Text>
+            <Text style={[styles.sectionTitle, compact && styles.sectionTitleSmall, winter && styles.winterWhite]}>{winter ? '따뜻한 겨울 푸드트럭' : '지금 가까운 푸드트럭'}</Text>
+            <Text style={[styles.sectionSubtitle, winter && styles.winterSubtitle]}>{winter ? '오늘의 겨울 간식, 트쿠가 골라줄게' : '동네에서 발견하는 맛있는 순간'}</Text>
           </View>
-          <Pressable accessibilityRole="button" accessibilityLabel="지도에서 주변 푸드트럭 보기" onPress={openMap} style={styles.mapLink}>
-            <Text style={styles.mapLinkText}>지도 보기</Text>
-            <MaterialCommunityIcons name="arrow-top-right" size={15} color={C.orange} />
-          </Pressable>
+          <Image accessibilityLabel={winter ? '겨울 축제를 좋아하는 트쿠' : '신이 난 트쿠'} source={getPose(truku, winter ? 'excited' : 'excited')} resizeMode="contain" style={styles.sectionMascot} />
         </View>
-
+        <Pressable accessibilityRole="button" accessibilityLabel="지도에서 주변 푸드트럭 보기" onPress={openMap} style={styles.sectionMapLink}>
+          <MaterialCommunityIcons name="map-marker-radius-outline" size={17} color={winter ? P.forest : P.orange} />
+          <Text style={[styles.sectionMapLinkText, winter && styles.sectionMapWinter]}>트럭 지도로 둘러보기</Text><MaterialCommunityIcons name="arrow-right" size={16} color={winter ? P.forest : P.orange} />
+        </Pressable>
         <View style={styles.truckGrid}>
-          {foodTrucks.slice(0, 2).map((truck) => <NearbyCard
-            key={truck.id}
-            truck={truck}
-            width={cardWidth}
-            onOpen={() => navigation.navigate('TruckDetail', { truckId: truck.id })}
-          />)}
+          {foodTrucks.slice(0, 2).map((truck) => <NearbyCard key={truck.id} truck={truck} width={cardWidth} onOpen={() => navigation.navigate('TruckDetail', { truckId: truck.id })} />)}
         </View>
       </View>
 
-      <View style={[styles.shortcutPanel, { marginHorizontal: side }]}>
+      <View style={[styles.mission, winter && styles.missionWinter, { marginHorizontal: side }]}>
+        <View style={styles.missionHeader}><View><Text style={[styles.missionEyebrow, winter && styles.missionEyebrowWinter]}>{winter ? 'THE COZY HOLIDAY TOUR' : 'TRUKU’S LITTLE GUIDE'}</Text><Text style={[styles.missionTitle, winter && styles.winterWhite]}>{winter ? '트쿠의 겨울 즐기기' : '트쿠와 골목 즐기기'}</Text></View><MaterialCommunityIcons name={winter ? 'star-four-points' : 'sparkles'} size={23} color={winter ? P.gold : P.orange} /></View>
+        <View style={styles.missionItems}>
+          {([
+            [winter ? 'gift' : 'hello', winter ? '선물 같은 맛' : '처음 만나는 맛', openSearch],
+            [winter ? 'tree' : 'location', winter ? '반짝이는 거리' : '내 주변 탐색', openMap],
+            [winter ? 'warm-cocoa' : 'delicious', winter ? '따뜻한 한입' : '다시 찾을 맛', openFavorites],
+          ] as const).map(([mood, label, action]) => <Pressable key={label} accessibilityRole="button" accessibilityLabel={label} onPress={action} style={[styles.missionItem, winter && styles.missionItemWinter]}>
+            <Image source={getPose(truku, mood)} resizeMode="contain" style={styles.missionSprite} /><Text style={[styles.missionItemText, winter && styles.winterWhite]}>{label}</Text>
+          </Pressable>)}
+        </View>
+      </View>
+
+      <View style={[styles.shortcutPanel, winter && styles.shortcutPanelWinter, { marginHorizontal: side }]}>
         {([
           ['메뉴 찾기', 'silverware-fork-knife', openSearch],
           ['내 주변', 'map-marker-radius-outline', openMap],
           ['찜한 트럭', 'heart-outline', openFavorites],
           ['이용 가이드', 'book-open-page-variant-outline', openGuide],
-        ] as const).map(([label, icon, action], index) => <Pressable
-          key={label}
-          accessibilityRole="button"
-          accessibilityLabel={label}
-          onPress={action}
-          style={[styles.shortcut, index !== 3 && styles.shortcutDivider]}
-        >
-          <View style={styles.shortcutIcon}><MaterialCommunityIcons name={icon as IconName} size={23} color={C.orange} /></View>
-          <Text style={styles.shortcutText}>{label}</Text>
+        ] as const).map(([label, icon, action], index) => <Pressable key={label} accessibilityRole="button" accessibilityLabel={label} onPress={action} style={[styles.shortcut, index !== 3 && styles.shortcutDivider]}>
+          <View style={[styles.shortcutIcon, winter && styles.shortcutIconWinter]}><MaterialCommunityIcons name={icon as IconName} size={23} color={winter ? P.forest : P.orange} /></View><Text style={styles.shortcutText}>{label}</Text>
         </Pressable>)}
       </View>
 
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="동네 푸드트럭 이용 가이드 보기"
-        onPress={openGuide}
-        style={[styles.editorial, { marginHorizontal: side }]}
-      >
+      <Pressable accessibilityRole="button" accessibilityLabel="동네 푸드트럭 이용 가이드 보기" onPress={openGuide} style={[styles.editorial, { marginHorizontal: side }]}>
         <ImageBackground source={premiumPhotography.editorial} resizeMode="cover" style={styles.editorialImage} imageStyle={styles.editorialImageRounded}>
           <View style={styles.editorialOverlay} />
-          <Text style={styles.editorialEyebrow}>THE STREET FOOD EDIT</Text>
-          <Text style={styles.editorialTitle}>우리 동네 맛있는 길,{'\n'}트럭세권에서 시작해</Text>
-          <View style={styles.editorialMore}><Text style={styles.editorialMoreText}>이용 가이드</Text><MaterialCommunityIcons name="arrow-right" size={16} color={C.ink} /></View>
+          <Text style={styles.editorialEyebrow}>{winter ? 'A VERY TRUKU CHRISTMAS' : 'THE STREET FOOD EDIT'}</Text>
+          <Text style={styles.editorialTitle}>{winter ? <>트쿠와 걷는 겨울밤,{'\n'}골목이 반짝인다</> : <>우리 동네 맛있는 길,{'\n'}트럭세권에서 시작해</>}</Text>
+          <View style={styles.editorialMore}><Text style={styles.editorialMoreText}>이용 가이드</Text><MaterialCommunityIcons name="arrow-right" size={16} color={P.ink} /></View>
+          <Image source={getPose(truku, winter ? 'hello' : 'cooking')} resizeMode="contain" style={styles.editorialTruku} />
         </ImageBackground>
       </Pressable>
-
-      <Text style={[styles.mockNotice, { marginHorizontal: side }]}>사진·매장·영업 정보는 화면 검수용 Mock이야. 실제 위치와 영업 여부를 의미하지 않아.</Text>
+      <Text style={[styles.mockNotice, winter && styles.winterSubtitle, { marginHorizontal: side }]}>사진·매장·영업 정보는 화면 검수용 Mock이야. 실제 위치와 영업 여부를 의미하지 않아.</Text>
     </ScrollView>
   </View>
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: C.canvas },
-  scrollContent: { paddingBottom: premiumSpacing.xxl, gap: 18 },
-  safe: { backgroundColor: C.canvas },
-  topline: { minHeight: 57, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 4 },
-  brand: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  brandSymbol: { width: 37, height: 37, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: C.orange },
-  brandName: { color: C.ink, fontSize: 19, fontWeight: '900', letterSpacing: -0.8 },
-  brandCaption: { color: C.orange, fontSize: 7, fontWeight: '800', letterSpacing: 2.1 },
-  bellButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 22, backgroundColor: C.paper },
-  hero: { position: 'relative', overflow: 'hidden', borderRadius: 28, backgroundColor: C.hero },
-  heroSun: { position: 'absolute', left: -44, top: -80, width: 265, height: 265, borderRadius: 150, backgroundColor: '#FFECCF' },
-  heroCurve: { position: 'absolute', left: -135, bottom: -185, width: 390, height: 305, borderRadius: 200, backgroundColor: '#FFCC95' },
-  heroCircle: { position: 'absolute', right: -26, top: -40, width: 120, height: 120, borderRadius: 65, backgroundColor: C.heroLight, opacity: 0.6 },
-  heroSparkle: { position: 'absolute', top: 18, left: 20 },
-  heroMascot: { position: 'absolute', bottom: -2, left: -6 },
-  heroCopy: { position: 'absolute', top: 26, bottom: 10, justifyContent: 'flex-start' },
-  heroEyebrow: { color: '#BD5419', fontSize: 8, fontWeight: '900', letterSpacing: 1.0 },
-  heroEyebrowSmall: { fontSize: 7, letterSpacing: 0.45 },
-  heroTitle: { color: C.ink, marginTop: 11, fontSize: 23, lineHeight: 30, fontWeight: '900', letterSpacing: -1.1 },
-  heroTitleSmall: { fontSize: 18.5, lineHeight: 25, letterSpacing: -0.8 },
-  heroRule: { marginTop: 10, width: 52, height: 4, borderRadius: 3, backgroundColor: C.orange },
-  heroSubtitle: { color: '#684B38', marginTop: 11, fontSize: 12, lineHeight: 18, fontWeight: '700' },
-  heroSubtitleSmall: { fontSize: 11, lineHeight: 16 },
-  heroLink: { alignSelf: 'flex-start', minHeight: 36, marginTop: 10, flexDirection: 'row', gap: 3, alignItems: 'center' },
-  heroLinkText: { color: C.ink, fontSize: 11, fontWeight: '900' },
-  searchBar: { minHeight: 58, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 9, paddingRight: 18, borderWidth: 1, borderColor: C.line, borderRadius: 20, backgroundColor: C.paper, ...premiumShadow },
-  searchIcon: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: '#FFF0E4' },
-  searchPlaceholder: { flex: 1, color: C.muted, fontSize: 14, fontWeight: '700' },
-  categories: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 17, paddingBottom: 7 },
+  screen: { flex: 1, backgroundColor: P.canvas },
+  winterScreen: { backgroundColor: '#153B33' },
+  scrollContent: { paddingBottom: 36, gap: 16 },
+  safe: { backgroundColor: P.canvas },
+  winterSafe: { backgroundColor: '#153B33' },
+  topline: { minHeight: 59, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 5 },
+  brand: { flexDirection: 'row', alignItems: 'center', gap: 9 },
+  brandSymbol: { width: 37, height: 37, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: P.orange },
+  winterBrandSymbol: { backgroundColor: '#B54840' },
+  brandName: { color: P.ink, fontSize: 19, fontWeight: '900', letterSpacing: -0.8 },
+  brandCaption: { color: P.orange, fontSize: 7, fontWeight: '900', letterSpacing: 2.0 },
+  winterCaption: { color: '#EFC994' },
+  winterWhite: { color: P.winterText },
+  seasonButton: { marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 38, paddingHorizontal: 11, borderRadius: 18, borderWidth: 1, borderColor: '#EEDAC6', backgroundColor: P.paper },
+  seasonButtonWinter: { borderColor: '#A1815D', backgroundColor: '#32584B' },
+  seasonText: { color: P.orange, fontWeight: '900', fontSize: 10 },
+  bellButton: { width: 41, height: 41, marginLeft: 9, alignItems: 'center', justifyContent: 'center', borderRadius: 15, backgroundColor: P.paper },
+  winterBell: { backgroundColor: '#32584B' },
+  winterRibbon: { marginHorizontal: 19, flexDirection: 'row', gap: 8, justifyContent: 'center', alignItems: 'center', paddingTop: 3 },
+  winterRibbonText: { color: '#E6C18D', fontSize: 9, fontWeight: '900', letterSpacing: 1.2 },
+  hero: { overflow: 'hidden', borderRadius: 25, padding: 13, borderWidth: 1, borderColor: '#EED4B9', backgroundColor: '#FFE7C7', ...premiumShadow },
+  christmasHero: { borderColor: '#9A7855', backgroundColor: '#285749' },
+  snowLayer: { ...StyleSheet.absoluteFill, zIndex: 1, overflow: 'hidden' },
+  heroTop: { height: 157, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', position: 'relative' },
+  heroCopy: { flex: 1, minWidth: 0, paddingLeft: 4, zIndex: 2 },
+  heroEyebrow: { color: '#B95320', fontSize: 8, fontWeight: '900', letterSpacing: 1.3 },
+  heroEyebrowWinter: { color: '#F1D3A0' },
+  heroTitle: { color: P.ink, fontSize: 23, lineHeight: 30, letterSpacing: -1.05, fontWeight: '900', marginTop: 9 },
+  heroTitleCompact: { fontSize: 20, lineHeight: 27 },
+  heroTitleWinter: { color: '#FFF6E5' },
+  heroRule: { marginTop: 8, width: 34, height: 3, backgroundColor: P.orange },
+  heroRuleWinter: { backgroundColor: '#E9B87C' },
+  heroSubtitle: { color: '#76533E', marginTop: 7, lineHeight: 17, fontSize: 11, fontWeight: '700' },
+  heroSubtitleWinter: { color: '#E9DDCC' },
+  heroMascot: { width: 145, height: 153, marginRight: 0, alignSelf: 'flex-end', zIndex: 2 },
+  heroMascotCompact: { width: 119, height: 145 },
+  truckStage: { height: 135, borderRadius: 17, overflow: 'hidden', zIndex: 2, backgroundColor: '#442D22' },
+  heroTruckImage: { flex: 1, justifyContent: 'space-between', padding: 13 },
+  heroTruckImageRadius: { borderRadius: 17 },
+  heroTruckTint: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(19,16,12,0.29)' },
+  heroTruckTintWinter: { backgroundColor: 'rgba(6,29,24,0.48)' },
+  truckPhotoFlag: { flexDirection: 'row', gap: 6, alignItems: 'center', alignSelf: 'flex-start', backgroundColor: 'rgba(24,23,22,0.77)', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 5 },
+  truckPhotoFlagText: { color: '#FFF8E9', fontSize: 8, letterSpacing: 0.8, fontWeight: '900' },
+  truckPhotoBottom: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' },
+  truckPhotoEyebrow: { color: '#FFDBAB', fontSize: 8, letterSpacing: 0.8, fontWeight: '900' },
+  truckPhotoTitle: { color: P.paper, marginTop: 5, fontSize: 14, fontWeight: '900', textShadowColor: '#1E160E', textShadowRadius: 7 },
+  truckPhotoArrow: { width: 34, height: 34, borderRadius: 11, alignItems: 'center', justifyContent: 'center', backgroundColor: P.paper },
+  searchBar: { minHeight: 58, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 9, paddingRight: 18, borderWidth: 1, borderColor: P.border, borderRadius: 19, backgroundColor: P.paper, ...premiumShadow },
+  searchBarWinter: { borderColor: '#D2B78F' },
+  searchIcon: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center', borderRadius: 13, backgroundColor: '#FFF0E3' },
+  searchIconWinter: { backgroundColor: '#E5ECDC' },
+  searchPlaceholder: { flex: 1, color: P.muted, fontSize: 14, fontWeight: '700' },
+  categories: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 17, paddingBottom: 4 },
+  winterCategories: { paddingTop: 4 },
   category: { width: '19%', alignItems: 'center', gap: 7 },
-  categoryIcon: { width: 50, height: 50, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#F4E3D7', borderRadius: 17, backgroundColor: C.paper },
-  categoryIconSmall: { width: 44, height: 44, borderRadius: 15 },
-  categoryLabel: { color: C.ink, fontSize: 11, fontWeight: '800' },
-  section: { gap: 14 },
-  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', gap: 6 },
+  categoryIcon: { width: 48, height: 48, borderRadius: 15, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#F1DCCB', backgroundColor: P.paper },
+  categoryIconSmall: { width: 43, height: 43, borderRadius: 14 },
+  ornament: { borderRadius: 26, borderWidth: 2, borderColor: '#DAB87A', ...premiumShadow },
+  ornamentHanger: { alignItems: 'center', height: 20, width: 14, marginBottom: -8 },
+  ornamentLoop: { height: 5, width: 10, borderWidth: 1, borderBottomWidth: 0, borderColor: P.gold, borderTopLeftRadius: 6, borderTopRightRadius: 6 },
+  ornamentString: { height: 15, width: 1, backgroundColor: P.gold },
+  ornamentGlint: { position: 'absolute', top: 2, right: 6, color: '#FFECC6', fontSize: 10 },
+  categoryLabel: { color: P.ink, fontSize: 11, fontWeight: '800' },
+  categoryLabelWinter: { color: '#FFF6E9' },
+  trukuTip: { minHeight: 103, flexDirection: 'row', alignItems: 'center', paddingRight: 17, paddingLeft: 2, paddingVertical: 8, gap: 5, borderRadius: 20, backgroundColor: '#FFF0DD', borderWidth: 1, borderColor: '#F0D1AF' },
+  trukuTipWinter: { backgroundColor: '#315E4F', borderColor: '#BD935F' },
+  tipMascot: { height: 86, width: 89 },
+  tipCopy: { flex: 1, gap: 5 },
+  tipLabel: { color: '#BD572C', fontSize: 8, letterSpacing: 0.8, fontWeight: '900' },
+  tipLabelWinter: { color: '#E9C28A' },
+  tipTitle: { color: P.ink, fontSize: 15, letterSpacing: -0.4, fontWeight: '900' },
+  tipSubtitle: { color: P.muted, fontSize: 10, lineHeight: 14 },
+  tipSubtitleWinter: { color: '#E7DCCA' },
+  section: { gap: 12 },
+  sectionHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 3 },
   sectionCopy: { flex: 1 },
-  eyebrow: { color: C.orange, marginBottom: 4, fontSize: 9, letterSpacing: 1.25, fontWeight: '900' },
-  sectionTitle: { color: C.ink, fontSize: 21, fontWeight: '900', letterSpacing: -0.8 },
+  eyebrow: { color: P.orange, fontSize: 9, fontWeight: '900', letterSpacing: 1.0, marginBottom: 5 },
+  winterEyebrow: { color: '#E8C18C' },
+  sectionTitle: { color: P.ink, fontSize: 21, fontWeight: '900', letterSpacing: -0.75 },
   sectionTitleSmall: { fontSize: 18 },
-  sectionSubtitle: { color: C.muted, marginTop: 4, fontSize: 11 },
-  mapLink: { flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: 2 },
-  mapLinkText: { color: C.orange, fontSize: 11, fontWeight: '900' },
+  sectionSubtitle: { color: P.muted, fontSize: 11, marginTop: 4 },
+  winterSubtitle: { color: '#DADCD1' },
+  sectionMascot: { width: 67, height: 71 },
+  sectionMapLink: { alignSelf: 'stretch', minHeight: 37, flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 12, borderRadius: 11, backgroundColor: P.cream },
+  sectionMapLinkText: { color: P.orange, fontWeight: '900', fontSize: 11, flex: 1 },
+  sectionMapWinter: { color: P.forest },
   truckGrid: { flexDirection: 'row', gap: 12 },
-  truckCard: { borderRadius: 18, overflow: 'hidden', borderWidth: 1, borderColor: C.line, backgroundColor: C.paper, ...premiumShadow },
+  truckCard: { borderRadius: 18, overflow: 'hidden', borderWidth: 1, borderColor: P.border, backgroundColor: P.paper, ...premiumShadow },
   truckPhoto: { height: 142, justifyContent: 'space-between', alignItems: 'flex-start', padding: 10 },
   truckPhotoRounded: { borderTopLeftRadius: 18, borderTopRightRadius: 18 },
   mockPill: { paddingHorizontal: 7, paddingVertical: 4, borderRadius: 6, backgroundColor: 'rgba(42,27,16,0.68)' },
-  mockPillText: { color: C.paper, fontSize: 8, fontWeight: '900', letterSpacing: 0.6 },
+  mockPillText: { color: P.paper, fontSize: 8, fontWeight: '900' },
   distancePill: { flexDirection: 'row', alignItems: 'center', gap: 1, paddingHorizontal: 6, paddingVertical: 4, borderRadius: 7, backgroundColor: 'rgba(42,27,16,0.74)' },
-  distanceText: { color: C.paper, fontSize: 10, fontWeight: '900' },
+  distanceText: { color: P.paper, fontSize: 10, fontWeight: '900' },
   truckBody: { minHeight: 94, padding: 10, paddingRight: 11, gap: 5 },
-  truckName: { color: C.ink, fontSize: 13, fontWeight: '900', letterSpacing: -0.4 },
-  truckArea: { color: C.muted, fontSize: 10 },
-  truckMeta: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4, paddingRight: 10 },
-  rating: { color: C.orange, fontSize: 10, fontWeight: '900' },
-  reviews: { color: C.muted, fontWeight: '600' },
-  statusDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: C.green },
+  truckName: { color: P.ink, fontSize: 13, fontWeight: '900' },
+  truckArea: { color: P.muted, fontSize: 10 },
+  truckMeta: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4 },
+  rating: { color: P.orange, fontSize: 10, fontWeight: '900' },
+  reviews: { color: P.muted, fontWeight: '600' },
+  statusDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: P.sage },
   statusDotClosed: { backgroundColor: '#A59E93' },
-  statusText: { color: C.green, fontSize: 9, fontWeight: '800' },
-  statusClosed: { color: C.muted },
+  statusText: { color: P.sage, fontSize: 9, fontWeight: '800' },
+  statusClosed: { color: P.muted },
   heart: { position: 'absolute', top: 10, right: 10, width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: 19, backgroundColor: 'rgba(255,255,255,0.94)' },
-  shortcutPanel: { minHeight: 101, flexDirection: 'row', alignItems: 'stretch', paddingVertical: 15, borderRadius: 21, borderWidth: 1, borderColor: C.line, backgroundColor: C.paper, ...premiumShadow },
+  mission: { gap: 12, padding: 16, borderRadius: 22, backgroundColor: '#FFF0DE', borderWidth: 1, borderColor: '#F2D7B6' },
+  missionWinter: { backgroundColor: '#2B594A', borderColor: '#A08059' },
+  missionHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  missionEyebrow: { color: '#BF6438', fontSize: 8, letterSpacing: 1, fontWeight: '900' },
+  missionEyebrowWinter: { color: '#EBC899' },
+  missionTitle: { color: P.ink, fontSize: 17, fontWeight: '900', marginTop: 4 },
+  missionItems: { flexDirection: 'row', gap: 8 },
+  missionItem: { flex: 1, alignItems: 'center', paddingVertical: 9, paddingHorizontal: 1, gap: 6, borderRadius: 14, backgroundColor: P.paper },
+  missionItemWinter: { backgroundColor: '#3A6956' },
+  missionSprite: { width: 69, height: 62 },
+  missionItemText: { color: P.ink, fontSize: 9, fontWeight: '900', textAlign: 'center' },
+  shortcutPanel: { minHeight: 99, flexDirection: 'row', paddingVertical: 12, borderRadius: 20, borderWidth: 1, borderColor: P.border, backgroundColor: P.paper },
+  shortcutPanelWinter: { borderColor: '#C1AA89' },
   shortcut: { width: '25%', alignItems: 'center', justifyContent: 'center', gap: 9 },
-  shortcutDivider: { borderRightWidth: 1, borderRightColor: C.line },
-  shortcutIcon: { width: 41, height: 41, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: '#FFF1E6' },
-  shortcutText: { color: C.ink, fontSize: 10, fontWeight: '800' },
-  editorial: { overflow: 'hidden', borderRadius: 22, backgroundColor: C.ink },
-  editorialImage: { height: 205, justifyContent: 'flex-end', padding: 18 },
+  shortcutDivider: { borderRightWidth: 1, borderRightColor: P.border },
+  shortcutIcon: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 13, backgroundColor: '#FFF1E6' },
+  shortcutIconWinter: { backgroundColor: '#E6EEDC' },
+  shortcutText: { color: P.ink, fontSize: 10, fontWeight: '800' },
+  editorial: { overflow: 'hidden', borderRadius: 22, backgroundColor: P.ink },
+  editorialImage: { height: 202, justifyContent: 'flex-end', padding: 18 },
   editorialImageRounded: { borderRadius: 22 },
-  editorialOverlay: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(20,14,10,0.45)' },
+  editorialOverlay: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(20,14,10,0.51)' },
   editorialEyebrow: { color: '#FFD0A1', fontSize: 9, fontWeight: '900', letterSpacing: 1.7 },
-  editorialTitle: { color: C.paper, marginTop: 8, fontSize: 22, lineHeight: 29, fontWeight: '900', letterSpacing: -0.7 },
-  editorialMore: { flexDirection: 'row', alignItems: 'center', gap: 5, alignSelf: 'flex-start', marginTop: 14, paddingVertical: 9, paddingHorizontal: 12, borderRadius: 11, backgroundColor: C.paper },
-  editorialMoreText: { color: C.ink, fontSize: 11, fontWeight: '900' },
-  mockNotice: { color: C.muted, paddingVertical: 6, fontSize: 10, lineHeight: 16, textAlign: 'center' },
-  seasonButton: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center', marginRight: 5, borderRadius: 21, borderWidth: 1, borderColor: '#F0DCC6', backgroundColor: '#FFFFFF' },
-  christmasHero: { backgroundColor: '#DDEDE3', borderColor: '#A6CFB5' },
-  holidayLabel: { position: 'absolute', top: 12, right: 12, zIndex: 3, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 99, backgroundColor: '#FFFFFFCC' },
-  holidayLabelText: { color: '#286348', fontSize: 8, fontWeight: '900', letterSpacing: 0.4 },
+  editorialTitle: { color: P.paper, marginTop: 8, fontSize: 21, lineHeight: 28, fontWeight: '900', letterSpacing: -0.5 },
+  editorialMore: { flexDirection: 'row', alignItems: 'center', gap: 5, alignSelf: 'flex-start', marginTop: 13, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 11, backgroundColor: P.paper },
+  editorialMoreText: { color: P.ink, fontSize: 11, fontWeight: '900' },
+  editorialTruku: { position: 'absolute', right: -5, bottom: -6, width: 113, height: 115 },
+  mockNotice: { color: P.muted, paddingVertical: 6, fontSize: 10, lineHeight: 16, textAlign: 'center' },
 })

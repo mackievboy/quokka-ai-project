@@ -26,6 +26,7 @@ export function CustomerFavoritesScreen() {
           <Text style={styles.title}>찜한 푸드트럭</Text>
           <Text style={styles.subtitle}>다시 찾고 싶은 거리의 맛을 한곳에 모았어요.</Text>
         </View>
+        <View style={styles.savedTrukuBanner}><TrukuIllustration mood="favorite" size={75} /><View style={styles.savedTrukuCopy}><Text style={styles.savedTrukuEyebrow}>CURATED BY TRUKU</Text><Text style={styles.savedTrukuTitle}>트쿠와 함께 모은 골목의 맛</Text><Text style={styles.savedTrukuSub}>좋아하는 푸드트럭을 다시 만나봐.</Text></View></View>
         <View style={styles.summaryRow}>
           <Text style={styles.summary}>{favorites.length}개의 저장된 매장</Text>
           <Text style={styles.mock}>MOCK STATE</Text>
@@ -52,6 +53,11 @@ const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: premiumColors.canvas },
   content: { minHeight: '100%', paddingHorizontal: premiumSpacing.lg, paddingBottom: premiumSpacing.xxl, gap: premiumSpacing.lg },
   header: { paddingTop: premiumSpacing.sm },
+  savedTrukuBanner: { flexDirection: 'row', alignItems: 'center', gap: 5, borderRadius: 19, borderWidth: 1, borderColor: '#F0D9BD', backgroundColor: '#FFF0DC', paddingHorizontal: 8, paddingVertical: 7 },
+  savedTrukuCopy: { flex: 1, gap: 4 },
+  savedTrukuEyebrow: { color: premiumColors.accent, fontSize: 8, fontWeight: '900', letterSpacing: 1 },
+  savedTrukuTitle: { color: premiumColors.ink, fontSize: 15, fontWeight: '900' },
+  savedTrukuSub: { color: premiumColors.inkMuted, fontSize: 10 },
   eyebrow: { color: premiumColors.accent, fontSize: 9, fontWeight: '900', letterSpacing: 1.4 },
   title: { color: premiumColors.ink, marginTop: 3, fontSize: 28, fontWeight: '900', letterSpacing: -1 },
   subtitle: { color: premiumColors.inkMuted, marginTop: premiumSpacing.xs, fontSize: 12, lineHeight: 18 },

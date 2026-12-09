@@ -10,6 +10,7 @@ import { categories, foodTrucks } from '../../api/mockData'
 import type { FoodTruck } from '../../api/models'
 import { premiumPhotography } from '../../assets/premium/mockPhotography'
 import { trukuAssets } from '../../assets/truku'
+import { useSeasonalTheme } from '../../features/seasonal/SeasonalTheme'
 import { StatusView } from '../../components/StatusView'
 import { useAppState } from '../../hooks/useAppState'
 import type { RootStackParamList } from '../../navigation/types'
@@ -55,6 +56,8 @@ function ResultCard({ truck, onOpen }: { truck: FoodTruck; onOpen: () => void })
 
 export function CustomerSearchScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
+  const { season } = useSeasonalTheme()
+  const winter = season === 'christmas'
   const route = useRoute()
   const { width } = useWindowDimensions()
   const compact = width < 360
@@ -76,14 +79,13 @@ export function CustomerSearchScreen() {
         <Pressable accessibilityRole="button" accessibilityLabel="지도에서 푸드트럭 찾기" onPress={() => navigation.navigate('CustomerTabs', { screen: 'CustomerMap' })} style={styles.mapIcon}><MaterialCommunityIcons name="map-outline" size={24} color={P.ink} /></Pressable>
       </View>
 
-      <View style={[styles.hero, compact && styles.heroCompact]}>
-        <View style={styles.heroOrb} />
+      <View style={[styles.hero, compact && styles.heroCompact, winter && styles.heroWinter]}>
         <View style={styles.heroCopy}>
-          <Text style={styles.eyebrow}>FIND YOUR LITTLE JOY</Text>
-          <Text style={[styles.heroTitle, compact && styles.heroTitleCompact]}>오늘은 어디서{'\n'}뭐 먹을까?</Text>
-          <Text style={styles.heroDescription}>골목의 맛있는 발견,{'\n'}트쿠와 함께 찾아봐!</Text>
+          <Text style={[styles.eyebrow, winter && styles.eyebrowWinter]}>{winter ? "WARM WINTER FOOD TOUR" : "FIND YOUR LITTLE JOY"}</Text>
+          <Text style={[styles.heroTitle, compact && styles.heroTitleCompact, winter && styles.whiteWinter]}>{winter ? <>트쿠와 함께{'\n'}겨울 간식 찾기</> : <>오늘은 어디서{'\n'}뭐 먹을까?</>}</Text>
+          <Text style={[styles.heroDescription, winter && styles.descWinter]}>{winter ? <>눈 내리는 골목,{'\n'}산타 트쿠와 찾아봐!</> : <>골목의 맛있는 발견,{'\n'}트쿠와 함께 찾아봐!</>}</Text>
         </View>
-        <Image accessibilityLabel="트럭세권 공식 트쿠" source={trukuAssets.standard.fullbody} resizeMode="contain" style={[styles.mascot, compact && styles.mascotCompact]} />
+        <Image accessibilityLabel="트럭세권 공식 트쿠" source={winter ? trukuAssets.christmas.fullbody : trukuAssets.standard.fullbody} resizeMode="contain" style={[styles.mascot, compact && styles.mascotCompact]} />
       </View>
 
       <View style={styles.searchBox}>
@@ -125,7 +127,11 @@ const styles = StyleSheet.create({
   mapIcon: { width:44,height:44,alignItems:'center',justifyContent:'center',borderRadius:22,backgroundColor:P.paper },
   hero: { height:184,borderRadius:24,backgroundColor:'#FFDFB8',overflow:'hidden',flexDirection:'row',position:'relative' },
   heroCompact: { height:170 },
-  heroOrb: { position:'absolute',left:-100,top:-135,width:300,height:300,borderRadius:150,backgroundColor:'#FFF0D9' },
+  heroWinter: { backgroundColor: '#245848', borderWidth: 1, borderColor: '#C49B62' },
+  eyebrowWinter: { color: '#EACB8E' },
+  whiteWinter: { color: '#FFFBED' },
+  descWinter: { color: '#EEDAC1' },
+  // Intentionally no large decorative hero circle: food and Truku are the focal points.
   heroCopy: { width:'67%',zIndex:2,paddingTop:23,paddingLeft:19 },
   eyebrow: { color:'#B85B21',fontSize:8,letterSpacing:1.1,fontWeight:'900' },
   heroTitle: { color:P.ink,fontSize:25,lineHeight:31,letterSpacing:-1.1,marginTop:8,fontWeight:'900' },

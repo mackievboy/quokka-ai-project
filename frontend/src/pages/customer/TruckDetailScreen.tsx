@@ -9,6 +9,7 @@ import { foodTrucks } from '../../api/mockData'
 import { premiumPhotography } from '../../assets/premium/mockPhotography'
 import { AppScreen } from '../../components/AppScreen'
 import { StatusView } from '../../components/StatusView'
+import { TrukuIllustration } from '../../components/TrukuIllustration'
 import { useAppState } from '../../hooks/useAppState'
 import type { RootStackParamList } from '../../navigation/types'
 import { premiumColors, premiumRadius, premiumSpacing } from '../../styles/theme'
@@ -69,7 +70,7 @@ export function TruckDetailScreen({ navigation, route }: Props) {
           </View>
 
           {tab === 'menu' ? (
-            <View style={styles.menuList}><View style={styles.menuHeading}><Text style={styles.menuHeadingTitle}>오늘의 메뉴</Text><Text style={styles.menuHeadingCount}>{truck.menus.length}개 · MOCK</Text></View>
+            <View style={styles.menuList}><View style={styles.menuHeading}><View style={styles.menuHeadingTitleWithTruku}><TrukuIllustration mood="delicious" size={47} /><Text style={styles.menuHeadingTitle}>오늘의 메뉴</Text></View><Text style={styles.menuHeadingCount}>{truck.menus.length}개 · MOCK</Text></View>
               {truck.menus.map((menu) => (
                 <View key={menu.id} style={styles.menuRow}>
                   <Image source={premiumPhotography.menu(menu.id)} resizeMode="cover" style={styles.menuImage} />
@@ -102,6 +103,7 @@ const styles = StyleSheet.create({
   divider: { height:1,backgroundColor:'#F0DFD0',marginTop:22,marginBottom:3 },
   menuHeading: {flexDirection:'row',alignItems:'center',justifyContent:'space-between',paddingVertical:14},
   menuHeadingTitle: {color:'#342219',fontSize:19,fontWeight:'900',letterSpacing:-0.6},
+  menuHeadingTitleWithTruku: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   menuHeadingCount: {color:'#8D6F5A',fontSize:10,fontWeight:'800'},
   screen: { flex: 1, backgroundColor: premiumColors.canvas },
   scrollContent: { paddingBottom: premiumSpacing.xxl },
