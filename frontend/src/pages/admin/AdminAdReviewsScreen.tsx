@@ -21,7 +21,7 @@ const statusCopy = {
 export function AdminAdReviewsScreen({ navigation }: Props) {
   const { adminAdReviews } = useAppState()
   return <AppScreen eyebrow="ADMIN AD REVIEW · DEVELOPMENT ONLY" title="광고 심사 목록" subtitle="실제 관리자 인증·광고 승인 API가 연결되지 않은 개발용 화면입니다.">
-    <BrandHero eyebrow="ADMIN · CAMPAIGN REVIEW" title={'좋은 광고를\\n함께 완성해요.'} description="검토가 필요한 광고를 확인해요. (Mock)" variant="violet" />
+    <BrandHero eyebrow="ADMIN · CAMPAIGN REVIEW" title={'좋은 광고를\n함께 완성해요.'} description="검토가 필요한 광고를 확인해요. (Mock)" variant="violet" />
     {!adminAdReviews.length ? <StatusView tone="empty" title="심사할 광고가 없어요" description="점주가 데모 광고를 저장하면 검토 항목이 생성됩니다." /> : <View style={styles.list}>{adminAdReviews.map((item) => <Pressable accessibilityRole="button" key={item.id} onPress={() => navigation.navigate('AdminAdReviewDetail', { reviewId: item.id })}>
       <AppCard style={styles.card}>
         <View style={styles.top}><Text style={styles.store}>{item.storeName}</Text><StatusBadge {...statusCopy[item.status]} /></View>
