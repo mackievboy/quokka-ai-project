@@ -12,7 +12,9 @@
 
 ## LLM · 현재 Draft #54
 
-`/brief`의 `content`를 원래 의뢰에 선택적으로 연결하는 참고 입력을 제안한다. `job_id`·촬영 원본 SHA-256으로 대상 의뢰를 맞추고 Backend가 보관한 검수 결과의 `brief_ref`를 단다. `keep`, `visual`, `appeal`, `experience`, `mood`는 원문을 유지한다. 엔진 제작문, 점주 정보, 디자인 결정을 덮어쓰는 입력으로 쓰지 않는다. 실제 생성은 이 참고 입력 없이 검증했다.
+완성 이미지로 게시글과 랜딩 소개를 작성하려면 `/brief`가 먼저 성공해야 한다. `/brief`가 반환한 `appeal`과 `experience`는 완성 이미지와 함께 `/post`에 전달하는 필수 입력이다.
+
+`keep`·`visual`·`mood` 등 기획서 내용을 이미지 제작에서 어떻게 활용할지는 LLM·Image 담당이 함께 정한다. 기획서를 연결할 때는 `job_id`와 촬영 원본 SHA-256으로 의뢰를 확인하고, Backend가 보관한 `brief_ref`를 통해 기획서 원문을 유지한다. 이번 X-008·009 실험에서는 기획서를 연결하지 않은 상태에서 이미지 제작과 산출물 회수를 검증했다.
 
 `/post`의 현재 입력은 `store`, `today`, `image:{media_type,data}`, `appeal`, `experience`다. 이미지는 JPEG/PNG/WebP의 표준 Base64이며 디코딩 뒤 최대 5 MiB다. `copy`, `concept`, `business`를 본문에 추가하면 현재 스키마가 거부한다. 최종 카피·콘셉트는 채널 및 버전이 붙은 별도 JSON에 유지한다. 이미지 200 응답의 `issues`를 승인과 분리하고, `IMAGE_UNSUPPORTED_CLAIM` 또는 근거 없는 프로모션이 있으면 해당 결과·원화를 보존한 뒤 승인 정책으로 넘기는 안을 검토한다. `/brief`가 정상이더라도 `PostRequest` 원문 길이 검증에서 실패하는 경계와 이미지 프로모션 조건 검사에는 기존 미해결 리뷰가 있다. [LLM #54](https://github.com/mackievboy/quokka-ai-project/pull/54)
 
