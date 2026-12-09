@@ -16,10 +16,14 @@
 지키는 것
 - 토큰은 Authorization: Bearer 헤더로만 보낸다. URL에 넣지 않아 접속 기록·오류 메시지에 남지 않는다.
 - 오류 메시지(str)에는 토큰·게시글·Meta 오류 원문을 넣지 않는다. 원문은 meta_message 속성에만 둔다.
-- 게시 요청(media_publish)이 응답 없이 끊기거나 서버 오류(5xx)로 끝나면 올라갔는지 알 수 없다.
-  이때 다시 보내지 않고 PublishUncertainError로 컨테이너 ID를 돌려준다 (중복 게시 방지).
+- 게시 요청(media_publish)이 응답 없이 끊기거나, 서버 오류(5xx)로 끝나거나, 성공(2xx)인데 게시물 ID를
+  읽을 수 없으면(빈 본문·HTML·배열 등) 올라갔는지 알 수 없다. 이때 다시 보내지 않고
+  PublishUncertainError로 컨테이너 ID를 돌려준다 (중복 게시 방지). 명확한 거절(4xx)만 InstagramApiError다.
   컨테이너 상태로 대조하는 일은 5단계에서 한다.
 - 게시 전 단계(컨테이너 만들기·상태 확인)는 실패해도 올라간 것이 없으므로 그대로 오류를 낸다.
+- 게시 1건 전체 마감(total_timeout): Meta로 요청을 보낼 때마다 먼저 남은 시간을 확인하고,
+  지났으면 보내지 않는다(DeadlineExceededError). 요청 하나의 타임아웃도 남은 시간을 넘지 않는다.
+- 클라이언트가 직접 만든 HTTP 연결은 close() 또는 with 문으로 닫는다. 밖에서 넘긴 연결은 넘긴 쪽이 닫는다.
 """
 
 import os
@@ -109,6 +113,18 @@ class ContainerNotReadyError(InstagramError):
         self.timed_out = timed_out
 
 
+class DeadlineExceededError(InstagramError):
+    """게시 1건 전체 마감 시간이 지나 다음 요청을 보내지 않고 멈춤.
+
+    게시 요청(media_publish)은 보내지 않았다(올라간 것 없음). container_id는 그때까지 만든 컨테이너가 있으면 담는다.
+    """
+
+    def __init__(self, step: str, container_id: str | None = None) -> None:
+        super().__init__(f"{step}: 게시 1건 전체 마감 시간이 지나 요청을 보내지 않았습니다")
+        self.step = step
+        self.container_id = container_id
+
+
 class PublishUncertainError(InstagramError):
     """게시 요청을 보냈지만 올라갔는지 알 수 없음. 다시 보내지 말고 컨테이너 ID로 대조한다."""
 
@@ -161,7 +177,12 @@ class PublishResult:
 
 
 class InstagramClient:
-    """http_client·sleep은 확인용으로 가짜 네트워크·가짜 대기를 끼울 때만 넘긴다."""
+    """http_client·sleep·clock은 확인용으로 가짜 네트워크·가짜 대기·가짜 시계를 끼울 때만 넘긴다.
+
+    http_client를 넘기지 않으면 이 클래스가 연결을 직접 만들고, close() 또는 with 문으로 닫는다.
+        with InstagramClient(config) as client:
+            client.post_image(url, caption)
+    """
 
     def __init__(
         self,
@@ -175,6 +196,7 @@ class InstagramClient:
         total_timeout: float = TOTAL_TIMEOUT_SECONDS,
     ) -> None:
         self._config = config
+        self._owns_http = http_client is None  # 직접 만든 연결만 close()에서 닫는다
         self._http = http_client or httpx2.Client(
             timeout=httpx2.Timeout(READ_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS)
         )
@@ -184,15 +206,27 @@ class InstagramClient:
         self._max_wait = max_wait
         self._total_timeout = total_timeout
 
+    # ---- 연결 정리 ----
+
+    def close(self) -> None:
+        """직접 만든 HTTP 연결을 닫는다. 밖에서 넘긴 연결은 넘긴 쪽이 닫으므로 건드리지 않는다."""
+        if self._owns_http:
+            self._http.close()
+
+    def __enter__(self) -> "InstagramClient":
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
     # ---- 게시 (밖에서 부르는 곳) ----
 
     def post_image(self, image_url: str, caption: str) -> PublishResult:
         """사진 1장 게시."""
         deadline = self._clock() + self._total_timeout
-        container_id = self.create_image_container(image_url, caption=caption)
+        container_id = self.create_image_container(image_url, caption=caption, deadline=deadline)
         self.wait_until_ready(container_id, deadline=deadline)
-        self._check_deadline(container_id, deadline)
-        return self.publish(container_id)
+        return self.publish(container_id, deadline=deadline)
 
     def post_carousel(self, image_urls: Sequence[str], caption: str) -> PublishResult:
         """사진 2~10장을 묶어 게시 1건으로 올림.
@@ -203,38 +237,53 @@ class InstagramClient:
         if not CAROUSEL_MIN <= len(image_urls) <= CAROUSEL_MAX:
             raise ValueError(f"캐러셀 사진은 {CAROUSEL_MIN}~{CAROUSEL_MAX}장이어야 합니다 (받은 수: {len(image_urls)})")
         deadline = self._clock() + self._total_timeout
-        children = [self.create_image_container(url, carousel_item=True) for url in image_urls]
+        children = [
+            self.create_image_container(url, carousel_item=True, deadline=deadline) for url in image_urls
+        ]
         self.wait_until_ready(*children, deadline=deadline)
-        container_id = self.create_carousel_container(children, caption)
+        container_id = self.create_carousel_container(children, caption, deadline=deadline)
         self.wait_until_ready(container_id, deadline=deadline)
-        self._check_deadline(container_id, deadline)
-        return self.publish(container_id)
+        return self.publish(container_id, deadline=deadline)
 
-    # ---- 단계별 호출 ----
+    # ---- 단계별 호출 (deadline: 게시 1건 전체 마감 시각, clock 기준. None이면 마감 없음) ----
 
     def create_image_container(
-        self, image_url: str, *, caption: str | None = None, carousel_item: bool = False
+        self,
+        image_url: str,
+        *,
+        caption: str | None = None,
+        carousel_item: bool = False,
+        deadline: float | None = None,
     ) -> str:
         data = {"image_url": image_url}
         if carousel_item:
             data["is_carousel_item"] = "true"  # 캐러셀 사진에는 게시글을 붙일 수 없다
         elif caption:
             data["caption"] = caption
-        body = self._request("컨테이너 만들기", "POST", f"/{self._config.user_id}/media", data=data)
+        body = self._request(
+            "컨테이너 만들기", "POST", f"/{self._config.user_id}/media", deadline=deadline, data=data
+        )
         return self._take_id("컨테이너 만들기", body)
 
-    def create_carousel_container(self, children: Sequence[str], caption: str) -> str:
+    def create_carousel_container(
+        self, children: Sequence[str], caption: str, *, deadline: float | None = None
+    ) -> str:
         for child in children:
             _check_id(child)
         data = {"media_type": "CAROUSEL", "children": ",".join(children)}
         if caption:
             data["caption"] = caption
-        body = self._request("캐러셀 묶기", "POST", f"/{self._config.user_id}/media", data=data)
+        body = self._request(
+            "캐러셀 묶기", "POST", f"/{self._config.user_id}/media", deadline=deadline, data=data
+        )
         return self._take_id("캐러셀 묶기", body)
 
-    def get_status(self, container_id: str) -> str:
+    def get_status(self, container_id: str, *, deadline: float | None = None) -> str:
         _check_id(container_id)
-        body = self._request("상태 확인", "GET", f"/{container_id}", params={"fields": "status_code"})
+        body = self._request(
+            "상태 확인", "GET", f"/{container_id}",
+            deadline=deadline, container_id=container_id, params={"fields": "status_code"},
+        )
         status = body.get("status_code")
         if not isinstance(status, str):
             raise InstagramApiError("상태 확인", 200, meta_message="status_code 없음")
@@ -245,13 +294,14 @@ class InstagramClient:
 
         처음엔 바로 확인하고, 아직 처리 중인 것만 poll_interval마다 다시 확인한다.
         max_wait 또는 deadline(전체 마감 시각)을 넘기게 되면 기다리지 않고 멈춘다.
+        확인 요청마다 deadline을 다시 보므로, 확인 중에 마감이 지나면 DeadlineExceededError다.
         """
         started = self._clock()
         pending = list(container_ids)
         while True:
             still = []
             for container_id in pending:
-                status = self.get_status(container_id)
+                status = self.get_status(container_id, deadline=deadline)
                 if status == "FINISHED":
                     continue
                 if status != "IN_PROGRESS":  # ERROR, EXPIRED, PUBLISHED(이미 게시됨) 등
@@ -265,29 +315,30 @@ class InstagramClient:
             pending = still
             self._sleep(self._poll_interval)
 
-    def _check_deadline(self, container_id: str, deadline: float) -> None:
-        """게시 요청 직전 마지막 확인. 마감이 지났으면 게시하지 않는다(올라간 것 없음)."""
-        if self._clock() > deadline:
-            raise ContainerNotReadyError(container_id, "FINISHED", timed_out=True)
+    def publish(self, container_id: str, *, deadline: float | None = None) -> PublishResult:
+        """게시 요청. 한 번만 보낸다.
 
-    def publish(self, container_id: str) -> PublishResult:
-        """게시 요청. 한 번만 보낸다. 결과가 불확실하면 PublishUncertainError."""
+        - 마감이 이미 지났으면 보내지 않는다: DeadlineExceededError (올라간 것 없음)
+        - 명확한 거절(4xx): InstagramApiError
+        - 그 밖에 게시물 ID를 확인하지 못하면(응답 없음·시간 초과·5xx·2xx인데 본문을 못 읽음): PublishUncertainError
+        """
         _check_id(container_id)
+        timeout = self._timeout("게시", deadline, container_id)
         path = f"/{self._config.user_id}/media_publish"
         try:
             response = self._http.post(
                 self._config.base_url + path,
                 data={"creation_id": container_id},
                 headers=self._headers(),
+                timeout=timeout,
             )
         except httpx2.TransportError:
             raise PublishUncertainError(container_id, "응답 없음") from None
-        if response.status_code >= 500:
-            raise PublishUncertainError(container_id, f"HTTP {response.status_code}")
-        body = self._parse("게시", response)
-        media_id = body.get("id")
-        if not isinstance(media_id, str) or not _ID.fullmatch(media_id):
-            raise PublishUncertainError(container_id, "게시물 ID 없음")
+        if 400 <= response.status_code < 500:
+            self._parse("게시", response)  # 명확한 거절: 4xx는 _parse가 항상 InstagramApiError를 낸다
+        media_id = _media_id(response)
+        if media_id is None:
+            raise PublishUncertainError(container_id, f"HTTP {response.status_code}, 게시물 ID 확인 못 함")
         return PublishResult(media_id=media_id, container_id=container_id)
 
     # ---- 내부 ----
@@ -295,10 +346,29 @@ class InstagramClient:
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._config.access_token}"}
 
-    def _request(self, step: str, method: str, path: str, **kwargs: object) -> dict:
+    def _timeout(self, step: str, deadline: float | None, container_id: str | None) -> httpx2.Timeout:
+        """요청 직전에 남은 시간을 확인한다. 지났으면 보내지 않고, 남았으면 요청 타임아웃을 그 안으로 줄인다."""
+        if deadline is None:
+            return httpx2.Timeout(READ_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS)
+        remaining = deadline - self._clock()
+        if remaining <= 0:
+            raise DeadlineExceededError(step, container_id)
+        return httpx2.Timeout(min(READ_TIMEOUT_SECONDS, remaining), connect=min(CONNECT_TIMEOUT_SECONDS, remaining))
+
+    def _request(
+        self,
+        step: str,
+        method: str,
+        path: str,
+        *,
+        deadline: float | None = None,
+        container_id: str | None = None,
+        **kwargs: object,
+    ) -> dict:
+        timeout = self._timeout(step, deadline, container_id)
         try:
             response = self._http.request(
-                method, self._config.base_url + path, headers=self._headers(), **kwargs
+                method, self._config.base_url + path, headers=self._headers(), timeout=timeout, **kwargs
             )
         except httpx2.TransportError:
             raise InstagramNetworkError(step) from None
@@ -332,6 +402,20 @@ class InstagramClient:
         if not isinstance(value, str) or not _ID.fullmatch(value):
             raise InstagramApiError(step, 200, meta_message="컨테이너 ID 없음")
         return value
+
+
+def _media_id(response: httpx2.Response) -> str | None:
+    """게시 응답에서 게시물 ID를 꺼낸다. 2xx이고 JSON 객체에 숫자 id가 있을 때만 돌려주고, 아니면 None."""
+    if not 200 <= response.status_code < 300:
+        return None
+    try:
+        body = response.json()
+    except ValueError:  # 빈 본문·HTML 등
+        return None
+    if not isinstance(body, dict) or body.get("error") is not None:
+        return None
+    media_id = body.get("id")
+    return media_id if isinstance(media_id, str) and _ID.fullmatch(media_id) else None
 
 
 def _check_id(value: str) -> None:

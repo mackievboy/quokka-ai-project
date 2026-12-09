@@ -13,6 +13,7 @@ import pytest
 
 from app.publishing.instagram import (
     ContainerNotReadyError,
+    DeadlineExceededError,
     InstagramApiError,
     InstagramClient,
     InstagramConfig,
@@ -36,20 +37,27 @@ def config(**changes: str) -> InstagramConfig:
 class FakeMeta:
     """정해 둔 응답을 차례로 돌려주고, 받은 요청을 기록한다.
 
-    replies 칸: (HTTP 상태, JSON 본문) 또는 예외(네트워크 끊김 흉내).
+    replies 칸: (HTTP 상태, JSON 본문), httpx2.Response(본문을 직접 정할 때), 또는 예외(네트워크 끊김 흉내).
+    tick: 요청 하나가 걸리는 시간(초). 요청마다 가짜 시계가 그만큼 흐른다.
     """
 
-    def __init__(self, *replies: object) -> None:
+    def __init__(self, *replies: object, tick: float = 0.0) -> None:
         self.replies = list(replies)
         self.requests: list[httpx2.Request] = []
+        self.sent_at: list[float] = []  # 요청을 보낸 시각(가짜 시계)
         self.sleeps: list[float] = []
         self.now = 0.0  # 가짜 시계. sleep하면 그만큼 흐른다.
+        self.tick = tick
 
     def handler(self, request: httpx2.Request) -> httpx2.Response:
         self.requests.append(request)
+        self.sent_at.append(self.now)
+        self.now += self.tick
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
+        if isinstance(reply, httpx2.Response):
+            return reply
         status, body = reply
         return httpx2.Response(status, json=body)
 
@@ -234,19 +242,47 @@ def test_전체_마감_시간이_지나면_기다리지_않고_멈춘다() -> No
 
 
 def test_마감이_게시_직전에_지났으면_게시하지_않는다() -> None:
-    meta = FakeMeta(ok_id("111"), status("FINISHED"))
-    client = meta.client(total_timeout=10)
-    original = client.get_status
-
-    def slow_status(container_id: str) -> str:  # 상태 확인 응답이 늦게 온 상황
-        meta.now += 11
-        return original(container_id)
-
-    client.get_status = slow_status
-    with pytest.raises(ContainerNotReadyError) as info:
-        client.post_image("https://img.example.com/a.jpg", "글")
-    assert info.value.timed_out and info.value.container_id == "111"
+    meta = FakeMeta(ok_id("111"), status("FINISHED"), tick=6)  # 요청마다 6초: 두 번째 응답 뒤 12초 > 마감 10초
+    with pytest.raises(DeadlineExceededError) as info:
+        meta.client(total_timeout=10).post_image("https://img.example.com/a.jpg", "글")
+    assert info.value.step == "게시" and info.value.container_id == "111"
     assert len(meta.requests) == 2  # 게시 요청 없음
+
+
+def test_마감_뒤에는_어떤_요청도_보내지_않는다() -> None:
+    """찬혁님 재현: 요청마다 1초, 사진 3장, 마감 2.5초. 예전에는 8초까지 GET 4번·묶음 POST가 더 나갔다."""
+    meta = FakeMeta(ok_id("201"), ok_id("202"), ok_id("203"), *[status("FINISHED")] * 3, ok_id("300"), tick=1)
+    urls = [f"https://img.example.com/{i}.jpg" for i in range(3)]
+    with pytest.raises(DeadlineExceededError) as info:
+        meta.client(total_timeout=2.5).post_carousel(urls, "글")
+    assert info.value.step == "상태 확인" and info.value.container_id == "201"
+    assert meta.calls() == [("POST", f"/{USER}/media")] * 3  # 3초째 상태 확인부터 보내지 않음
+    assert all(t < 2.5 for t in meta.sent_at)
+
+
+def test_모두_FINISHED여도_마감이_지나면_묶음을_만들지_않는다() -> None:
+    meta = FakeMeta(ok_id("201"), ok_id("202"), status("FINISHED"), status("FINISHED"), tick=1)
+    urls = ["https://img.example.com/1.jpg", "https://img.example.com/2.jpg"]
+    with pytest.raises(DeadlineExceededError) as info:
+        meta.client(total_timeout=4).post_carousel(urls, "글")
+    assert info.value.step == "캐러셀 묶기"
+    assert len(meta.requests) == 4  # 사진 2장 만들기 + 확인 2번, 묶음 POST 없음
+
+
+def test_요청_타임아웃은_남은_시간을_넘지_않는다() -> None:
+    meta = FakeMeta(ok_id("111"), status("FINISHED"), ok_id("999"), tick=1)
+    meta.client(total_timeout=2.5).post_image("https://img.example.com/a.jpg", "글")
+    read = [r.extensions["timeout"]["read"] for r in meta.requests]
+    connect = [r.extensions["timeout"]["connect"] for r in meta.requests]
+    assert read == [2.5, 1.5, 0.5]  # 기본 60초 대신 남은 시간
+    assert connect == [2.5, 1.5, 0.5]
+
+
+def test_마감이_없으면_기본_타임아웃을_쓴다() -> None:
+    meta = FakeMeta(status("FINISHED"))
+    meta.client().get_status("111")
+    timeout = meta.requests[0].extensions["timeout"]
+    assert (timeout["connect"], timeout["read"]) == (10.0, 60.0)
 
 
 @pytest.mark.parametrize("count", [0, 1, 11])
@@ -287,8 +323,17 @@ def test_컨테이너_ID가_없는_응답은_오류다() -> None:
 
 @pytest.mark.parametrize(
     "reply",
-    [httpx2.ReadTimeout("timeout"), (500, {"error": {"code": 1}}), (200, {})],
-    ids=["응답 없음", "서버 오류", "게시물 ID 없음"],
+    [
+        httpx2.ReadTimeout("timeout"),
+        (500, {"error": {"code": 1}}),
+        (200, {}),
+        httpx2.Response(200, content=b""),
+        httpx2.Response(200, text="<html>ok</html>"),
+        (200, []),
+        (200, {"id": "999", "error": {"code": 1}}),
+        httpx2.Response(302, content=b""),
+    ],
+    ids=["응답 없음", "서버 오류", "게시물 ID 없음", "200 빈 본문", "200 HTML", "200 배열", "200 오류 같이 옴", "302"],
 )
 def test_게시_결과가_불확실하면_다시_보내지_않고_확인_필요로_돌려준다(reply: object) -> None:
     meta = FakeMeta(ok_id("111"), status("FINISHED"), reply)
@@ -303,6 +348,41 @@ def test_게시_요청이_거절되면_API_오류다() -> None:
     with pytest.raises(InstagramApiError) as info:
         meta.client().post_image("https://img.example.com/a.jpg", "글")
     assert (info.value.step, info.value.code, info.value.subcode) == ("게시", 9, 2207042)
+
+
+def test_게시_거절이_JSON이_아니어도_4xx면_API_오류다() -> None:
+    meta = FakeMeta(ok_id("111"), status("FINISHED"), httpx2.Response(403, text="<html>Forbidden</html>"))
+    with pytest.raises(InstagramApiError) as info:
+        meta.client().post_image("https://img.example.com/a.jpg", "글")
+    assert (info.value.step, info.value.http_status) == ("게시", 403)
+
+
+# ---- 연결 정리 ----
+
+
+def test_직접_만든_연결은_with_문이_끝나면_닫힌다() -> None:
+    with InstagramClient(config()) as client:
+        http = client._http
+        assert not http.is_closed
+    assert http.is_closed
+
+
+def test_오류가_나도_직접_만든_연결은_닫힌다() -> None:
+    with pytest.raises(RuntimeError):
+        with InstagramClient(config()) as client:
+            http = client._http
+            raise RuntimeError("게시 중 오류")
+    assert http.is_closed
+
+
+def test_밖에서_넘긴_연결은_닫지_않는다() -> None:
+    meta = FakeMeta()
+    http = httpx2.Client(transport=httpx2.MockTransport(meta.handler))
+    with InstagramClient(config(), http_client=http):
+        pass
+    InstagramClient(config(), http_client=http).close()
+    assert not http.is_closed
+    http.close()
 
 
 def test_경로에_넣는_ID는_숫자만_허용한다() -> None:
