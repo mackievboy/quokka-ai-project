@@ -1,6 +1,6 @@
 {
   "brief_to_engine_required": {
-    "job_id": "live-x008-009",
+    "job_id": "fixture-x008-shrimp-brief",
     "source_sha256": "504af4b68090d0549ca95d5be7c0c23519eda72aeb010478ada532b92622622e",
     "design_brief": {
       "brief_ref": "fixture-brief-1",
@@ -13,7 +13,7 @@
           "browned marks on the opened flesh",
           "orange tails and shells"
         ],
-        "appeal": "이 가게만의 장점이나 특징: 점주가 새우구이를 한입 간식으로 소개했습니다. 매력 후보: 산책 중 들르는 짧은 간식 시간, 친구와 나누는 시장 구경. 광고에 쓸 매력: 1. 걷다가 간식이 생각날 때 잠깐 들른다. 2. 함께 걷는 친구와 간식 시간을 만든다.",
+        "appeal": "이 가게만의 장점이나 특징: 없음. 매력 후보: 펼쳐서 구운 새우살(예시 점주 묘사). 광고에 쓸 매력: 1. 펼쳐서 구운 새우살.",
         "experience": {
           "when": [
             "시장 구경 중",
@@ -26,8 +26,8 @@
           ],
           "feeling": [
             "출출해서",
-            "따끈한 게 당겨서",
-            "이 냄새에 이끌려서"
+            "간단히 먹고 싶어서",
+            "친구와 나눠 먹고 싶어서"
           ]
         },
         "mood": "없음"
@@ -82,17 +82,19 @@
     "derived_from_sha256": "85129d04a0cbec13cb5896329849cdd62151e6a9fe39838d3af3f07182b42f86"
   },
   "backend_lifecycle_proposed": {
-    "scope": "proposal_for_backend_review",
+    "scope": "proposed_backend_lifecycle_non_executable",
     "submit": {
       "response_http": 202,
       "response": {
-        "job_id": "shrimp-demo",
+        "job_id": "fixture-shrimp-backend-job",
         "status": "accepted",
         "channels": {
           "sns": "pending",
           "landing": "pending",
           "thumbnail": "pending"
-        }
+        },
+        "revision": 1,
+        "input_fingerprint": "[NORMALIZED_INPUT_FINGERPRINT_EXAMPLE_ONLY]"
       },
       "idempotency_key_scope": [
         "authorized_owner_id",
@@ -102,40 +104,50 @@
     },
     "cancel": {
       "request": {
-        "job_id": "shrimp-demo",
+        "job_id": "fixture-shrimp-backend-job",
         "reason": "owner_requested",
-        "authorization_scope": "authenticated_owner_and_store"
+        "authorization_scope": "authenticated_owner_and_store",
+        "revision": 1,
+        "expected_input_fingerprint": "[NORMALIZED_INPUT_FINGERPRINT_EXAMPLE_ONLY]",
+        "channel_scope": [
+          "sns",
+          "landing"
+        ]
       },
       "response": {
-        "job_id": "shrimp-demo",
-        "status": "cancel_requested"
+        "job_id": "fixture-shrimp-backend-job",
+        "status": "cancel_requested",
+        "revision": 1
       }
     },
     "retry": {
       "request": {
-        "job_id": "shrimp-demo",
+        "job_id": "fixture-shrimp-backend-job",
         "channel": "landing",
         "failed_attempt_id": "attempt-1",
         "authorization_scope": "authenticated_owner_and_store",
         "revision": 1,
-        "expected_channel_state": "failed"
+        "expected_channel_state": "failed",
+        "expected_input_fingerprint": "[NORMALIZED_INPUT_FINGERPRINT_EXAMPLE_ONLY]"
       },
       "response": {
-        "job_id": "shrimp-demo",
+        "job_id": "fixture-shrimp-backend-job",
         "attempt_id": "attempt-2",
         "status": "accepted",
         "channels": {
           "sns": "rendered",
           "landing": "pending",
           "thumbnail": "rendered"
-        }
+        },
+        "revision": 1
       }
     }
   },
   "example_provenance": {
-    "brief_and_post_inputs": "synthetic_shape_example_uses_research_owner_values",
+    "brief_and_post_inputs": "synthetic_shape_example_only; fixture-x008-shrimp-brief uses the archived photo solely for shape validation and did not create the archived artwork",
     "final_design_context": "preserved_actual_image_engine_result",
-    "post_request_requires": "valid successful brief and versioned completed SNS"
+    "post_request_requires": "valid successful brief and versioned completed SNS",
+    "poster_mark_identity": "Historical visible mark consists of store.name 트럭세권 and a separate example qualifier 예시 정보; retain archived bytes and do not copy the qualifier into the store name."
   },
   "post_request_shape_only_do_not_send": {
     "store": {
@@ -162,7 +174,7 @@
       "media_type": "image/png",
       "data": "[NON_EXECUTABLE_BASE64_PLACEHOLDER]"
     },
-    "appeal": "이 가게만의 장점이나 특징: 점주가 새우구이를 한입 간식으로 소개했습니다. 매력 후보: 산책 중 들르는 짧은 간식 시간, 친구와 나누는 시장 구경. 광고에 쓸 매력: 1. 걷다가 간식이 생각날 때 잠깐 들른다. 2. 함께 걷는 친구와 간식 시간을 만든다.",
+    "appeal": "이 가게만의 장점이나 특징: 없음. 매력 후보: 펼쳐서 구운 새우살(예시 점주 묘사). 광고에 쓸 매력: 1. 펼쳐서 구운 새우살.",
     "experience": {
       "when": [
         "시장 구경 중",
@@ -175,18 +187,10 @@
       ],
       "feeling": [
         "출출해서",
-        "따끈한 게 당겨서",
-        "이 냄새에 이끌려서"
+        "간단히 먹고 싶어서",
+        "친구와 나눠 먹고 싶어서"
       ]
     }
-  },
-  "backend_jpeg_registration_proposal": {
-    "store_id": "00000000-0000-4000-8000-000000000101",
-    "asset_id": "00000000-0000-4000-8000-000000000102",
-    "content_type": "image/jpeg",
-    "byte_length": 85681,
-    "sha256": "20451686a4848d725feafbcef4d1bf0ae5429b92c63f814ec898e742d01a5ede",
-    "storage_state": "not_uploaded"
   },
   "backend_asset_link_proposal": {
     "key_scope": [
@@ -197,6 +201,20 @@
       "attempt"
     ],
     "authorized_retrieval": true,
-    "completed_render_does_not_imply_storage_verification": true
-  }
+    "completed_render_does_not_imply_storage_verification": true,
+    "scope": "proposed job-to-asset association only; independent of #52 R2 object key"
+  },
+  "backend_store_thumbnail_db_shape_review_only": {
+    "id": "00000000-0000-4000-8000-000000000102",
+    "store_id": "00000000-0000-4000-8000-000000000101",
+    "kind": "store_thumbnail",
+    "content_type": "image/jpeg",
+    "byte_length": 85681,
+    "sha256": "20451686a4848d725feafbcef4d1bf0ae5429b92c63f814ec898e742d01a5ede",
+    "width": 512,
+    "height": 512,
+    "stored_at": null,
+    "is_public_eligible": false
+  },
+  "thumbnail_candidate_policy": "Archived dated and priced SNS-derived JPEG is for research proof. Public storefront selection and R2 upload authority remain coordination items."
 }
