@@ -131,28 +131,36 @@ export function CustomerHomeScreen() {
         </View>
       </SafeAreaView>
 
-      <View style={[styles.hero, season === 'christmas' && styles.christmasHero, { marginHorizontal: side, height: compact ? 225 : 238 }]}>
-        <View pointerEvents="none" style={styles.heroSun} />
-        <View pointerEvents="none" style={styles.heroCurve} />
-        <View pointerEvents="none" style={styles.heroCircle} />
-        {season === 'christmas' ? <View pointerEvents="none" style={styles.holidayLabel}><Text style={styles.holidayLabelText}>WINTER · MOCK EDITION ❄</Text></View> : null}
-        <MaterialCommunityIcons name="star-four-points" size={22} color="#F6A345" style={styles.heroSparkle} />
-        <Image
-          accessibilityLabel="초록색 앞치마를 입고 인사하는 공식 트쿠"
-          source={trukuAssets.standard.fullbody}
-          resizeMode="contain"
-          style={[styles.heroMascot, { width: compact ? 153 : 177, height: compact ? 208 : 225 }]}
-        />
-        <View style={[styles.heroCopy, { left: compact ? 145 : 162, right: 9 }]}>
-          <Text style={[styles.heroEyebrow, compact && styles.heroEyebrowSmall]}>NEARBY FOOD DISCOVERY</Text>
-          <Text style={[styles.heroTitle, compact && styles.heroTitleSmall]}>{season === 'christmas' ? <>오늘의 거리엔,{ '\n' }따뜻한 맛이.</> : <>가까운 곳에,{ '\n' }맛있는 즐거움.</>}</Text>
-          <View style={styles.heroRule} />
-          <Text style={[styles.heroSubtitle, compact && styles.heroSubtitleSmall]}>지금 내 주변의{ '\n' }푸드트럭을 발견해 봐!</Text>
-          <Pressable accessibilityRole="button" accessibilityLabel="주변 푸드트럭 지도 열기" onPress={openMap} style={styles.heroLink}>
-            <Text style={styles.heroLinkText}>주변 탐색하기</Text>
-            <MaterialCommunityIcons name="arrow-top-right" size={16} color={C.ink} />
-          </Pressable>
+      <View style={[styles.hero, season === 'christmas' && styles.christmasHero, { marginHorizontal: side, height: compact ? 309 : 329 }]}>
+        {season === 'christmas' ? <>
+          <MaterialCommunityIcons name="snowflake" size={23} color="#DFEFD7" style={[styles.snowflake, { top: 17, right: 18 }]} />
+          <MaterialCommunityIcons name="snowflake" size={14} color="#B5D4C6" style={[styles.snowflake, { top: 91, right: 39 }]} />
+        </> : null}
+        <View style={styles.heroHeader}>
+          <Text style={[styles.heroEyebrow, season === 'christmas' && styles.holidayEyebrow]}>{season === 'christmas' ? 'TRUKU HOLIDAY MARKET · MOCK' : 'TRUKU STREET FOOD · MOCK'}</Text>
+          <Text style={[styles.heroTitle, compact && styles.heroTitleSmall, season === 'christmas' && styles.holidayTitle]}>{season === 'christmas' ? <>트쿠와 함께하는{'\n'}따뜻한 겨울 맛집</> : <>가까운 곳에,{'\n'}맛있는 즐거움.</>}</Text>
+          <Text style={[styles.heroSubtitle, season === 'christmas' && styles.holidaySubtitle]}>{season === 'christmas' ? '산타 트쿠가 안내하는 겨울 푸드트럭' : '트쿠와 함께 동네 푸드트럭을 발견해 봐!'}</Text>
         </View>
+        <ImageBackground
+          source={require('../../assets/quokka-foodtruck-hero.png')}
+          resizeMode="cover"
+          accessibilityLabel="가상 푸드트럭 사진 시안"
+          style={styles.heroTruckPhoto}
+          imageStyle={styles.heroTruckPhotoImage}
+        >
+          <View style={[styles.heroPhotoShade, season === 'christmas' && styles.christmasPhotoShade]} />
+          <View style={styles.heroTruckBadge}><Text style={styles.heroTruckBadgeText}>{season === 'christmas' ? 'WINTER FOOD TRUCK · MOCK' : 'VIRTUAL FOOD TRUCK · MOCK'}</Text></View>
+          <Pressable accessibilityRole="button" accessibilityLabel="주변 푸드트럭 지도 열기" onPress={openMap} style={[styles.heroAction, season === 'christmas' && styles.christmasHeroAction]}>
+            <Text style={styles.heroActionText}>내 주변 탐색하기</Text>
+            <MaterialCommunityIcons name="arrow-top-right" size={18} color="#3D2112" />
+          </Pressable>
+        </ImageBackground>
+        <Image
+          accessibilityLabel={season === 'christmas' ? '산타 의상을 입은 공식 트쿠' : '초록 앞치마를 입은 공식 트쿠'}
+          source={season === 'christmas' ? trukuAssets.christmas.fullbody : trukuAssets.standard.fullbody}
+          resizeMode="contain"
+          style={[styles.heroMascot, { width: compact ? 117 : 135, height: compact ? 169 : 187 }]}
+        />
       </View>
 
       <Pressable
@@ -167,6 +175,25 @@ export function CustomerHomeScreen() {
       </Pressable>
 
       <CategoryRail compact={compact} onSelect={(category) => navigation.navigate('CustomerSearch', { initialCategory: category })} />
+
+      <View style={[styles.trukuDiscover, season === 'christmas' && styles.trukuDiscoverHoliday, { marginHorizontal: side }]}>
+        <View style={styles.trukuDiscoverHeader}>
+          <View>
+            <Text style={[styles.trukuDiscoverEyebrow, season === 'christmas' && styles.trukuDiscoverEyebrowHoliday]}>{season === 'christmas' ? 'CHRISTMAS WITH TRUKU' : 'MEET TRUKU'}</Text>
+            <Text style={[styles.trukuDiscoverTitle, season === 'christmas' && styles.trukuDiscoverTitleHoliday]}>{season === 'christmas' ? '트쿠의 겨울 선물 가게' : '트쿠랑 골목 탐험할래?'}</Text>
+          </View>
+          <Text style={[styles.trukuDiscoverNumber, season === 'christmas' && styles.trukuDiscoverTitleHoliday]}>01 — 03</Text>
+        </View>
+        <View style={styles.trukuDiscoverGrid}>
+          {(season === 'christmas'
+            ? [trukuAssets.christmas.actions[2], trukuAssets.christmas.actions[5], trukuAssets.christmas.actions[6]]
+            : [trukuAssets.standard.actions[3], trukuAssets.standard.actions[4], trukuAssets.standard.actions[5]]
+          ).map((asset, index) => <Pressable accessibilityRole="button" accessibilityLabel={asset.label + ' 트쿠 카드'} key={asset.key} onPress={index === 1 ? openMap : openSearch} style={[styles.trukuDiscoverCard, season === 'christmas' && styles.trukuDiscoverCardHoliday]}>
+            <Image source={asset.source} resizeMode="contain" style={styles.trukuDiscoverImage} />
+            <Text style={[styles.trukuDiscoverLabel, season === 'christmas' && styles.trukuDiscoverTitleHoliday]}>{season === 'christmas' ? ['선물 찾기', '트리 나들이', '코코아 한 잔'][index] : ['먹거리 검색', '가까운 위치', '오늘의 메뉴'][index]}</Text>
+          </Pressable>)}
+        </View>
+      </View>
 
       <View style={[styles.section, { paddingHorizontal: side }]}>
         <View style={styles.sectionHeader}>
@@ -217,6 +244,7 @@ export function CustomerHomeScreen() {
       >
         <ImageBackground source={premiumPhotography.editorial} resizeMode="cover" style={styles.editorialImage} imageStyle={styles.editorialImageRounded}>
           <View style={styles.editorialOverlay} />
+          <Image source={season === 'christmas' ? trukuAssets.christmas.actions[3].source : trukuAssets.standard.actions[1].source} resizeMode="contain" style={styles.editorialTruku} />
           <Text style={styles.editorialEyebrow}>THE STREET FOOD EDIT</Text>
           <Text style={styles.editorialTitle}>우리 동네 맛있는 길,{'\n'}트럭세권에서 시작해</Text>
           <View style={styles.editorialMore}><Text style={styles.editorialMoreText}>이용 가이드</Text><MaterialCommunityIcons name="arrow-right" size={16} color={C.ink} /></View>
@@ -238,19 +266,19 @@ const styles = StyleSheet.create({
   brandName: { color: C.ink, fontSize: 19, fontWeight: '900', letterSpacing: -0.8 },
   brandCaption: { color: C.orange, fontSize: 7, fontWeight: '800', letterSpacing: 2.1 },
   bellButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 22, backgroundColor: C.paper },
-  hero: { position: 'relative', overflow: 'hidden', borderRadius: 28, backgroundColor: C.hero },
+  hero: { position: 'relative', overflow: 'hidden', borderRadius: 28, backgroundColor: '#FFE6C4' },
   heroSun: { position: 'absolute', left: -44, top: -80, width: 265, height: 265, borderRadius: 150, backgroundColor: '#FFECCF' },
   heroCurve: { position: 'absolute', left: -135, bottom: -185, width: 390, height: 305, borderRadius: 200, backgroundColor: '#FFCC95' },
   heroCircle: { position: 'absolute', right: -26, top: -40, width: 120, height: 120, borderRadius: 65, backgroundColor: C.heroLight, opacity: 0.6 },
   heroSparkle: { position: 'absolute', top: 18, left: 20 },
-  heroMascot: { position: 'absolute', bottom: -2, left: -6 },
+  heroMascot: { position: 'absolute', zIndex: 3, bottom: -2, right: 2 },
   heroCopy: { position: 'absolute', top: 26, bottom: 10, justifyContent: 'flex-start' },
-  heroEyebrow: { color: '#BD5419', fontSize: 8, fontWeight: '900', letterSpacing: 1.0 },
+  heroEyebrow: { color: '#BD5419', fontSize: 9, fontWeight: '900', letterSpacing: 1.0 },
   heroEyebrowSmall: { fontSize: 7, letterSpacing: 0.45 },
-  heroTitle: { color: C.ink, marginTop: 11, fontSize: 23, lineHeight: 30, fontWeight: '900', letterSpacing: -1.1 },
+  heroTitle: { color: C.ink, marginTop: 7, fontSize: 25, lineHeight: 30, fontWeight: '900', letterSpacing: -1.1 },
   heroTitleSmall: { fontSize: 18.5, lineHeight: 25, letterSpacing: -0.8 },
   heroRule: { marginTop: 10, width: 52, height: 4, borderRadius: 3, backgroundColor: C.orange },
-  heroSubtitle: { color: '#684B38', marginTop: 11, fontSize: 12, lineHeight: 18, fontWeight: '700' },
+  heroSubtitle: { color: '#684B38', marginTop: 7, fontSize: 11, lineHeight: 18, fontWeight: '700' },
   heroSubtitleSmall: { fontSize: 11, lineHeight: 16 },
   heroLink: { alignSelf: 'flex-start', minHeight: 36, marginTop: 10, flexDirection: 'row', gap: 3, alignItems: 'center' },
   heroLinkText: { color: C.ink, fontSize: 11, fontWeight: '900' },
@@ -305,7 +333,36 @@ const styles = StyleSheet.create({
   editorialMoreText: { color: C.ink, fontSize: 11, fontWeight: '900' },
   mockNotice: { color: C.muted, paddingVertical: 6, fontSize: 10, lineHeight: 16, textAlign: 'center' },
   seasonButton: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center', marginRight: 5, borderRadius: 21, borderWidth: 1, borderColor: '#F0DCC6', backgroundColor: '#FFFFFF' },
-  christmasHero: { backgroundColor: '#DDEDE3', borderColor: '#A6CFB5' },
+  christmasHero: { backgroundColor: '#174C3B', borderWidth: 1, borderColor: '#386A55' },
   holidayLabel: { position: 'absolute', top: 12, right: 12, zIndex: 3, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 99, backgroundColor: '#FFFFFFCC' },
   holidayLabelText: { color: '#286348', fontSize: 8, fontWeight: '900', letterSpacing: 0.4 },
+  heroHeader: { position: 'absolute', zIndex: 2, top: 18, left: 20, right: 13 },
+  heroTruckPhoto: { position: 'absolute', left: 8, right: 8, bottom: 8, height: 176, overflow: 'hidden', justifyContent: 'flex-end', alignItems: 'flex-start', paddingLeft: 12, paddingBottom: 13, borderRadius: 18, backgroundColor: '#CFAC88' },
+  heroTruckPhotoImage: { borderRadius: 18 },
+  heroPhotoShade: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(25,20,17,0.20)' },
+  christmasPhotoShade: { backgroundColor: 'rgba(13,39,31,0.32)' },
+  heroTruckBadge: { position: 'absolute', top: 10, left: 12, paddingHorizontal: 7, paddingVertical: 5, backgroundColor: 'rgba(20,27,24,0.70)', borderRadius: 8 },
+  heroTruckBadgeText: { color: '#FFFFFF', fontWeight: '900', fontSize: 8, letterSpacing: 0.8 },
+  heroAction: { zIndex: 2, minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 11, backgroundColor: '#FFFFFF', borderRadius: 11 },
+  heroActionText: { color: '#382419', fontWeight: '900', fontSize: 11 },
+  christmasHeroAction: { backgroundColor: '#FFF1CC' },
+  snowflake: { position: 'absolute', zIndex: 2 },
+  holidayEyebrow: { color: '#F9DFA3' },
+  holidayTitle: { color: '#FFF4DB' },
+  holidaySubtitle: { color: '#D8EBDF' },
+  trukuDiscover: { borderRadius: 23, backgroundColor: '#FFE9D1', padding: 15, gap: 13, borderWidth: 1, borderColor: '#F5D7B7' },
+  trukuDiscoverHoliday: { backgroundColor: '#184F40', borderColor: '#36715C' },
+  trukuDiscoverHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end' },
+  trukuDiscoverEyebrow: { color: '#C75F27', fontSize: 8, letterSpacing: 1.6, fontWeight: '900' },
+  trukuDiscoverEyebrowHoliday: { color: '#F9DFA3' },
+  trukuDiscoverTitle: { marginTop: 4, color: '#352014', fontSize: 18, letterSpacing: -0.5, fontWeight: '900' },
+  trukuDiscoverTitleHoliday: { color: '#FFFFFF' },
+  trukuDiscoverNumber: { color: '#8E6350', fontSize: 9, fontWeight: '900', letterSpacing: 0.8 },
+  trukuDiscoverGrid: { flexDirection: 'row', gap: 8 },
+  trukuDiscoverCard: { flex: 1, minWidth: 0, alignItems: 'center', justifyContent: 'center', minHeight: 112, borderRadius: 16, backgroundColor: 'rgba(255,255,255,0.74)', paddingVertical: 7 },
+  trukuDiscoverCardHoliday: { backgroundColor: 'rgba(239,249,236,0.15)' },
+  trukuDiscoverImage: { width: 77, height: 77 },
+  trukuDiscoverLabel: { color: '#452A1B', marginTop: 3, fontSize: 10, fontWeight: '900' },
+  editorialTruku: { position: 'absolute', right: 16, bottom: 16, width: 100, height: 113, zIndex: 2 },
+
 })

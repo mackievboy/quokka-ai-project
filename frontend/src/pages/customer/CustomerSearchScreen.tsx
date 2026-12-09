@@ -10,6 +10,7 @@ import { categories, foodTrucks } from '../../api/mockData'
 import type { FoodTruck } from '../../api/models'
 import { premiumPhotography } from '../../assets/premium/mockPhotography'
 import { trukuAssets } from '../../assets/truku'
+import { useSeasonalTheme } from '../../features/seasonal/SeasonalTheme'
 import { StatusView } from '../../components/StatusView'
 import { useAppState } from '../../hooks/useAppState'
 import type { RootStackParamList } from '../../navigation/types'
@@ -57,6 +58,7 @@ export function CustomerSearchScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
   const route = useRoute()
   const { width } = useWindowDimensions()
+  const { season } = useSeasonalTheme()
   const compact = width < 360
   const params = route.params as RootStackParamList['CustomerSearch']
   const initial = categories.find((item) => item === params?.initialCategory) ?? '전체'
@@ -76,14 +78,14 @@ export function CustomerSearchScreen() {
         <Pressable accessibilityRole="button" accessibilityLabel="지도에서 푸드트럭 찾기" onPress={() => navigation.navigate('CustomerTabs', { screen: 'CustomerMap' })} style={styles.mapIcon}><MaterialCommunityIcons name="map-outline" size={24} color={P.ink} /></Pressable>
       </View>
 
-      <View style={[styles.hero, compact && styles.heroCompact]}>
-        <View style={styles.heroOrb} />
+      <View style={[styles.hero, compact && styles.heroCompact, season === 'christmas' && styles.holidaySearchHero]}>
+        {season === 'christmas' ? <MaterialCommunityIcons name="snowflake" size={28} color="#DCEEE4" style={styles.searchSnowflake} /> : null}
         <View style={styles.heroCopy}>
-          <Text style={styles.eyebrow}>FIND YOUR LITTLE JOY</Text>
-          <Text style={[styles.heroTitle, compact && styles.heroTitleCompact]}>오늘은 어디서{'\n'}뭐 먹을까?</Text>
-          <Text style={styles.heroDescription}>골목의 맛있는 발견,{'\n'}트쿠와 함께 찾아봐!</Text>
+          <Text style={[styles.eyebrow, season === 'christmas' && styles.holidaySearchText]}>{season === 'christmas' ? 'TRUKU HOLIDAY DISCOVERY' : 'FIND YOUR LITTLE JOY'}</Text>
+          <Text style={[styles.heroTitle, compact && styles.heroTitleCompact, season === 'christmas' && styles.holidaySearchText]}>{season === 'christmas' ? <>겨울엔 어디서{'\n'}뭐 먹을까?</> : <>오늘은 어디서{'\n'}뭐 먹을까?</>}</Text>
+          <Text style={[styles.heroDescription, season === 'christmas' && styles.holidaySearchText]}>골목의 맛있는 발견,{'\n'}트쿠와 함께 찾아봐!</Text>
         </View>
-        <Image accessibilityLabel="트럭세권 공식 트쿠" source={trukuAssets.standard.fullbody} resizeMode="contain" style={[styles.mascot, compact && styles.mascotCompact]} />
+        <Image accessibilityLabel="트럭세권 공식 트쿠" source={trukuAssets[season].fullbody} resizeMode="contain" style={[styles.mascot, compact && styles.mascotCompact]} />
       </View>
 
       <View style={styles.searchBox}>
@@ -117,6 +119,9 @@ export function CustomerSearchScreen() {
 }
 
 const styles = StyleSheet.create({
+  holidaySearchHero: { backgroundColor: '#174E3E' },
+  holidaySearchText: { color: '#FFF6E8' },
+  searchSnowflake: { position: 'absolute', top: 17, right: 20 },
   safe: { flex:1, backgroundColor:P.ivory },
   content: { gap:17, paddingHorizontal:18, paddingBottom:40 },
   top: { minHeight:55, flexDirection:'row', alignItems:'center', justifyContent:'space-between', gap:8 },

@@ -21,7 +21,12 @@ for (const screen of screens) {
 }
 
 const home = read(screens[0])
-assert.match(home, /trukuAssets\.standard\.fullbody/, 'home should render the approved official Truku hero')
+assert.match(home, /trukuAssets\.standard\.fullbody/, 'home should render official normal Truku')
+assert.match(home, /trukuAssets\.christmas\.fullbody/, 'Christmas needs the actual Santa Truku')
+assert.match(home, /quokka-foodtruck-hero\.png/, 'home should show the virtual food truck image')
+assert.match(home, /trukuDiscoverGrid/, 'Truku should animate the middle of the home')
+const visibleHero = home.slice(home.indexOf('      <View style={[styles.hero'), home.indexOf('      <Pressable\n        accessibilityRole="button"\n        accessibilityLabel="음식 메뉴 푸드트럭 검색"'))
+assert.doesNotMatch(visibleHero, /heroCircle|heroSun|heroCurve/, 'the rejected hero circles must stay removed')
 assert.match(home, /premiumPhotography\.truck/, 'home should retain photo-led virtual food-truck cards')
 assert.match(home, /MOCK/, 'home must label the demo data boundary')
 assert.match(home, /useSeasonalTheme/, 'home should support the optional holiday visual mode')

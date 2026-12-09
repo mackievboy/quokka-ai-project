@@ -4,10 +4,12 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { StatusBar } from 'expo-status-bar'
 import * as Location from 'expo-location'
 import { useMemo, useState } from 'react'
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
+import { Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { foodTrucks } from '../../api/mockData'
+import { trukuAssets } from '../../assets/truku'
+import { useSeasonalTheme } from '../../features/seasonal/SeasonalTheme'
 import { PremiumTruckCard } from '../../components/customer/PremiumTruckCard'
 import { resolveMapProvider } from '../../features/map/provider'
 import type { RootStackParamList } from '../../navigation/types'
@@ -23,6 +25,7 @@ const pinPositions = [
 
 export function CustomerMapScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
+  const { season } = useSeasonalTheme()
   const [locationState, setLocationState] = useState<LocationState>('idle')
   const [region, setRegion] = useState('성수동')
   const [layers, setLayers] = useState(false)
@@ -82,6 +85,7 @@ export function CustomerMapScreen() {
           <View style={styles.handle} />
           <View style={styles.panelHeader}>
             <View><Text style={styles.panelEyebrow}>NEAR {region || '지역 미지정'}</Text><Text style={styles.panelTitle}>주변 푸드트럭 {foodTrucks.length}곳</Text></View>
+            <Image accessibilityLabel="길 찾는 트쿠" source={season === 'christmas' ? trukuAssets.christmas.actions[5].source : trukuAssets.standard.actions[4].source} resizeMode="contain" style={styles.mapTruku} />
             <Text style={styles.demoText}>DEMO</Text>
           </View>
           <Text accessibilityLiveRegion="polite" style={styles.providerNotice}>{locationMessage}</Text>
@@ -93,6 +97,7 @@ export function CustomerMapScreen() {
 }
 
 const styles = StyleSheet.create({
+  mapTruku: { width: 50, height: 50 },
   screen: { flex: 1, backgroundColor: premiumColors.canvas },
   map: { flex: 1, overflow: 'hidden', backgroundColor: '#ECE9E1' },
   mapAlternate: { backgroundColor: '#E8ECE7' },
