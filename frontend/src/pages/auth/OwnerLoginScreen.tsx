@@ -1,6 +1,6 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useEffect, useRef, useState } from 'react'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
@@ -65,7 +65,7 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
   }
 
   return (
-    <SafeAreaView style={styles.screen}>
+    <SafeAreaView style={styles.screen}><ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scrollContent}>
       <View style={styles.visual}><TrukuIllustration mood="hello" size={210} /></View>
       <View style={styles.copy}>
         <Text style={styles.eyebrow}>간편 로그인</Text>
@@ -90,19 +90,20 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
         <Text style={styles.mock}>1차 지원 대상은 카카오입니다. 실제 OAuth는 연결되지 않았으며 버튼을 누르면 계정별 상태가 분리된 Mock 일반 계정으로 진행합니다.</Text>
       </View>
       <Pressable accessibilityRole="button" onPress={continueAsGuest}><Text style={styles.customer}>로그인 없이 계속 둘러보기</Text></Pressable>
-    </SafeAreaView>
+    </ScrollView></SafeAreaView>
   )
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, padding: spacing.xl, backgroundColor: colors.background },
-  visual: { height: 210, alignItems: 'center', justifyContent: 'flex-end', marginTop: spacing.md, overflow: 'hidden', borderRadius: radius.lg, backgroundColor: colors.orangeSoft },
+  screen: { flex: 1, backgroundColor: '#FFF8F1' },
+  scrollContent: { flexGrow: 1, padding: 22, paddingBottom: 32 },
+  visual: { height: 202, alignItems: 'center', justifyContent: 'flex-end', marginTop: 8, overflow: 'hidden', borderRadius: 27, backgroundColor: '#FFE2BD', borderWidth: 1, borderColor: '#F2D7B8' },
   copy: { marginTop: spacing.xl },
   eyebrow: { color: colors.orange, fontSize: 12, fontWeight: '900' },
-  title: { color: colors.brown, marginTop: spacing.sm, fontSize: 29, lineHeight: 36, fontWeight: '900' },
+  title: { color: '#35241B', marginTop: 8, fontSize: 27, lineHeight: 35, fontWeight: '900', letterSpacing: -1.0 },
   description: { color: colors.brownSoft, marginTop: spacing.md, fontSize: 14 },
   buttons: { gap: spacing.sm, marginTop: spacing.xl },
-  provider: { minHeight: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.sm, borderWidth: 1, borderColor: colors.line, borderRadius: radius.md },
+  provider: { minHeight: 54, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.sm, borderWidth: 1, borderColor: '#EDDACB', borderRadius: 17 },
   kakao: { backgroundColor: '#FEE500' },
   disabledAction: { opacity: 0.65 },
   providerText: { color: colors.brown, fontSize: 14, fontWeight: '900' },
@@ -112,7 +113,7 @@ const styles = StyleSheet.create({
   error: { color: colors.danger, marginTop: spacing.sm, fontSize: 11, textAlign: 'center' },
   devActions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: spacing.lg, marginTop: spacing.sm },
   devLink: { color: colors.brownSoft, fontSize: 10, textDecorationLine: 'underline' },
-  mockBox: { marginTop: spacing.md, padding: spacing.md, borderRadius: radius.md, backgroundColor: colors.orangeSoft },
+  mockBox: { marginTop: spacing.md, padding: 15, borderRadius: 17, backgroundColor: '#FFF0DF' },
   mockTitle: { color: colors.brown, fontSize: 11, fontWeight: '900', textAlign: 'center' },
   mock: { color: colors.brownSoft, marginTop: 4, fontSize: 10, lineHeight: 15, textAlign: 'center' },
   customer: { color: colors.orange, marginTop: spacing.lg, fontSize: 13, fontWeight: '800', textAlign: 'center' },
