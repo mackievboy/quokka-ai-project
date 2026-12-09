@@ -21,8 +21,10 @@ for (const screen of screens) {
 }
 
 const home = read(screens[0])
-assert.match(home, /premiumPhotography\.hero/, 'home should render the approved photo-led hero direction')
-assert.match(home, /PHOTO · MOCK CONTENT/, 'home must label the demo photo/data boundary')
+assert.match(home, /trukuAssets\.standard\.fullbody/, 'home should use the official Truku hero')
+assert.match(home, /premiumPhotography\.truck\(/, 'home should show approved food photography in truck cards')
+assert.match(home, /MOCK/, 'home must label fixture media and data')
+assert.match(home, /실제 위치와 영업 여부를 의미하지 않아/, 'home must distinguish demo location and opening status')
 
 const detail = read(screens[3])
 assert.match(detail, /Backend 연동 후 실제 일정이 표시됩니다/, 'detail must not invent operating schedules')
