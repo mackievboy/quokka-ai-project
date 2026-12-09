@@ -80,10 +80,10 @@ WHERE n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
   AND c.relkind IN ('r','p','v','m','f') LIMIT 10001
 """
 
-# Image requests audit twice within one cumulative DB budget. Preserve the
-# separate identity gate, then collect bounded role/metadata rows in one trip.
-# Metadata is produced only for the exact, unprivileged image LOGIN/group pair.
-IMAGE_ROLES_METADATA_SQL = f"""
+# Preserve the separate identity/context gate, then collect bounded role and
+# metadata rows in one trip for either reader. Metadata is produced only for
+# the caller's exact, unprivileged LOGIN/group pair; no audit result is cached.
+ROLES_METADATA_SQL = f"""
 WITH audited_roles AS MATERIALIZED ({ROLES_SQL}),
 role_gate AS MATERIALIZED (
     SELECT count(*) = 2 AND COALESCE(bool_and(
@@ -133,10 +133,9 @@ async def audit_public_reader(connection, *, thumbnails=False):
 async def audit_thumbnail_reader(connection):
     return await _audit_reader(connection, "quokka_public_image_reader", "quokka_public_image_read", {
         "stores": frozenset({"id", "thumbnail_asset_id"}),
-        "image_assets": frozenset({"id","store_id","object_key","content_type","byte_length","sha256"})},
-        image_metadata=True)
+        "image_assets": frozenset({"id","store_id","object_key","content_type","byte_length","sha256"})})
 
-async def _audit_reader(connection, reader, group, allowed_columns, *, image_metadata=False) -> RoleAudit:
+async def _audit_reader(connection, reader, group, allowed_columns) -> RoleAudit:
     """Caller owns a verified-TLS, repeatable-read, read-only transaction."""
     identity = await connection.fetchrow(IDENTITY_SQL)
     findings = set()
@@ -145,12 +144,8 @@ async def _audit_reader(connection, reader, group, allowed_columns, *, image_met
         return RoleAudit(("RESTRICTED_LOGIN_REQUIRED",))
     if not identity["read_only"] or not identity["row_security"]:
         return RoleAudit(("READ_ONLY_RLS_CONTEXT_REQUIRED",))
-    combined = None
-    if image_metadata:
-        combined = await connection.fetchrow(IMAGE_ROLES_METADATA_SQL, reader, group)
-        roles = json.loads(combined["roles"])
-    else:
-        roles = await connection.fetch(ROLES_SQL)
+    combined = await connection.fetchrow(ROLES_METADATA_SQL, reader, group)
+    roles = json.loads(combined["roles"])
     if len(roles) > MAX_METADATA_ROWS:
         return RoleAudit(("METADATA_LIMIT_EXCEEDED",))
     if {r["rolname"] for r in roles} != {reader, group}:
@@ -162,20 +157,12 @@ async def _audit_reader(connection, reader, group, allowed_columns, *, image_met
             findings.add("UNEXPECTED_LOGIN_ATTRIBUTE")
     if findings:
         return RoleAudit(tuple(sorted(findings)))
-    if image_metadata:
-        metadata = json.loads(combined["metadata"])
-        if metadata["schema_create_allowed"]:
-            findings.add("SCHEMA_CREATE_ALLOWED")
-        if metadata["owns_objects"]:
-            findings.add("OBJECT_OWNERSHIP")
-        columns, tables = metadata["columns"], metadata["tables"]
-    else:
-        if await connection.fetch(SCHEMAS_SQL):
-            findings.add("SCHEMA_CREATE_ALLOWED")
-        if await connection.fetchval(OWNERSHIP_SQL):
-            findings.add("OBJECT_OWNERSHIP")
-        columns = await connection.fetch(COLUMNS_SQL)
-        tables = await connection.fetch(TABLES_SQL)
+    metadata = json.loads(combined["metadata"])
+    if metadata["schema_create_allowed"]:
+        findings.add("SCHEMA_CREATE_ALLOWED")
+    if metadata["owns_objects"]:
+        findings.add("OBJECT_OWNERSHIP")
+    columns, tables = metadata["columns"], metadata["tables"]
     if len(columns) > MAX_METADATA_ROWS or len(tables) > MAX_METADATA_ROWS:
         return RoleAudit(("METADATA_LIMIT_EXCEEDED",))
     found = set()

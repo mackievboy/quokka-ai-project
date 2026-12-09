@@ -12,10 +12,10 @@ from unittest.mock import AsyncMock, patch
 
 import asyncpg
 
-from app.security.public_read_db import (ALLOWED_COLUMNS, COLUMNS_SQL, GROUP, IDENTITY_SQL,
-    IMAGE_ROLES_METADATA_SQL, OWNERSHIP_SQL, READER, ROLES_SQL, SCHEMAS_SQL, TABLES_SQL,
+from app.security.public_read_db import (ALLOWED_COLUMNS, GROUP, IDENTITY_SQL,
+    ROLES_METADATA_SQL, READER,
     audit_public_reader, audit_thumbnail_reader,
-    matches_development_project, verify_fixture_visibility)
+    matches_development_project, thumbnail_columns, verify_fixture_visibility)
 
 
 class Savepoint:
@@ -27,117 +27,152 @@ class Savepoint:
 
 
 class MetadataConnection:
-    def __init__(self):
+    def __init__(self, *, thumbnails=False):
         self.calls = []
+        self.reader, self.group = READER, GROUP
         self.identity = dict(current_role=READER, session_role=READER, read_only=True, row_security=True)
         self.roles = [dict(rolname=name, rolsuper=False, rolbypassrls=False, rolcreaterole=False,
             rolcreatedb=False, rolreplication=False, rolcanlogin=name == READER) for name in (READER, GROUP)]
+        allowed = thumbnail_columns() if thumbnails else ALLOWED_COLUMNS
         self.columns = [dict(schema_name="public", table_name=table, column_name=column,
-            can_read=True, can_write=False) for table, columns in ALLOWED_COLUMNS.items() for column in columns]
+            can_read=True, can_write=False) for table, columns in allowed.items() for column in columns]
         self.tables = [dict(schema_name="public", table_name=table, relkind="r",
             relrowsecurity=True, relforcerowsecurity=True, table_select=False, can_write=False)
-            for table in ALLOWED_COLUMNS]
+            for table in allowed]
         self.schemas = []
         self.owns = False
 
-    async def fetchrow(self, query):
+    async def fetchrow(self, query, *args):
         self.calls.append(query)
-        assert query == IDENTITY_SQL
-        return self.identity
-
-    async def fetch(self, query):
-        self.calls.append(query)
-        return {ROLES_SQL: self.roles, SCHEMAS_SQL: self.schemas,
-                COLUMNS_SQL: self.columns, TABLES_SQL: self.tables}[query]
-
-    async def fetchval(self, query):
-        self.calls.append(query)
-        assert query == OWNERSHIP_SQL
-        return self.owns
+        if query == IDENTITY_SQL:
+            assert not args
+            return self.identity
+        assert query == ROLES_METADATA_SQL and args == (self.reader, self.group)
+        allowed = (len(self.roles) == 2 and {r["rolname"] for r in self.roles} == {self.reader, self.group}
+            and all(not any(r[k] for k in ("rolsuper", "rolbypassrls", "rolcreaterole", "rolcreatedb", "rolreplication"))
+                    and r["rolcanlogin"] == (r["rolname"] == self.reader) for r in self.roles))
+        return {"roles": json.dumps(self.roles), "metadata": json.dumps(dict(
+            schema_create_allowed=bool(self.schemas), owns_objects=self.owns,
+            columns=self.columns, tables=self.tables)) if allowed else None}
 
 
 class PublicReadRoleAuditTests(unittest.IsolatedAsyncioTestCase):
+    def connection(self):
+        return MetadataConnection()
+
+    async def audit(self, connection):
+        return await audit_public_reader(connection)
+
     async def test_restricted_role_with_exact_column_grants_passes_preflight(self):
-        self.assertTrue((await audit_public_reader(MetadataConnection())).passed)
+        self.assertTrue((await self.audit(self.connection())).passed)
 
     async def test_admin_or_set_role_session_is_rejected_before_object_inspection(self):
         for current, session in (("postgres", "postgres"), (READER, "postgres"), (GROUP, READER)):
-            connection = MetadataConnection()
+            connection = self.connection()
             connection.identity.update(current_role=current, session_role=session)
-            result = await audit_public_reader(connection)
+            result = await self.audit(connection)
             self.assertEqual(result.findings, ("RESTRICTED_LOGIN_REQUIRED",))
             self.assertEqual(connection.calls, [IDENTITY_SQL])
 
     async def test_disabled_read_only_or_rls_context_is_rejected(self):
         for flag in ("read_only", "row_security"):
-            connection = MetadataConnection()
+            connection = self.connection()
             connection.identity[flag] = False
-            self.assertFalse((await audit_public_reader(connection)).passed)
+            self.assertFalse((await self.audit(connection)).passed)
             self.assertEqual(connection.calls, [IDENTITY_SQL])
 
     async def test_direct_or_inherited_privileged_attributes_are_rejected(self):
         for index in (0, 1):
             for flag in ("rolsuper", "rolbypassrls", "rolcreaterole", "rolcreatedb", "rolreplication"):
-                connection = MetadataConnection()
+                connection = self.connection()
                 connection.roles[index][flag] = True
-                self.assertIn("PRIVILEGED_ROLE", (await audit_public_reader(connection)).findings)
-                self.assertNotIn(COLUMNS_SQL, connection.calls)
+                self.assertIn("PRIVILEGED_ROLE", (await self.audit(connection)).findings)
+                self.assertEqual(connection.calls, [IDENTITY_SQL, ROLES_METADATA_SQL])
 
     async def test_membership_allows_no_other_set_role_path(self):
-        connection = MetadataConnection()
+        connection = self.connection()
         connection.roles.append({**connection.roles[1], "rolname": "pg_read_all_data"})
-        result = await audit_public_reader(connection)
+        result = await self.audit(connection)
         self.assertIn("UNEXPECTED_ROLE_MEMBERSHIP", result.findings)
 
     async def test_group_cannot_be_a_login_role(self):
-        connection = MetadataConnection()
+        connection = self.connection()
         connection.roles[1]["rolcanlogin"] = True
-        self.assertIn("UNEXPECTED_LOGIN_ATTRIBUTE", (await audit_public_reader(connection)).findings)
+        self.assertIn("UNEXPECTED_LOGIN_ATTRIBUTE", (await self.audit(connection)).findings)
 
     async def test_effective_public_schema_create_or_ownership_is_rejected(self):
         for attribute, value, finding in (("schemas", [{"nspname": "public"}], "SCHEMA_CREATE_ALLOWED"),
                                            ("owns", True, "OBJECT_OWNERSHIP")):
-            connection = MetadataConnection()
+            connection = self.connection()
             setattr(connection, attribute, value)
-            self.assertIn(finding, (await audit_public_reader(connection)).findings)
+            self.assertIn(finding, (await self.audit(connection)).findings)
 
     async def test_private_column_and_unrelated_schema_access_are_rejected(self):
         for schema, table, column in (("public", "stores", "is_public_eligible"),
                                       ("auth", "users", "id")):
-            connection = MetadataConnection()
+            connection = self.connection()
             connection.columns.append(dict(schema_name=schema, table_name=table,
                 column_name=column, can_read=True, can_write=False))
-            self.assertIn("UNEXPECTED_COLUMN_READ", (await audit_public_reader(connection)).findings)
+            self.assertIn("UNEXPECTED_COLUMN_READ", (await self.audit(connection)).findings)
 
     async def test_table_wide_select_is_rejected_even_when_current_columns_match(self):
-        connection = MetadataConnection()
+        connection = self.connection()
         connection.tables[0]["table_select"] = True
-        self.assertIn("TABLE_WIDE_SELECT_ALLOWED", (await audit_public_reader(connection)).findings)
+        self.assertIn("TABLE_WIDE_SELECT_ALLOWED", (await self.audit(connection)).findings)
 
     async def test_column_or_table_write_privilege_is_rejected(self):
         for collection, finding in (("columns", "COLUMN_WRITE_ALLOWED"), ("tables", "TABLE_WRITE_ALLOWED")):
-            connection = MetadataConnection()
+            connection = self.connection()
             getattr(connection, collection)[0]["can_write"] = True
-            self.assertIn(finding, (await audit_public_reader(connection)).findings)
+            self.assertIn(finding, (await self.audit(connection)).findings)
 
     async def test_missing_required_column_or_table_is_rejected(self):
-        connection = MetadataConnection()
+        connection = self.connection()
         connection.columns.pop()
-        self.assertIn("REQUIRED_COLUMN_READ_MISSING", (await audit_public_reader(connection)).findings)
-        connection = MetadataConnection()
+        self.assertIn("REQUIRED_COLUMN_READ_MISSING", (await self.audit(connection)).findings)
+        connection = self.connection()
         connection.tables.pop()
-        self.assertIn("REQUIRED_TABLE_MISSING", (await audit_public_reader(connection)).findings)
+        self.assertIn("REQUIRED_TABLE_MISSING", (await self.audit(connection)).findings)
 
     async def test_missing_rls_force_or_substituted_view_is_rejected(self):
         for attribute, value in (("relrowsecurity", False), ("relforcerowsecurity", False), ("relkind", "v")):
-            connection = MetadataConnection()
+            connection = self.connection()
             connection.tables[0][attribute] = value
-            self.assertIn("TABLE_RLS_REQUIRED", (await audit_public_reader(connection)).findings)
+            self.assertIn("TABLE_RLS_REQUIRED", (await self.audit(connection)).findings)
 
     async def test_metadata_scan_is_bounded(self):
-        connection = MetadataConnection()
+        connection = self.connection()
         connection.columns *= 10001
-        self.assertEqual((await audit_public_reader(connection)).findings, ("METADATA_LIMIT_EXCEEDED",))
+        self.assertEqual((await self.audit(connection)).findings, ("METADATA_LIMIT_EXCEEDED",))
+
+
+class PublicThumbnailRoleAuditTests(PublicReadRoleAuditTests):
+    def connection(self):
+        return MetadataConnection(thumbnails=True)
+
+    async def audit(self, connection):
+        return await audit_public_reader(connection, thumbnails=True)
+
+    async def test_thumbnail_grants_are_required_and_not_accepted_by_legacy_mode(self):
+        connection = self.connection()
+        self.assertIn("UNEXPECTED_COLUMN_READ", (await audit_public_reader(connection)).findings)
+        for table, column in (("stores", "thumbnail_asset_id"), ("image_assets", "id"), ("image_assets", "store_id")):
+            connection = self.connection()
+            connection.columns = [row for row in connection.columns
+                                  if (row["table_name"], row["column_name"]) != (table, column)]
+            self.assertIn("REQUIRED_COLUMN_READ_MISSING", (await self.audit(connection)).findings)
+
+    async def test_permissions_are_rechecked_and_each_metadata_scan_is_bounded(self):
+        connection = self.connection()
+        self.assertTrue((await self.audit(connection)).passed)
+        connection.tables[0]["relforcerowsecurity"] = False
+        self.assertIn("TABLE_RLS_REQUIRED", (await self.audit(connection)).findings)
+        self.assertEqual(connection.calls, [IDENTITY_SQL, ROLES_METADATA_SQL] * 2)
+        for collection in ("roles", "columns", "tables"):
+            connection = self.connection()
+            rows = getattr(connection, collection)
+            setattr(connection, collection, [rows[0]] * 10001)
+            self.assertEqual((await self.audit(connection)).findings, ("METADATA_LIMIT_EXCEEDED",))
 
 
 class ImageMetadataConnection(MetadataConnection):
@@ -152,28 +187,16 @@ class ImageMetadataConnection(MetadataConnection):
             can_read=True, can_write=False) for table, columns in allowed.items() for column in columns]
         self.tables = [{**self.tables[0], "table_name": name} for name in allowed]
 
-    async def fetchrow(self, query, *args):
-        self.calls.append(query)
-        if query == IDENTITY_SQL:
-            assert not args
-            return self.identity
-        assert query == IMAGE_ROLES_METADATA_SQL and args == (self.reader, self.group)
-        allowed = (len(self.roles) == 2 and {r["rolname"] for r in self.roles} == {self.reader, self.group}
-            and all(not any(r[k] for k in ("rolsuper", "rolbypassrls", "rolcreaterole", "rolcreatedb", "rolreplication"))
-                    and r["rolcanlogin"] == (r["rolname"] == self.reader) for r in self.roles))
-        return {"roles": json.dumps(self.roles), "metadata": json.dumps(dict(
-            schema_create_allowed=bool(self.schemas), owns_objects=self.owns,
-            columns=self.columns, tables=self.tables)) if allowed else None}
-
 
 class ImageRoleAuditTests(unittest.IsolatedAsyncioTestCase):
-    async def test_two_image_audit_queries_and_unchanged_public_audit_path(self):
+    async def test_two_queries_for_each_reader_and_thumbnail_mode(self):
         connection = ImageMetadataConnection()
         self.assertTrue((await audit_thumbnail_reader(connection)).passed)
-        self.assertEqual(connection.calls, [IDENTITY_SQL, IMAGE_ROLES_METADATA_SQL])
-        public = MetadataConnection()
-        self.assertTrue((await audit_public_reader(public)).passed)
-        self.assertEqual(public.calls, [IDENTITY_SQL, ROLES_SQL, SCHEMAS_SQL, OWNERSHIP_SQL, COLUMNS_SQL, TABLES_SQL])
+        self.assertEqual(connection.calls, [IDENTITY_SQL, ROLES_METADATA_SQL])
+        for thumbnails in (False, True):
+            public = MetadataConnection(thumbnails=thumbnails)
+            self.assertTrue((await audit_public_reader(public, thumbnails=thumbnails)).passed)
+            self.assertEqual(public.calls, [IDENTITY_SQL, ROLES_METADATA_SQL])
 
     async def test_identity_and_transaction_context_reject_before_combined_query(self):
         for values in (dict(current_role="postgres", session_role="postgres"),
@@ -220,7 +243,7 @@ class ImageRoleAuditTests(unittest.IsolatedAsyncioTestCase):
             rows = getattr(connection, collection)
             setattr(connection, collection, [rows[0]] * 10001)
             self.assertEqual((await audit_thumbnail_reader(connection)).findings, ("METADATA_LIMIT_EXCEEDED",))
-            self.assertEqual(connection.calls, [IDENTITY_SQL, IMAGE_ROLES_METADATA_SQL])
+            self.assertEqual(connection.calls, [IDENTITY_SQL, ROLES_METADATA_SQL])
 
     async def test_combined_missing_metadata_findings_are_sorted_and_fail_closed(self):
         connection = ImageMetadataConnection()
@@ -234,7 +257,7 @@ class ImageRoleAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await audit_thumbnail_reader(connection)).passed)
         connection.tables[0]["relforcerowsecurity"] = False
         self.assertIn("TABLE_RLS_REQUIRED", (await audit_thumbnail_reader(connection)).findings)
-        self.assertEqual(connection.calls, [IDENTITY_SQL, IMAGE_ROLES_METADATA_SQL] * 2)
+        self.assertEqual(connection.calls, [IDENTITY_SQL, ROLES_METADATA_SQL] * 2)
 
 
 class FixtureConnection:

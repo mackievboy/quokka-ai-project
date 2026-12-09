@@ -14,7 +14,7 @@ import httpx
 import test_public_read_postgres as launcher
 from app.main import create_app
 from app.core.cursor import CursorCodec
-from app.security.public_read_db import audit_public_reader, audit_thumbnail_reader, IMAGE_ROLES_METADATA_SQL
+from app.security.public_read_db import audit_public_reader, audit_thumbnail_reader, ROLES_METADATA_SQL
 from app.services.public_read_source import PublicReadRuntime
 from app.services.public_read_sql import SQLPublicReadSource
 from app.services.thumbnail_sql import SQLThumbnailRepository
@@ -47,7 +47,7 @@ async def rejected_sql(admin, sql, error_type):
         raise AssertionError("Expected SQL rejection did not occur")
 
 
-async def probe_factory(options, certificate, *, legacy=False, failure=None):
+async def probe_factory(options, certificate, *, legacy=False, failure=None, urls=False):
     """Real startup/pools/TLS/SQL/HTTP; only external R2 and project guard are faked."""
     from app import public_read_dev, thumbnail_dev
     from app.core.database import DatabaseConnectionError
@@ -66,7 +66,7 @@ async def probe_factory(options, certificate, *, legacy=False, failure=None):
         "DATABASE_CONNECT_TIMEOUT_SECONDS": "5", "DATABASE_COMMAND_TIMEOUT_SECONDS": "5",
         "PUBLIC_READ_CURSOR_KEY_BASE64": base64.b64encode(b"isolated-thumbnail-recovery-key-123").decode("ascii"),
         "PUBLIC_READ_CURSOR_ENVIRONMENT": "isolated-recovery", "PUBLIC_READ_CURSOR_KEY_VERSION": "v1",
-        "THUMBNAIL_URLS_ENABLED": "false",
+        "THUMBNAIL_URLS_ENABLED": "true" if urls else "false",
         "THUMBNAIL_PUBLIC_ORIGIN": "https://public.example.invalid",
         "R2_ENDPOINT": "https://" + "0" * 32 + ".r2.cloudflarestorage.com",
         "R2_BUCKET_NAME": "synthetic-development-bucket",
@@ -129,7 +129,10 @@ async def probe_factory(options, certificate, *, legacy=False, failure=None):
                             assert response.status_code == 200
                             assert response.headers["cache-control"] == "no-store"
                         detail = (await client.get(f"/stores/{SID}")).json()["item"]
-                        assert detail["thumbnail_url"] is None
+                        if urls:
+                            assert detail["thumbnail_url"].endswith(f"/stores/{SID}/thumbnails/{AID3}")
+                        else:
+                            assert detail["thumbnail_url"] is None
                         if legacy:
                             assert (await client.get(f"/stores/{SID}/thumbnails/{AID}")).status_code == 404
                             for path in ("/stores", f"/stores/{SID}/menus"):
@@ -270,32 +273,39 @@ async def check_fixture_and_recovery(admin, public_pool, options, certificate):
     await probe_factory(options, certificate)
     assert await admin.fetch("SELECT * FROM public.image_assets ORDER BY id") == before
     assert await admin.fetch("SELECT id,thumbnail_asset_id FROM public.stores ORDER BY id") == references
+    await admin.execute("UPDATE public.stores SET thumbnail_asset_id=$1 WHERE id=$2", AID3, SID)
+    await probe_factory(options, certificate, urls=True)
     print("PASS: checked-in JPEG registration atomicity/collision, revocation/null/private, retained tombstones", flush=True)
     print("PASS: real image-login/issuer-CA startup failures, closed pools, manual fallback -> legacy HTTP -> resume", flush=True)
 
 
-async def check_image_audit_guards(admin, image_pool):
+async def check_reader_audit_guards(admin, pool, *, image):
     """Local cluster only: prove the SQL role gate and metadata failures directly."""
+    reader = "quokka_public_image_reader" if image else "quokka_public_reader"
+    group = "quokka_public_image_read" if image else "quokka_public_read"
+    extra = "quokka_public_read" if image else "quokka_public_image_read"
+    column = "name" if image else "is_public_eligible"
+
     async def inspect():
-        async with image_pool.acquire() as connection:
-            async with connection.transaction(readonly=True):
-                row = await connection.fetchrow(IMAGE_ROLES_METADATA_SQL,
-                    "quokka_public_image_reader", "quokka_public_image_read")
-                audit = await audit_thumbnail_reader(connection)
+        async with pool.acquire() as connection:
+            async with connection.transaction(isolation="repeatable_read", readonly=True):
+                row = await connection.fetchrow(ROLES_METADATA_SQL, reader, group)
+                audit = (await audit_thumbnail_reader(connection) if image
+                         else await audit_public_reader(connection, thumbnails=True))
                 return row, audit
 
     try:
-        await admin.execute("ALTER ROLE quokka_public_image_read CREATEDB")
+        await admin.execute(f"ALTER ROLE {group} CREATEDB")
         row, audit = await inspect()
         assert row["metadata"] is None and "PRIVILEGED_ROLE" in audit.findings
     finally:
-        await admin.execute("ALTER ROLE quokka_public_image_read NOCREATEDB")
+        await admin.execute(f"ALTER ROLE {group} NOCREATEDB")
     try:
-        await admin.execute("GRANT quokka_public_read TO quokka_public_image_reader")
+        await admin.execute(f"GRANT {extra} TO {reader}")
         row, audit = await inspect()
         assert row["metadata"] is None and "UNEXPECTED_ROLE_MEMBERSHIP" in audit.findings
     finally:
-        await admin.execute("REVOKE quokka_public_read FROM quokka_public_image_reader")
+        await admin.execute(f"REVOKE {extra} FROM {reader}")
     try:
         await admin.execute("ALTER TABLE public.image_assets NO FORCE ROW LEVEL SECURITY")
         row, audit = await inspect()
@@ -303,14 +313,109 @@ async def check_image_audit_guards(admin, image_pool):
     finally:
         await admin.execute("ALTER TABLE public.image_assets FORCE ROW LEVEL SECURITY")
     try:
-        await admin.execute("GRANT SELECT(name) ON public.stores TO quokka_public_image_read")
+        await admin.execute(f"GRANT SELECT({column}) ON public.stores TO {group}")
         _, audit = await inspect()
         assert "UNEXPECTED_COLUMN_READ" in audit.findings
     finally:
-        await admin.execute("REVOKE SELECT(name) ON public.stores FROM quokka_public_image_read")
+        await admin.execute(f"REVOKE SELECT({column}) ON public.stores FROM {group}")
     _, audit = await inspect()
     assert audit.passed
-    print("PASS: combined image audit suppresses metadata for privileged/extra roles; RLS/column failures still reject", flush=True)
+    print(f"PASS: combined {'image' if image else 'JSON'} audit role gate and RLS/column failures", flush=True)
+
+
+async def check_json_roundtrips(admin, pool):
+    """Actual restricted-login SQL: five application queries per JSON request."""
+    calls = []
+
+    class Connection:
+        def __init__(self, connection):
+            self.connection = connection
+
+        def transaction(self, **kwargs):
+            return self.connection.transaction(**kwargs)
+
+        async def fetchrow(self, query, *args):
+            calls.append(query)
+            return await self.connection.fetchrow(query, *args)
+
+        async def fetch(self, query, *args):
+            calls.append(query)
+            return await self.connection.fetch(query, *args)
+
+        async def fetchval(self, query, *args):
+            calls.append(query)
+            return await self.connection.fetchval(query, *args)
+
+    class Pool:
+        @asynccontextmanager
+        async def acquire(self, **kwargs):
+            async with pool.acquire(**kwargs) as connection:
+                yield Connection(connection)
+
+    runtime = PublicReadRuntime(SQLPublicReadSource(Pool(), thumbnails=True),
+        CursorCodec(b"synthetic-json-roundtrip-key" * 2, "local", "v1", lambda: datetime.now(timezone.utc)),
+        thumbnail_origin="https://public.example.invalid")
+    assert runtime.source_timeout == 5
+    app = create_app(public_read_runtime=runtime)
+    expected = f"https://public.example.invalid/stores/{SID}/thumbnails/{AID}"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://public.example.invalid") as client:
+        for _ in range(3):
+            for path in ("/stores?limit=2", f"/stores/{SID}", f"/stores/{SID}/menus?limit=2"):
+                calls.clear()
+                response = await client.get(path)
+                assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+                assert len(calls) == 5
+                if "/menus" not in path:
+                    item = response.json()["item"] if path.endswith(str(SID)) else next(
+                        item for item in response.json()["items"] if item["id"] == str(SID))
+                    assert item["thumbnail_url"] == expected
+        detail, menus = await asyncio.gather(client.get(f"/stores/{SID}"), client.get(f"/stores/{SID}/menus"))
+        assert detail.status_code == menus.status_code == 200
+        assert detail.json()["item"]["thumbnail_url"] == expected
+        # Traverse real keyset pages with projected assets for both sort orders.
+        for sort in ("newest", "distance"):
+            cursor, seen = None, set()
+            for _ in range(200):
+                params = dict(limit=2, sort=sort)
+                if sort == "distance":
+                    params.update(latitude=37, longitude=127)
+                if cursor:
+                    params["cursor"] = cursor
+                response = await client.get("/stores", params=params)
+                assert response.status_code == 200
+                data = response.json()
+                ids = [item["id"] for item in data["items"]]
+                assert not seen.intersection(ids)
+                seen.update(ids)
+                cursor = data["next_cursor"]
+                if cursor is None:
+                    break
+            else:
+                raise AssertionError("Thumbnail keyset traversal did not terminate")
+            assert str(SID) in seen and str(OTHER) not in seen
+        # RLS must hide an asset even when the parent still points at it.
+        await admin.execute("UPDATE public.image_assets SET is_public_eligible=false WHERE id=$1", AID)
+        for path in ("/stores?limit=2", f"/stores/{SID}"):
+            response = await client.get(path)
+            assert response.status_code == 200
+            item = response.json()["item"] if path.endswith(str(SID)) else next(
+                item for item in response.json()["items"] if item["id"] == str(SID))
+            assert item["thumbnail_url"] is None
+        await admin.execute("UPDATE public.image_assets SET is_public_eligible=true WHERE id=$1", AID)
+        # Keep the former duplicate-reference failure behavior: an accidentally
+        # broadened local policy must not make the scalar projection pick a row.
+        try:
+            await admin.execute("CREATE POLICY synthetic_extra_thumbnail ON public.image_assets FOR SELECT "
+                                "TO quokka_public_read USING (store_id='00000000-0000-4000-8000-000000000001')")
+            for path in ("/stores?limit=2", f"/stores/{SID}"):
+                response = await client.get(path)
+                assert response.status_code == 503
+                assert response.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+                assert response.headers["cache-control"] == "no-store"
+        finally:
+            await admin.execute("DROP POLICY synthetic_extra_thumbnail ON public.image_assets")
+        assert (await client.get(f"/stores/{SID}")).json()["item"]["thumbnail_url"] == expected
+    print("PASS: JSON five-query bound, repeated 200/URLs, detail+menus concurrency, keyset pages, asset RLS/null and duplicate rejection at unchanged 5s", flush=True)
 
 
 async def run(port, password, certificate):
@@ -329,7 +434,8 @@ async def run(port, password, certificate):
         await admin.execute("ALTER ROLE quokka_public_image_reader PASSWORD '"+password+"'")
         public_pool=await asyncpg.create_pool(user="quokka_public_reader",min_size=0,max_size=1,**options)
         image_pool=await asyncpg.create_pool(user="quokka_public_image_reader",min_size=0,max_size=1,**options)
-        await check_image_audit_guards(admin, image_pool)
+        await check_reader_audit_guards(admin, image_pool, image=True)
+        await check_reader_audit_guards(admin, public_pool, image=False)
         async with public_pool.acquire() as conn:
             async with conn.transaction(readonly=True):
                 assert not (await audit_public_reader(conn)).passed
@@ -356,6 +462,7 @@ async def run(port, password, certificate):
             await admin.execute("INSERT INTO public.image_assets(id,store_id,content_type,byte_length,sha256,width,height,stored_at,is_public_eligible) "
                 "VALUES($1,$2,'image/jpeg',$3,$4,512,512,now(),true)",identity,store_id,len(BODY),hashlib.sha256(BODY).hexdigest())
         await admin.execute("UPDATE public.stores SET thumbnail_asset_id=$1 WHERE id=$2",AID,SID)
+        await check_json_roundtrips(admin, public_pool)
         try:
             async with admin.transaction():
                 await admin.execute("UPDATE public.stores SET thumbnail_asset_id=$1 WHERE id=$2",AID2,SID)

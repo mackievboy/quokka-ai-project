@@ -96,6 +96,16 @@ SELECT id,name,category_code,base_region_code,created_at,matching_menu_name,is_o
 FROM distances WHERE {continuation} ORDER BY {ordering} LIMIT $8::integer
 """
 
+# The scalar subquery returns only the current asset visible through asset RLS,
+# never stores.thumbnail_asset_id alone. No visible asset means NULL; multiple
+# visible assets fail with a cardinality error instead of picking one silently.
+# The input is an already bounded store page (or one detail row). Its explicit
+# outer ordering preserves the existing keyset order, including the extra row.
+THUMBNAIL_PAGE_SQL = """
+SELECT page.*, (SELECT a.id FROM public.image_assets a WHERE a.store_id = page.id) AS thumbnail_asset_id
+FROM ({query}) page ORDER BY {ordering}
+"""
+
 
 class SQLPublicReadSource:
     def __init__(self, pool, *, acquire_timeout=5.0, thumbnails=False):
@@ -145,7 +155,10 @@ class SQLPublicReadReader:
         if request.operation == "menus":
             self.parent_exists = await connection.fetchval("SELECT EXISTS(SELECT 1 FROM public.stores WHERE id = $1)", request.store_id)
         elif request.operation == "detail":
-            self.parent = await connection.fetchrow(f"SELECT {STORE_COLUMNS} FROM public.stores WHERE id = $1", request.store_id)
+            query = f"SELECT {STORE_COLUMNS} FROM public.stores WHERE id = $1"
+            if self.thumbnails:
+                query = THUMBNAIL_PAGE_SQL.format(query=query, ordering="id")
+            self.parent = await connection.fetchrow(query, request.store_id)
             self.parent_exists = self.parent is not None
 
     async def snapshot(self, position):
@@ -169,7 +182,10 @@ class SQLPublicReadReader:
                 timestamp, identity = None, position[2] if position else None
                 null_order, distance = position[:2] if position else (None, None)
                 arguments = (null_order, distance, UUID(identity) if identity else None)
-            rows = await self.connection.fetch(LIST_SQL.format(continuation=continuation, ordering=ordering),
+            sql = LIST_SQL.format(continuation=continuation, ordering=ordering)
+            if self.thumbnails:
+                sql = THUMBNAIL_PAGE_SQL.format(query=sql, ordering=ordering)
+            rows = await self.connection.fetch(sql,
                 request.now, query.q, query.category, enabled, query.open_now, query.latitude, query.longitude,
                 query.limit + 1, *arguments)
         else:
@@ -177,15 +193,6 @@ class SQLPublicReadReader:
         if not rows:
             return self.metadata
         identities = [r["id"] for r in rows]
-        thumbnails = {}
-        if self.thumbnails:
-            refs = await self.connection.fetch(
-                "SELECT id,store_id FROM public.image_assets WHERE store_id=ANY($1::uuid[]) LIMIT $2",
-                identities, len(identities) + 1)
-            for ref in refs:
-                if ref["store_id"] not in identities or ref["store_id"] in thumbnails:
-                    raise InvalidReadData("Invalid current thumbnail references.")
-                thumbnails[ref["store_id"]] = ref["id"]
         sessions = await self.connection.fetch(f"SELECT {SESSION_COLUMNS} FROM public.business_sessions WHERE store_id = ANY($1::uuid[]) ORDER BY store_id,start_at,id LIMIT $2",
             identities, SESSION_LIMIT + 1)
         if len(sessions) > SESSION_LIMIT:
@@ -201,7 +208,7 @@ class SQLPublicReadReader:
             store = Store(row["id"], row["name"], row["category_code"], row["created_at"],
                 tuple(grouped[row["id"]]), menus, row["base_region_code"],
                 description=row["description"] if request.operation == "detail" else None,
-                thumbnail_asset_id=thumbnails.get(row["id"]))
+                thumbnail_asset_id=row["thumbnail_asset_id"] if self.thumbnails else None)
             if request.operation == "list":
                 state = read_state(store, request.now)
                 location = state.location
