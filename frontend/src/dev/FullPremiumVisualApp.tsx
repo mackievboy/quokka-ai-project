@@ -49,7 +49,7 @@ export default function FullPremiumVisualApp() {
       <Stack.Screen name="OwnerDashboard" component={OwnerDashboardScreen} />
       <Stack.Screen name="OwnerMenu" component={MenuManagementScreen} />
       <Stack.Screen name="OwnerAdCreator" component={AdCreatorScreen} />
-      <Stack.Screen name="AdminDashboard" component={AdminDashboardScreen} />
+      <Stack.Screen name="AdminDashboard" component={AdminDashboardScreen as any} />
     </Stack.Navigator>
   </NavigationContainer></SeasonalThemeProvider></AppStateProvider></SafeAreaProvider>
 }
