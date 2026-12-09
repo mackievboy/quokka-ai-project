@@ -22,8 +22,8 @@ export function Chip({ label, onPress, selected }: ChipProps) {
 }
 
 const styles = StyleSheet.create({
-  chip: { paddingHorizontal: 14, paddingVertical: 9, borderRadius: radius.pill, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line },
+  chip: { minHeight: 39, justifyContent: 'center', paddingHorizontal: 16, paddingVertical: 9, borderRadius: radius.pill, backgroundColor: '#FFFEFB', borderWidth: 1, borderColor: '#ECDCCD' },
   selected: { backgroundColor: colors.orange, borderColor: colors.orange },
-  label: { color: colors.brownSoft, fontSize: 13, fontWeight: '800' },
+  label: { color: '#7B604F', fontSize: 12, fontWeight: '800' },
   selectedLabel: { color: colors.white },
 })
