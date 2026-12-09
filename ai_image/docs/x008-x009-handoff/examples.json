@@ -94,11 +94,11 @@
           "thumbnail": "pending"
         }
       },
-      "idempotency_scope": [
+      "idempotency_key_scope": [
         "authorized_owner_id",
-        "store_id",
-        "owner_input_version_sha256"
-      ]
+        "store_id"
+      ],
+      "dedupe_check": "compare_normalized_input_fingerprint"
     },
     "cancel": {
       "request": {
@@ -116,7 +116,9 @@
         "job_id": "shrimp-demo",
         "channel": "landing",
         "failed_attempt_id": "attempt-1",
-        "authorization_scope": "authenticated_owner_and_store"
+        "authorization_scope": "authenticated_owner_and_store",
+        "revision": 1,
+        "expected_channel_state": "failed"
       },
       "response": {
         "job_id": "shrimp-demo",
@@ -185,5 +187,16 @@
     "byte_length": 85681,
     "sha256": "20451686a4848d725feafbcef4d1bf0ae5429b92c63f814ec898e742d01a5ede",
     "storage_state": "not_uploaded"
+  },
+  "backend_asset_link_proposal": {
+    "key_scope": [
+      "store_id",
+      "job_id",
+      "channel",
+      "revision",
+      "attempt"
+    ],
+    "authorized_retrieval": true,
+    "completed_render_does_not_imply_storage_verification": true
   }
 }
