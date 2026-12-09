@@ -62,7 +62,7 @@ function Snowfall() {
           position: 'absolute', left: left + '%', top, color: '#FFFFFF', opacity: 0.67,
           fontSize: size, textShadowColor: '#FFFFFF88', textShadowRadius: 4,
           transform: [{ translateY: progress.interpolate({ inputRange: [0, 1], outputRange: [0, 125 + (index % 4) * 27] }) }],
-        }}>✦</Animated.Text>
+        }}>❄</Animated.Text>
       ))}
     </View>
   )
@@ -164,7 +164,7 @@ export function CustomerHomeScreen() {
         </View>
 
         <Pressable accessibilityRole="button" accessibilityLabel="주변 푸드트럭 지도 열기" onPress={openMap} style={styles.truckStage}>
-          <ImageBackground source={require('../../assets/quokka-foodtruck-hero.png')} resizeMode="cover" style={styles.heroTruckImage} imageStyle={styles.heroTruckImageRadius}>
+          <ImageBackground source={premiumPhotography.hero} resizeMode="cover" style={styles.heroTruckImage} imageStyle={styles.heroTruckImageRadius}>
             <View style={[styles.heroTruckTint, winter && styles.heroTruckTintWinter]} />
             <View style={styles.truckPhotoFlag}><MaterialCommunityIcons name="truck-outline" size={14} color="#FFFFFF" /><Text style={styles.truckPhotoFlagText}>CONCEPT TRUCK · MOCK</Text></View>
             <View style={styles.truckPhotoBottom}>
@@ -266,7 +266,7 @@ const styles = StyleSheet.create({
   winterRibbonText: { color: '#E6C18D', fontSize: 9, fontWeight: '900', letterSpacing: 1.2 },
   hero: { overflow: 'hidden', borderRadius: 25, padding: 13, borderWidth: 1, borderColor: '#EED4B9', backgroundColor: '#FFE7C7', ...premiumShadow },
   christmasHero: { borderColor: '#9A7855', backgroundColor: '#285749' },
-  snowLayer: { ...StyleSheet.absoluteFill, zIndex: 1, overflow: 'hidden' },
+  snowLayer: { ...StyleSheet.absoluteFill, zIndex: 4, overflow: 'hidden' },
   heroTop: { height: 157, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', position: 'relative' },
   heroCopy: { flex: 1, minWidth: 0, paddingLeft: 4, zIndex: 2 },
   heroEyebrow: { color: '#B95320', fontSize: 8, fontWeight: '900', letterSpacing: 1.3 },
