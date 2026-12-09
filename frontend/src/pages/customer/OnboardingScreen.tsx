@@ -39,7 +39,7 @@ export function OnboardingScreen({ navigation }: Props) {
 
   return (
     <SafeAreaView style={styles.screen}>
-      <View style={styles.skipRow}><Text style={styles.skip} onPress={finish}>건너뛰기</Text></View>
+      <View style={styles.skipRow}><Text style={styles.winterLabel}>❄ WINTER STREET · 2026</Text><Text style={styles.skip} onPress={finish}>건너뛰기</Text></View>
       <View style={styles.visual}><TrukuIllustration mood={slides[page]?.mood ?? 'hello'} size={280} /></View>
       <ScrollView ref={scrollRef} horizontal pagingEnabled showsHorizontalScrollIndicator={false} scrollEnabled onMomentumScrollEnd={(event) => setPage(Math.round(event.nativeEvent.contentOffset.x / width))} style={styles.slides}>
         {slides.map((slide) => <View key={slide.title} style={[styles.copy, { width: width - spacing.lg * 2 }]}><Text style={styles.eyebrow}>{slide.eyebrow}</Text><Text style={styles.title}>{slide.title}</Text><Text style={styles.description}>{slide.description}</Text></View>)}
@@ -52,9 +52,10 @@ export function OnboardingScreen({ navigation }: Props) {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, padding: spacing.lg, backgroundColor: colors.background },
-  skipRow: { alignItems: 'flex-end' },
+  skipRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  winterLabel: { color: '#B65A43', fontSize: 10, fontWeight: '900', letterSpacing: 0.5 },
   skip: { color: colors.brownSoft, fontSize: 13, fontWeight: '700' },
-  visual: { flex: 1, minHeight: 280, alignItems: 'center', justifyContent: 'flex-end', marginVertical: spacing.lg, overflow: 'hidden', borderRadius: 28, borderWidth: 1, borderColor: '#F2D9BE', backgroundColor: '#FFE4C2' },
+  visual: { flex: 1, minHeight: 280, alignItems: 'center', justifyContent: 'flex-end', marginVertical: spacing.lg, overflow: 'hidden', borderRadius: 28, borderWidth: 1, borderColor: '#F2D9BE', backgroundColor: '#FFEAD1' },
   slides: { flexGrow: 0 },
   copy: { gap: spacing.sm, paddingRight: spacing.xl },
   eyebrow: { color: colors.orange, fontSize: 12, fontWeight: '900' },

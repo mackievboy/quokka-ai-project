@@ -28,7 +28,7 @@ export function AppScreen({
 
 
           <View style={styles.heading}>
-            <Text style={[styles.eyebrow, holiday && styles.holidayEyebrow]}>{holiday ? 'HOLIDAY EDITION  ·  ' : 'TRUCKSEKWON  /  '}{eyebrow ?? 'PREMIUM EXPERIENCE'}</Text>
+            <Text style={[styles.eyebrow, holiday && styles.holidayEyebrow]}>{holiday ? 'TRUCKSEKWON  /  ❄ WINTER  ·  ' : 'TRUCKSEKWON  /  '}{eyebrow ?? 'PREMIUM EXPERIENCE'}</Text>
             {title ? <Text accessibilityRole="header" style={styles.title}>{title}</Text> : null}
             {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
           </View>
@@ -61,7 +61,7 @@ const styles = StyleSheet.create({
   fill: { flex: 1 },
   content: { paddingHorizontal: premiumSpacing.lg, paddingTop: premiumSpacing.sm, paddingBottom: 42, gap: premiumSpacing.lg },
   header: { position: 'relative', flexDirection: 'row', minHeight: 144, alignItems: 'center', overflow: 'hidden', paddingHorizontal: premiumSpacing.lg, paddingVertical: premiumSpacing.lg, backgroundColor: '#FFEAD2', borderWidth: 1, borderColor: '#F3DBC3', borderRadius: premiumRadius.sheet },
-  holidayHeader: { backgroundColor: '#FFEAD5', borderColor: '#EACCAF', borderLeftWidth: 4, borderLeftColor: '#B95240' },
+  holidayHeader: { backgroundColor: '#FFEEDC', borderColor: '#ECD6BD', borderLeftWidth: 3, borderLeftColor: '#D47B4B' },
   halo: { position: 'absolute', width: 210, height: 210, borderRadius: 105, backgroundColor: '#FFDBB5', right: -85, top: -75 },
   holidayHalo: { backgroundColor: '#C8E1D0' },
   decorativeDot: { position: 'absolute', width: 72, height: 72, borderRadius: 36, right: 8, bottom: -30, backgroundColor: '#FFFFFF66' },

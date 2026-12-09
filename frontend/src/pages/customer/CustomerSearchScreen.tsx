@@ -81,8 +81,8 @@ export function CustomerSearchScreen() {
 
       <View style={[styles.hero, compact && styles.heroCompact, winter && styles.heroWinter]}>
         <View style={styles.heroCopy}>
-          <Text style={[styles.eyebrow, winter && styles.eyebrowWinter]}>{winter ? "WARM WINTER FOOD TOUR" : "FIND YOUR LITTLE JOY"}</Text>
-          <Text style={[styles.heroTitle, compact && styles.heroTitleCompact, winter && styles.whiteWinter]}>{winter ? <>트쿠와 함께{'\n'}겨울 간식 찾기</> : <>오늘은 어디서{'\n'}뭐 먹을까?</>}</Text>
+          <Text style={[styles.eyebrow, winter && styles.eyebrowWinter]}>{winter ? "❄ WARM WINTER FOOD TOUR" : "FIND YOUR LITTLE JOY"}</Text>
+          <Text style={[styles.heroTitle, compact && styles.heroTitleCompact, winter && styles.whiteWinter]}>{winter ? <>오늘은 어디서{'\n'}겨울 간식 먹을까?</> : <>오늘은 어디서{'\n'}뭐 먹을까?</>}</Text>
           <Text style={[styles.heroDescription, winter && styles.descWinter]}>{winter ? <>눈 내리는 골목,{'\n'}산타 트쿠와 찾아봐!</> : <>골목의 맛있는 발견,{'\n'}트쿠와 함께 찾아봐!</>}</Text>
         </View>
         <Image accessibilityLabel="트럭세권 공식 트쿠" source={winter ? trukuAssets.christmas.fullbody : trukuAssets.standard.fullbody} resizeMode="contain" style={[styles.mascot, compact && styles.mascotCompact]} />
@@ -127,10 +127,10 @@ const styles = StyleSheet.create({
   mapIcon: { width:44,height:44,alignItems:'center',justifyContent:'center',borderRadius:22,backgroundColor:P.paper },
   hero: { height:184,borderRadius:24,backgroundColor:'#FFDFB8',overflow:'hidden',flexDirection:'row',position:'relative' },
   heroCompact: { height:170 },
-  heroWinter: { backgroundColor: '#245848', borderWidth: 1, borderColor: '#C49B62' },
-  eyebrowWinter: { color: '#EACB8E' },
-  whiteWinter: { color: '#FFFBED' },
-  descWinter: { color: '#EEDAC1' },
+  heroWinter: { backgroundColor: '#FFE0BD', borderWidth: 1, borderColor: '#EBC9A4' },
+  eyebrowWinter: { color: '#AB5136' },
+  whiteWinter: { color: P.ink },
+  descWinter: { color: P.secondary },
   // Intentionally no large decorative hero circle: food and Truku are the focal points.
   heroCopy: { width:'67%',zIndex:2,paddingTop:23,paddingLeft:19 },
   eyebrow: { color:'#B85B21',fontSize:8,letterSpacing:1.1,fontWeight:'900' },

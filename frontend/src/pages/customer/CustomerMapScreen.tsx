@@ -9,6 +9,7 @@ import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { foodTrucks } from '../../api/mockData'
 import { PremiumTruckCard } from '../../components/customer/PremiumTruckCard'
+import { TrukuIllustration } from '../../components/TrukuIllustration'
 import { resolveMapProvider } from '../../features/map/provider'
 import type { RootStackParamList } from '../../navigation/types'
 import { premiumColors, premiumRadius, premiumShadow, premiumSpacing } from '../../styles/theme'
@@ -81,8 +82,8 @@ export function CustomerMapScreen() {
         <View style={styles.bottomPanel}>
           <View style={styles.handle} />
           <View style={styles.panelHeader}>
-            <View><Text style={styles.panelEyebrow}>NEAR {region || '지역 미지정'}</Text><Text style={styles.panelTitle}>주변 푸드트럭 {foodTrucks.length}곳</Text></View>
-            <Text style={styles.demoText}>DEMO</Text>
+            <View><Text style={styles.panelEyebrow}>❄ WINTER · NEAR {region || '지역 미지정'}</Text><Text style={styles.panelTitle}>주변 푸드트럭 {foodTrucks.length}곳</Text></View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}><TrukuIllustration mood="location" size={35} /><Text style={styles.demoText}>DEMO</Text></View>
           </View>
           <Text accessibilityLiveRegion="polite" style={styles.providerNotice}>{locationMessage}</Text>
           {selectedTruck ? <PremiumTruckCard compact truck={selectedTruck} onPress={() => navigation.navigate('TruckDetail', { truckId: selectedTruck.id })} /> : null}

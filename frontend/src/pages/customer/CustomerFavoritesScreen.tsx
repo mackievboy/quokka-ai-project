@@ -22,11 +22,11 @@ export function CustomerFavoritesScreen() {
       <StatusBar style="dark" />
       <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.content}>
         <View style={styles.header}>
-          <Text style={styles.eyebrow}>SAVED PLACES</Text>
+          <Text style={styles.eyebrow}>❄ WINTER · SAVED PLACES</Text>
           <Text style={styles.title}>찜한 푸드트럭</Text>
           <Text style={styles.subtitle}>다시 찾고 싶은 거리의 맛을 한곳에 모았어요.</Text>
         </View>
-        <View style={styles.savedTrukuBanner}><TrukuIllustration mood="favorite" size={75} /><View style={styles.savedTrukuCopy}><Text style={styles.savedTrukuEyebrow}>CURATED BY TRUKU</Text><Text style={styles.savedTrukuTitle}>트쿠와 함께 모은 골목의 맛</Text><Text style={styles.savedTrukuSub}>좋아하는 푸드트럭을 다시 만나봐.</Text></View></View>
+        <View style={styles.savedTrukuBanner}><TrukuIllustration mood="favorite" size={75} /><View style={styles.savedTrukuCopy}><Text style={styles.savedTrukuEyebrow}>TRUKU'S COZY WINTER PICKS</Text><Text style={styles.savedTrukuTitle}>트쿠와 함께 모은 골목의 맛</Text><Text style={styles.savedTrukuSub}>좋아하는 푸드트럭을 다시 만나봐.</Text></View></View>
         <View style={styles.summaryRow}>
           <Text style={styles.summary}>{favorites.length}개의 저장된 매장</Text>
           <Text style={styles.mock}>MOCK STATE</Text>

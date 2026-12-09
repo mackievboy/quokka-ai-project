@@ -13,7 +13,7 @@ interface SeasonalThemeContextValue {
 }
 
 const fallback: SeasonalThemeContextValue = {
-  season: 'default',
+  season: 'christmas',
   setSeason: () => {},
   toggleSeason: () => {},
 }

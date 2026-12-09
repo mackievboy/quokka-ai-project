@@ -23,15 +23,15 @@ export function SplashScreen({ navigation }: Props) {
       <StatusBar style="dark" />
       <TrukuIllustration mood="hello" size={210} />
       <View style={styles.brandRow}><MaterialCommunityIcons name="truck" size={32} color={colors.orange} /><Text style={styles.brand}>트럭세권</Text></View>
-      <Text style={styles.brandAccent}>TRUCKSEKWON</Text>
-      <Text style={styles.tagline}>동네 어디서나, 맛있는 푸드트럭을 만나요!</Text>
+      <Text style={styles.brandAccent}>TRUCKSEKWON · WINTER 2026</Text>
+      <Text style={styles.tagline}>겨울에도 동네 어디서나, 맛있는 푸드트럭을 만나요!</Text>
       <View style={styles.loader}><View style={styles.loaderFill} /></View>
     </View>
   )
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32, backgroundColor: '#FFF2E4' },
+  screen: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32, backgroundColor: '#FFF7ED' },
   brandRow: { flexDirection: 'row', alignItems: 'center', gap: 9, marginTop: 6 },
   brand: { color: colors.brown, fontSize: 31, lineHeight: 38, fontWeight: '900', letterSpacing: -1.2 },
   brandAccent: { color: colors.orange, marginTop: 2, fontSize: 12, lineHeight: 18, fontWeight: '900', letterSpacing: 3.2 },

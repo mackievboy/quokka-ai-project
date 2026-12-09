@@ -69,7 +69,7 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
       <View style={styles.visual}><TrukuIllustration mood="hello" size={210} /></View>
       <View style={styles.copy}>
-        <Text style={styles.eyebrow}>간편 로그인</Text>
+        <Text style={styles.eyebrow}>❄ WINTER · 간편 로그인</Text>
         <Text style={styles.title}>소셜 계정으로{`\n`}가볍게 시작하세요</Text>
         <Text style={styles.description}>로그인 후에도 소비자로 탐색할 수 있고, 푸드트럭 운영을 원하면 별도로 점주 등록을 신청합니다.</Text>
       </View>
@@ -99,7 +99,7 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
   content: { flexGrow: 1, padding: spacing.xl, paddingBottom: 45 },
-  visual: { height: 210, alignItems: 'center', justifyContent: 'flex-end', marginTop: spacing.md, overflow: 'hidden', borderRadius: 26, borderWidth: 1, borderColor: '#F2DBBC', backgroundColor: '#FFEBCE' },
+  visual: { height: 210, alignItems: 'center', justifyContent: 'flex-end', marginTop: spacing.md, overflow: 'hidden', borderRadius: 26, borderWidth: 1, borderColor: '#F2DBBC', backgroundColor: '#FFF0DA' },
   copy: { marginTop: spacing.xl },
   eyebrow: { color: colors.orange, fontSize: 12, fontWeight: '900' },
   title: { color: colors.brown, marginTop: spacing.sm, fontSize: 29, lineHeight: 37, fontWeight: '900', letterSpacing: -0.9 },

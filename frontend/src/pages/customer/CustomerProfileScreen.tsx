@@ -52,7 +52,7 @@ export function CustomerProfileScreen() {
       <StatusBar style="dark" />
       <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.content}>
         <View style={styles.header}>
-          <View><Text style={styles.eyebrow}>MY TRUCKSEKWON</Text><Text style={styles.title}>내 정보</Text></View><TrukuIllustration mood="excited" size={48} />
+          <View><Text style={styles.eyebrow}>❄ WINTER · MY TRUCKSEKWON</Text><Text style={styles.title}>내 정보</Text></View><TrukuIllustration mood="excited" size={48} />
           <Pressable accessibilityRole="button" accessibilityLabel="계정 설정" onPress={() => account ? navigation.navigate('AccountSettings') : navigation.navigate('CustomerInfo', { page: 'app-info' })} style={styles.settingsButton}>
             <MaterialCommunityIcons name="cog-outline" size={23} color={premiumColors.ink} />
           </Pressable>
@@ -76,7 +76,7 @@ export function CustomerProfileScreen() {
 
         <View style={styles.guide}>
           <View style={styles.guideCopy}>
-            <Text style={styles.guideEyebrow}>TRUCKSEKWON GUIDE</Text>
+            <Text style={styles.guideEyebrow}>WINTER STREET FOOD GUIDE</Text>
             <Text style={styles.guideTitle}>푸드트럭을{`\n`}더 가깝게 즐기는 방법</Text>
           </View>
           <TrukuIllustration mood="hello" size={128} style={styles.guideTruku} />
