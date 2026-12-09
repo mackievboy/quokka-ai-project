@@ -206,7 +206,7 @@ export function CustomerHomeScreen() {
       </View>
 
       <View style={[styles.mission, winter && styles.missionWinter, { marginHorizontal: side }]}>
-        <View style={styles.missionHeader}><View><Text style={[styles.missionEyebrow, winter && styles.missionEyebrowWinter]}>{winter ? 'THE COZY HOLIDAY TOUR' : 'TRUKU’S LITTLE GUIDE'}</Text><Text style={[styles.missionTitle, winter && styles.winterWhite]}>{winter ? '트쿠의 겨울 즐기기' : '트쿠와 골목 즐기기'}</Text></View><MaterialCommunityIcons name={winter ? 'star-four-points' : 'sparkles'} size={23} color={winter ? P.gold : P.orange} /></View>
+        <View style={styles.missionHeader}><View><Text style={[styles.missionEyebrow, winter && styles.missionEyebrowWinter]}>{winter ? 'THE COZY HOLIDAY TOUR' : 'TRUKU’S LITTLE GUIDE'}</Text><Text style={[styles.missionTitle, winter && styles.winterWhite]}>{winter ? '트쿠의 겨울 즐기기' : '트쿠와 골목 즐기기'}</Text></View><MaterialCommunityIcons name={winter ? 'star-four-points' : 'star-outline'} size={23} color={winter ? P.gold : P.orange} /></View>
         <View style={styles.missionItems}>
           {([
             [winter ? 'gift' : 'hello', winter ? '선물 같은 맛' : '처음 만나는 맛', openSearch],
