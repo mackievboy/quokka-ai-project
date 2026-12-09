@@ -55,7 +55,7 @@ export function CustomerMapScreen() {
           const selected = truck.id === selectedTruck?.id
           return (
             <Pressable accessibilityRole="button" accessibilityLabel={`${truck.name} 지도 핀 선택`} key={truck.id} style={[styles.pin, pinPositions[index], selected && styles.pinSelected]} onPress={() => setSelectedId(truck.id)}>
-              <MaterialCommunityIcons name="truck-outline" size={selected ? 23 : 19} color={premiumColors.white} />
+              <MaterialCommunityIcons name="truck-outline" size={selected ? 21 : 18} color={premiumColors.white} />
             </Pressable>
           )
         })}
@@ -109,12 +109,12 @@ const styles = StyleSheet.create({
   circleButtonActive: { backgroundColor: premiumColors.sageSoft },
   mockBadge: { alignSelf: 'flex-start', marginTop: premiumSpacing.sm, paddingHorizontal: 9, paddingVertical: 5, borderRadius: premiumRadius.pill, backgroundColor: 'rgba(33,31,28,0.76)' },
   mockBadgeText: { color: premiumColors.white, fontSize: 8, fontWeight: '900', letterSpacing: 0.8 },
-  pin: { position: 'absolute', width: 42, height: 42, alignItems: 'center', justifyContent: 'center', borderWidth: 3, borderColor: premiumColors.white, borderRadius: 21, backgroundColor: premiumColors.accent, ...premiumShadow },
-  pinSelected: { width: 52, height: 52, marginLeft: -5, marginTop: -5, borderRadius: 26, backgroundColor: premiumColors.accentDark },
+  pin: { position: 'absolute', width: 40, height: 40, alignItems: 'center', justifyContent: 'center', borderWidth: 3, borderColor: premiumColors.white, borderRadius: 20, backgroundColor: premiumColors.accent, ...premiumShadow },
+  pinSelected: { width: 48, height: 48, marginLeft: -4, marginTop: -4, borderRadius: 24, backgroundColor: premiumColors.accentDark },
   me: { position: 'absolute', top: '48%', left: '48%', width: 42, height: 42, alignItems: 'center', justifyContent: 'center', borderRadius: 21, backgroundColor: 'rgba(59,140,236,0.20)' },
   meDot: { width: 14, height: 14, borderWidth: 3, borderColor: premiumColors.white, borderRadius: 7, backgroundColor: '#3B8CEC' },
-  locateButton: { position: 'absolute', right: premiumSpacing.lg, bottom: 298, width: 48, height: 48, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: premiumColors.borderSoft, borderRadius: 24, backgroundColor: premiumColors.paper, ...premiumShadow },
-  bottomPanel: { position: 'absolute', left: 0, right: 0, bottom: 0, minHeight: 278, paddingHorizontal: premiumSpacing.lg, paddingTop: premiumSpacing.sm, paddingBottom: premiumSpacing.lg, borderTopLeftRadius: premiumRadius.sheet, borderTopRightRadius: premiumRadius.sheet, backgroundColor: premiumColors.canvas },
+  locateButton: { position: 'absolute', right: premiumSpacing.lg, bottom: 270, width: 48, height: 48, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: premiumColors.borderSoft, borderRadius: 24, backgroundColor: premiumColors.paper, ...premiumShadow },
+  bottomPanel: { position: 'absolute', left: 0, right: 0, bottom: 0, minHeight: 250, paddingHorizontal: premiumSpacing.lg, paddingTop: premiumSpacing.sm, paddingBottom: premiumSpacing.lg, borderTopLeftRadius: premiumRadius.sheet, borderTopRightRadius: premiumRadius.sheet, backgroundColor: premiumColors.canvas },
   handle: { alignSelf: 'center', width: 42, height: 4, marginBottom: premiumSpacing.md, borderRadius: 2, backgroundColor: premiumColors.border },
   panelHeader: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' },
   panelEyebrow: { color: premiumColors.accent, fontSize: 8, fontWeight: '900', letterSpacing: 1.2 },

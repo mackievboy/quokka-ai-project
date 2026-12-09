@@ -6,6 +6,7 @@ import { AppButton } from '../../components/AppButton'
 import { AppCard } from '../../components/AppCard'
 import { AppScreen } from '../../components/AppScreen'
 import { StatusBadge } from '../../components/StatusBadge'
+import { TrukuIllustration } from '../../components/TrukuIllustration'
 import type { OwnerApplicationStatus } from '../../features/ownerApplication/model'
 import { ownerStatusPresentation } from '../../features/ownerApplication/statusPresentation'
 import { useAppState } from '../../hooks/useAppState'
@@ -72,7 +73,8 @@ export function OwnerApplicationStatusScreen({ navigation }: Props) {
   return (
     <AppScreen eyebrow="OWNER APPLICATION · MOCK" title="점주 신청 상태">
       <AppCard style={styles.statusCard}>
-        <View style={[styles.icon, isSuccess && styles.successIcon, isError && styles.rejectIcon]}><MaterialCommunityIcons name={statusIcons[ownerApplicationStatus]} size={36} color={isSuccess ? colors.green : isError ? colors.danger : colors.orange} /></View>
+        <TrukuIllustration mood={isSuccess ? 'excited' : isError ? 'resting' : 'hello'} size={150} />
+        <View style={[styles.icon, isSuccess && styles.successIcon, isError && styles.rejectIcon]}><MaterialCommunityIcons name={statusIcons[ownerApplicationStatus]} size={24} color={isSuccess ? colors.green : isError ? colors.danger : colors.orange} /></View>
         <StatusBadge label={current.label} tone={current.tone} />
         <Text style={styles.title}>{current.title}</Text>
         <Text style={styles.description}>{current.description}</Text>
@@ -102,7 +104,7 @@ export function OwnerApplicationStatusScreen({ navigation }: Props) {
 
 const styles = StyleSheet.create({
   statusCard: { alignItems: 'center' },
-  icon: { width: 76, height: 76, alignItems: 'center', justifyContent: 'center', marginBottom: spacing.md, borderRadius: 38, backgroundColor: colors.orangeSoft },
+  icon: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center', marginTop: -12, marginBottom: spacing.md, borderRadius: 24, backgroundColor: colors.orangeSoft },
   successIcon: { backgroundColor: colors.greenSoft },
   rejectIcon: { backgroundColor: '#FCE8E5' },
   title: { color: colors.brown, marginTop: spacing.md, fontSize: 21, fontWeight: '900', textAlign: 'center' },

@@ -11,12 +11,14 @@ import { StatusView } from '../../components/StatusView'
 import type { RootStackParamList } from '../../navigation/types'
 import { colors, spacing } from '../../styles/theme'
 
-const states = ['loading', 'network', 'server', 'empty', 'not-found', 'permission', 'saving', 'saved', 'failed'] as const
+const states = ['loading', 'network', 'timeout', 'server', 'service-unavailable', 'empty', 'not-found', 'permission', 'saving', 'saved', 'failed'] as const
 type DemoState = typeof states[number]
 
 const copy: Record<Exclude<DemoState, 'loading'>, { title: string; description: string; tone: 'empty' | 'error' | 'success' | 'locked' | 'info' }> = {
   network: { title: '네트워크에 연결할 수 없어요', description: '인터넷 연결을 확인하고 다시 시도해 주세요.', tone: 'error' },
+  timeout: { title: '요청 시간이 초과됐어요', description: '응답이 오래 걸리고 있어요. 잠시 후 다시 시도해 주세요.', tone: 'error' },
   server: { title: '서버 연결에 실패했어요', description: '기존 Mock UI는 계속 이용할 수 있습니다.', tone: 'error' },
+  'service-unavailable': { title: '서비스를 이용할 수 없어요', description: '503 응답을 표현한 개발용 상태입니다. 잠시 후 다시 시도해 주세요.', tone: 'error' },
   empty: { title: '표시할 데이터가 없어요', description: '새 항목을 등록하면 이곳에 표시됩니다.', tone: 'empty' },
   'not-found': { title: '페이지를 찾을 수 없어요', description: '잘못된 링크이거나 삭제된 항목입니다.', tone: 'error' },
   permission: { title: '접근 권한이 없어요', description: '승인된 계정만 이 기능을 이용할 수 있습니다.', tone: 'locked' },
@@ -31,7 +33,7 @@ export function UIStateGalleryScreen() {
   return <AppScreen eyebrow="DEVELOPMENT ONLY" title="공통 상태 UI" subtitle="실제 오류를 발생시키지 않고 모든 세부 상태를 확인합니다.">
     {__DEV__ ? <AppCard><Text style={styles.label}>공개 조회 후보 UI</Text><Text style={styles.description}>실제 API를 호출하지 않고 목록·상세·메뉴와 오류·pagination 상태를 확인합니다.</Text><AppButton label="공개 매장 조회 미리보기" variant="secondary" onPress={() => navigation.navigate('PublicReadPreview')} /></AppCard> : null}
     <View style={styles.buttons}>{states.map((item) => <AppButton key={item} style={styles.button} variant={state === item ? 'primary' : 'ghost'} label={item} onPress={() => setState(item)} />)}</View>
-    {state === 'loading' ? <AppCard><Text style={styles.label}>Skeleton loading</Text><SkeletonCard /><SkeletonCard /></AppCard> : <StatusView {...copy[state]} actionLabel={['network', 'server', 'failed'].includes(state) ? '다시 시도' : undefined} onAction={['network', 'server', 'failed'].includes(state) ? () => setState('loading') : undefined} />}
+    {state === 'loading' ? <AppCard><Text style={styles.label}>Skeleton loading</Text><SkeletonCard /><SkeletonCard /></AppCard> : <StatusView {...copy[state]} actionLabel={['network', 'timeout', 'server', 'service-unavailable', 'failed'].includes(state) ? '다시 시도' : undefined} onAction={['network', 'timeout', 'server', 'service-unavailable', 'failed'].includes(state) ? () => setState('loading') : undefined} />}
   </AppScreen>
 }
 

@@ -4,6 +4,7 @@ import { Alert, Image, Share, StyleSheet, Text, View } from 'react-native'
 import { useState } from 'react'
 
 import { AppButton } from '../../components/AppButton'
+import { premiumPhotography } from '../../assets/premium/mockPhotography'
 import { AppCard } from '../../components/AppCard'
 import { AppScreen } from '../../components/AppScreen'
 import { ConfirmModal } from '../../components/ConfirmModal'
@@ -20,7 +21,7 @@ export function AdDetailScreen({ navigation, route }: Props) {
   if (!ad) return <AppScreen title="광고 상세"><StatusView tone="error" title="광고를 찾을 수 없어요" description="삭제됐거나 잘못된 광고 ID입니다. 다른 광고로 대체하지 않습니다." actionLabel="광고 목록" onAction={() => navigation.replace('OwnerTabs', { screen: 'OwnerAds' })} /></AppScreen>
   const shareText = `${ad.title}\n${ad.instagramCaption}\n${ad.hashtags.join(' ')}`
   return <AppScreen eyebrow="SAVED MOCK AD" title={ad.title} subtitle="로컬 상태에 저장된 데모 광고입니다.">
-    <View style={styles.preview}>{ad.imageUri ? <Image source={{ uri: ad.imageUri }} style={styles.image} /> : <View style={styles.placeholder}><Text style={styles.emoji}>🐟</Text></View>}<View style={styles.overlay}><Text style={styles.title}>{ad.title}</Text><Text style={styles.promo}>{ad.promoCopy}</Text></View></View>
+    <View style={styles.preview}><Image source={ad.imageUri ? { uri: ad.imageUri } : premiumPhotography.menu('redbean')} style={styles.image} /><View style={styles.overlay}><Text style={styles.title}>{ad.title}</Text><Text style={styles.promo}>{ad.promoCopy}</Text></View></View>
     <AppCard><Text style={styles.section}>게시글</Text><Text style={styles.body}>{ad.instagramCaption}</Text><Text style={styles.tags}>{ad.hashtags.join(' ')}</Text></AppCard>
     <AppButton label="광고 문구 수정" variant="secondary" onPress={() => navigation.navigate('OwnerAdResult', { existingAdId: ad.id, draft: { featuredName: ad.featuredName, price: ad.price, description: ad.description, imageUri: ad.imageUri, tone: ad.tone, promotion: ad.promotion } })} />
     <View style={styles.row}><AppButton style={styles.button} label="링크 복사" variant="secondary" onPress={() => { void Clipboard.setStringAsync(`quokkafoodtruck://ads/${ad.id}`); Alert.alert('복사 완료', '데모 딥링크를 복사했습니다.') }} /><AppButton style={styles.button} label="Android 공유" onPress={() => void Share.share({ message: shareText })} /></View>

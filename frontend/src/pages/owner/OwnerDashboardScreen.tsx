@@ -6,6 +6,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { AppCard } from '../../components/AppCard'
 import { AppScreen } from '../../components/AppScreen'
 import { DeveloperConnectionStatus } from '../../components/DeveloperConnectionStatus'
+import { TrukuIllustration } from '../../components/TrukuIllustration'
 import type { RootStackParamList } from '../../navigation/types'
 import { colors, radius, spacing } from '../../styles/theme'
 
@@ -25,20 +26,23 @@ export function OwnerDashboardScreen() {
         <View style={styles.heading}>
           <Text style={styles.eyebrow}>OWNER STUDIO</Text>
           <Text accessibilityRole="header" style={styles.title} textBreakStrategy="highQuality">
-            안녕하세요, 쿼카 푸드트럭 님{' '}👋
+            안녕하세요,{`\n`}쿼카 푸드트럭 님
           </Text>
           <Text style={styles.subtitle}>운영 현황은 UI 확인을 위한 데모 데이터입니다.</Text>
         </View>
-        <Pressable
-          accessibilityHint="점주 프로필과 계정 설정 화면으로 이동합니다."
-          accessibilityLabel="점주 프로필 및 설정"
-          accessibilityRole="button"
-          hitSlop={8}
-          onPress={() => navigation.navigate('OwnerProfileSettings')}
-          style={({ pressed }) => [styles.settingsButton, pressed && styles.settingsButtonPressed]}
-        >
-          <MaterialCommunityIcons name="cog-outline" size={24} color={colors.brown} />
-        </Pressable>
+        <View style={styles.headerActions}>
+          <TrukuIllustration mood="hello" size={54} />
+          <Pressable
+            accessibilityHint="점주 프로필과 계정 설정 화면으로 이동합니다."
+            accessibilityLabel="점주 프로필 및 설정"
+            accessibilityRole="button"
+            hitSlop={8}
+            onPress={() => navigation.navigate('OwnerProfileSettings')}
+            style={({ pressed }) => [styles.settingsButton, pressed && styles.settingsButtonPressed]}
+          >
+            <MaterialCommunityIcons name="cog-outline" size={23} color={colors.brown} />
+          </Pressable>
+        </View>
       </View>
       <View style={styles.metrics}>
         <AppCard style={[styles.metric, styles.metricGreen]}><Text style={styles.metricLabel}>오늘 방문 수</Text><Text style={styles.metricValue}>128</Text><Text style={styles.metricUnit}>명</Text></AppCard>
@@ -67,10 +71,11 @@ export function OwnerDashboardScreen() {
 const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md },
   heading: { flex: 1, minWidth: 0 },
+  headerActions: { flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
   eyebrow: { color: colors.orange, marginBottom: spacing.xs, fontSize: 12, fontWeight: '800' },
-  title: { flexShrink: 1, color: colors.brown, fontSize: 24, fontWeight: '900', letterSpacing: -0.6, lineHeight: 31 },
+  title: { flexShrink: 1, color: colors.brown, fontSize: 22, fontWeight: '900', letterSpacing: -0.55, lineHeight: 28 },
   subtitle: { color: colors.brownSoft, marginTop: spacing.sm, fontSize: 14, lineHeight: 21 },
-  settingsButton: { width: 48, height: 48, flexShrink: 0, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.line, borderRadius: 24, backgroundColor: colors.white },
+  settingsButton: { width: 46, height: 46, flexShrink: 0, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.line, borderRadius: 23, backgroundColor: colors.white },
   settingsButtonPressed: { opacity: 0.78, transform: [{ scale: 0.97 }] },
   metrics: { flexDirection: 'row', gap: spacing.md },
   metric: { flex: 1, minHeight: 120 },

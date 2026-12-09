@@ -27,6 +27,7 @@ import { CustomerMapScreen } from './src/pages/customer/CustomerMapScreen'
 import { CustomerProfileScreen } from './src/pages/customer/CustomerProfileScreen'
 import { CustomerSearchScreen } from './src/pages/customer/CustomerSearchScreen'
 import { TrukuGalleryScreen } from './src/pages/dev/TrukuGalleryScreen'
+import { TrukuHomeConceptScreen } from './src/pages/dev/TrukuHomeConceptScreen'
 import { OnboardingScreen } from './src/pages/customer/OnboardingScreen'
 import { PublicReadPreviewScreen } from './src/pages/customer/PublicReadPreviewScreen'
 import { SplashScreen } from './src/pages/customer/SplashScreen'
@@ -59,12 +60,12 @@ const ownerTabScreenOptions = ({ route }: { route: { name: string } }) => ({
   tabBarInactiveTintColor: colors.brownSoft,
   tabBarStyle: { height: 68, paddingTop: 7, paddingBottom: 8, borderTopColor: colors.line, backgroundColor: colors.white },
   tabBarLabelStyle: { fontSize: 10, fontWeight: '800' as const },
-  tabBarIcon: ({ color, size }: { color: string; size: number }) => {
-    const icons: Record<string, keyof typeof MaterialCommunityIcons.glyphMap> = {
-      CustomerHome: 'home-variant', CustomerMap: 'map-marker-radius', CustomerFavorites: 'heart', CustomerProfile: 'account',
-      OwnerDashboard: 'home-variant', OwnerTruck: 'truck', OwnerMenu: 'food-outline', OwnerAds: 'bullhorn',
+  tabBarIcon: ({ color, focused, size }: { color: string; focused: boolean; size: number }) => {
+    const icons: Record<string, [keyof typeof MaterialCommunityIcons.glyphMap, keyof typeof MaterialCommunityIcons.glyphMap]> = {
+      OwnerDashboard: ['home-variant-outline', 'home-variant'], OwnerTruck: ['truck-outline', 'truck'], OwnerMenu: ['food-outline', 'food'], OwnerAds: ['bullhorn-outline', 'bullhorn'],
     }
-    return <MaterialCommunityIcons name={icons[route.name] ?? 'circle'} size={size} color={color} />
+    const pair = icons[route.name] ?? ['circle-outline', 'circle']
+    return <MaterialCommunityIcons name={focused ? pair[1] : pair[0]} size={size} color={color} />
   },
 })
 
@@ -74,15 +75,16 @@ const customerTabScreenOptions = ({ route }: { route: { name: string } }) => ({
   tabBarInactiveTintColor: premiumColors.inkMuted,
   tabBarStyle: { height: 72, paddingTop: 8, paddingBottom: 9, borderTopWidth: 1, borderTopColor: premiumColors.borderSoft, backgroundColor: premiumColors.paper },
   tabBarLabelStyle: { fontSize: 9, fontWeight: '800' as const },
-  tabBarIcon: ({ color, size }: { color: string; size: number }) => {
-    const icons: Record<string, keyof typeof MaterialCommunityIcons.glyphMap> = {
-      CustomerHome: 'home-outline',
-      CustomerMap: 'map-marker-outline',
-      CustomerSearchTab: 'magnify',
-      CustomerFavorites: 'heart-outline',
-      CustomerProfile: 'account-outline',
+  tabBarIcon: ({ color, focused, size }: { color: string; focused: boolean; size: number }) => {
+    const icons: Record<string, [keyof typeof MaterialCommunityIcons.glyphMap, keyof typeof MaterialCommunityIcons.glyphMap]> = {
+      CustomerHome: ['home-outline', 'home'],
+      CustomerMap: ['map-marker-outline', 'map-marker'],
+      CustomerSearchTab: ['magnify', 'magnify'],
+      CustomerFavorites: ['heart-outline', 'heart'],
+      CustomerProfile: ['account-outline', 'account'],
     }
-    return <MaterialCommunityIcons name={icons[route.name] ?? 'circle-outline'} size={size} color={color} />
+    const pair = icons[route.name] ?? ['circle-outline', 'circle']
+    return <MaterialCommunityIcons name={focused ? pair[1] : pair[0]} size={size} color={color} />
   },
 })
 
@@ -130,7 +132,7 @@ function AdminAdReviewDetailRoute(props: ComponentProps<typeof AdminAdReviewDeta
 
 const linking = {
   prefixes: [Linking.createURL('/'), 'quokkafoodtruck://'],
-  config: { screens: { PublicLanding: 'share/truck/:truckId', TruckDetail: 'trucks/:truckId', OwnerAdDetail: 'ads/:adId', ...(__DEV__ ? { TrukuGallery: 'dev/truku-gallery' } : {}) } },
+  config: { screens: { PublicLanding: 'share/truck/:truckId', TruckDetail: 'trucks/:truckId', OwnerAdDetail: 'ads/:adId', ...(__DEV__ ? { TrukuGallery: 'dev/truku-gallery', TrukuHomeConcept: 'dev/truku-home-concept' } : {}) } },
 }
 
 const navigationTheme = {
@@ -168,6 +170,7 @@ export default function App() {
             <RootStack.Screen name="OwnerProfileSettings" component={ApprovedOwnerProfile} options={{ title: '' }} />
             <RootStack.Screen name="UIStateGallery" component={UIStateGalleryScreen} options={{ title: '' }} />
             {__DEV__ ? <RootStack.Screen name="TrukuGallery" component={TrukuGalleryScreen} options={{ headerShown: false }} /> : null}
+            {__DEV__ ? <RootStack.Screen name="TrukuHomeConcept" component={TrukuHomeConceptScreen} options={{ headerShown: false }} /> : null}
             <RootStack.Screen name="AdminDashboard" component={AdminDashboardRoute} options={{ title: '' }} />
             <RootStack.Screen name="AdminApplications" component={AdminApplicationsRoute} options={{ title: '' }} />
             <RootStack.Screen name="AdminApplicationDetail" component={AdminApplicationDetailRoute} options={{ title: '' }} />

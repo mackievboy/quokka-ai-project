@@ -1,9 +1,10 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { type ElementRef, useRef, useState } from 'react'
-import { Dimensions, Image, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { Dimensions, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { AppButton } from '../../components/AppButton'
+import { TrukuIllustration, type TrukuMood } from '../../components/TrukuIllustration'
 import { useAppState } from '../../hooks/useAppState'
 import type { RootStackParamList } from '../../navigation/types'
 import { colors, radius, spacing } from '../../styles/theme'
@@ -16,9 +17,9 @@ export function OnboardingScreen({ navigation }: Props) {
   const [page, setPage] = useState(0)
   const width = Dimensions.get('window').width
   const slides = [
-    { eyebrow: '내 주변 푸드트럭', title: '가까운 푸드트럭을\n한눈에 찾아보세요', description: '위치와 영업 상태를 확인하고 오늘 만날 수 있는 푸드트럭을 발견해요.', icon: '🚚' },
-    { eyebrow: '메뉴와 일정', title: '메뉴·가격·영업 시간을\n미리 확인하세요', description: '방문 전에 판매 메뉴와 예정된 영업 일정을 확인할 수 있어요.', icon: '🥐' },
-    { eyebrow: '점주를 위한 운영 도구', title: '매장 운영과 광고 제작을\n한 앱에서 관리하세요', description: '점주 승인을 받은 사용자는 메뉴·일정·AI 광고 데모를 이용할 수 있어요.', icon: '🦫' },
+    { eyebrow: '내 주변 푸드트럭', title: '가까운 곳에,\n맛있는 푸드트럭!', description: '위치와 영업 상태를 확인하고 오늘 만날 수 있는 푸드트럭을 발견해요.', mood: 'location' as TrukuMood },
+    { eyebrow: '메뉴와 일정', title: '메뉴와 가격을\n미리 둘러보세요', description: '방문 전에 판매 메뉴와 예정된 영업 일정을 확인할 수 있어요.', mood: 'delicious' as TrukuMood },
+    { eyebrow: '점주를 위한 운영 도구', title: '매장 운영과 광고 제작을\n한 앱에서 관리하세요', description: '점주 승인을 받은 사용자는 메뉴·일정·AI 광고 데모를 이용할 수 있어요.', mood: 'excited' as TrukuMood },
   ]
 
   const finish = () => {
@@ -39,11 +40,9 @@ export function OnboardingScreen({ navigation }: Props) {
   return (
     <SafeAreaView style={styles.screen}>
       <View style={styles.skipRow}><Text style={styles.skip} onPress={finish}>건너뛰기</Text></View>
-      <View style={styles.visual}>
-        <Image source={require('../../assets/quokka-foodtruck-hero.png')} style={styles.image} />
-      </View>
+      <View style={styles.visual}><TrukuIllustration mood={slides[page]?.mood ?? 'hello'} size={280} /></View>
       <ScrollView ref={scrollRef} horizontal pagingEnabled showsHorizontalScrollIndicator={false} scrollEnabled onMomentumScrollEnd={(event) => setPage(Math.round(event.nativeEvent.contentOffset.x / width))} style={styles.slides}>
-        {slides.map((slide) => <View key={slide.title} style={[styles.copy, { width: width - spacing.lg * 2 }]}><Text style={styles.slideIcon}>{slide.icon}</Text><Text style={styles.eyebrow}>{slide.eyebrow}</Text><Text style={styles.title}>{slide.title}</Text><Text style={styles.description}>{slide.description}</Text></View>)}
+        {slides.map((slide) => <View key={slide.title} style={[styles.copy, { width: width - spacing.lg * 2 }]}><Text style={styles.eyebrow}>{slide.eyebrow}</Text><Text style={styles.title}>{slide.title}</Text><Text style={styles.description}>{slide.description}</Text></View>)}
       </ScrollView>
       <View style={styles.dots}>{slides.map((_, index) => <View key={index} style={index === page ? styles.dotActive : styles.dot} />)}</View>
       <AppButton label={page === slides.length - 1 ? '시작하기' : '다음'} onPress={next} />
@@ -55,11 +54,9 @@ const styles = StyleSheet.create({
   screen: { flex: 1, padding: spacing.lg, backgroundColor: colors.background },
   skipRow: { alignItems: 'flex-end' },
   skip: { color: colors.brownSoft, fontSize: 13, fontWeight: '700' },
-  visual: { flex: 1, minHeight: 300, marginVertical: spacing.xl, overflow: 'hidden', borderRadius: radius.lg, backgroundColor: colors.orangeSoft },
-  image: { width: '100%', height: '100%', resizeMode: 'cover' },
+  visual: { flex: 1, minHeight: 300, alignItems: 'center', justifyContent: 'flex-end', marginVertical: spacing.lg, overflow: 'hidden', borderRadius: radius.lg, backgroundColor: colors.orangeSoft },
   slides: { flexGrow: 0 },
   copy: { gap: spacing.sm, paddingRight: spacing.xl },
-  slideIcon: { fontSize: 28 },
   eyebrow: { color: colors.orange, fontSize: 12, fontWeight: '900' },
   title: { color: colors.brown, fontSize: 29, lineHeight: 37, fontWeight: '900', letterSpacing: -0.8 },
   description: { color: colors.brownSoft, fontSize: 14, lineHeight: 22 },

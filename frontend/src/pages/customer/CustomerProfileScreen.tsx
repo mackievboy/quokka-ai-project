@@ -2,10 +2,10 @@ import { MaterialCommunityIcons } from '@expo/vector-icons'
 import { useNavigation } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { StatusBar } from 'expo-status-bar'
-import { ImageBackground, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
-import { premiumPhotography } from '../../assets/premium/mockPhotography'
+import { TrukuIllustration } from '../../components/TrukuIllustration'
 import { isOwnerApproved } from '../../features/ownerApplication/model'
 import { ownerStatusPresentation } from '../../features/ownerApplication/statusPresentation'
 import { useAppState } from '../../hooks/useAppState'
@@ -74,12 +74,14 @@ export function CustomerProfileScreen() {
           ))}
         </View>
 
-        <ImageBackground source={premiumPhotography.guide} resizeMode="cover" style={styles.guide} imageStyle={styles.guideImage}>
-          <View style={styles.guideShade} />
-          <Text style={styles.guideEyebrow}>TRUCKSEKWON GUIDE</Text>
-          <Text style={styles.guideTitle}>푸드트럭을{`\n`}더 가깝게 즐기는 방법</Text>
-          <Pressable accessibilityRole="button" onPress={() => navigation.navigate('CustomerInfo', { page: 'guide' })} style={styles.guideButton}><MaterialCommunityIcons name="arrow-right" size={20} color={premiumColors.ink} /></Pressable>
-        </ImageBackground>
+        <View style={styles.guide}>
+          <View style={styles.guideCopy}>
+            <Text style={styles.guideEyebrow}>TRUCKSEKWON GUIDE</Text>
+            <Text style={styles.guideTitle}>푸드트럭을{`\n`}더 가깝게 즐기는 방법</Text>
+          </View>
+          <TrukuIllustration mood="hello" size={128} style={styles.guideTruku} />
+          <Pressable accessibilityRole="button" accessibilityLabel="이용 가이드 열기" onPress={() => navigation.navigate('CustomerInfo', { page: 'guide' })} style={styles.guideButton}><MaterialCommunityIcons name="arrow-right" size={20} color={premiumColors.ink} /></Pressable>
+        </View>
 
         <View style={styles.ownerBox}>
           <Text style={styles.ownerEyebrow}>OWNER ACCESS · MOCK</Text>
@@ -108,12 +110,12 @@ const styles = StyleSheet.create({
   item: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: premiumSpacing.md },
   itemLine: { borderBottomWidth: 1, borderBottomColor: premiumColors.borderSoft },
   itemText: { flex: 1, color: premiumColors.ink, fontSize: 13, fontWeight: '700' },
-  guide: { minHeight: 190, justifyContent: 'flex-end', overflow: 'hidden', padding: premiumSpacing.lg, borderRadius: premiumRadius.card },
-  guideImage: { width: '100%', height: '100%', borderRadius: premiumRadius.card },
-  guideShade: { ...StyleSheet.absoluteFill, borderRadius: premiumRadius.card, backgroundColor: 'rgba(18,16,13,0.28)' },
-  guideEyebrow: { color: '#F3B392', fontSize: 8, fontWeight: '900', letterSpacing: 1.3 },
-  guideTitle: { color: premiumColors.white, marginTop: premiumSpacing.xs, fontSize: 21, lineHeight: 28, fontWeight: '900', letterSpacing: -0.7 },
-  guideButton: { position: 'absolute', right: premiumSpacing.lg, bottom: premiumSpacing.lg, width: 40, height: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 20, backgroundColor: premiumColors.white },
+  guide: { minHeight: 176, justifyContent: 'center', overflow: 'hidden', padding: premiumSpacing.lg, borderWidth: 1, borderColor: '#F1D8BF', borderRadius: premiumRadius.card, backgroundColor: '#FFF0DE' },
+  guideCopy: { zIndex: 1, width: '62%' },
+  guideEyebrow: { color: premiumColors.accentDark, fontSize: 8, fontWeight: '900', letterSpacing: 1.3 },
+  guideTitle: { color: premiumColors.ink, marginTop: premiumSpacing.xs, fontSize: 21, lineHeight: 28, fontWeight: '900', letterSpacing: -0.7 },
+  guideTruku: { position: 'absolute', right: 22, bottom: -6 },
+  guideButton: { position: 'absolute', right: premiumSpacing.md, bottom: premiumSpacing.md, width: 40, height: 40, zIndex: 2, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: premiumColors.borderSoft, borderRadius: 20, backgroundColor: premiumColors.paper },
   ownerBox: { gap: premiumSpacing.sm, padding: premiumSpacing.lg, borderLeftWidth: 3, borderLeftColor: premiumColors.sage, backgroundColor: premiumColors.sageSoft },
   ownerEyebrow: { color: premiumColors.sage, fontSize: 8, fontWeight: '900', letterSpacing: 1.2 },
   ownerTitle: { color: premiumColors.ink, fontSize: 17, fontWeight: '900', letterSpacing: -0.45 },

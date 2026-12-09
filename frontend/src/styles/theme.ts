@@ -1,16 +1,16 @@
 import type { ViewStyle } from 'react-native'
 
 export const colors = {
-  background: '#FFF8EF',
-  surface: '#FFFCF8',
+  background: '#FFF8F1',
+  surface: '#FFFBF6',
   surfaceStrong: '#FFFFFF',
-  orange: '#FF6A1A',
-  orangeDark: '#E95208',
-  orangeSoft: '#FFE8D5',
+  orange: '#FF7300',
+  orangeDark: '#F26300',
+  orangeSoft: '#FFE8D4',
   yellow: '#FFD36B',
-  brown: '#4A2A1C',
-  brownSoft: '#75594A',
-  line: '#EEDFD1',
+  brown: '#35241B',
+  brownSoft: '#76665C',
+  line: '#EEE1D5',
   green: '#78A94B',
   greenSoft: '#E9F4DB',
   pinkSoft: '#FBE8EF',
@@ -30,37 +30,37 @@ export const spacing = {
 } as const
 
 export const radius = {
-  sm: 10,
+  sm: 12,
   md: 16,
-  lg: 22,
+  lg: 20,
   pill: 999,
 } as const
 
 export const shadow: ViewStyle = {
-  shadowColor: '#5A3824',
-  shadowOffset: { width: 0, height: 6 },
-  shadowOpacity: 0.08,
-  shadowRadius: 14,
-  elevation: 3,
+  shadowColor: '#5C3D2B',
+  shadowOffset: { width: 0, height: 5 },
+  shadowOpacity: 0.07,
+  shadowRadius: 12,
+  elevation: 2,
 }
 
 // Consumer premium refresh tokens. Legacy tokens above remain intact so owner,
 // admin, and in-review flows do not change as part of this focused redesign.
 export const premiumColors = {
-  canvas: '#F7F5F0',
-  paper: '#FFFEFB',
-  ink: '#211F1C',
-  inkMuted: '#6D6962',
-  accent: '#D56C45',
-  accentDark: '#A94C2E',
-  sage: '#637464',
-  sageSoft: '#E7ECE6',
-  border: '#D9D5CB',
-  borderSoft: '#E9E5DC',
+  canvas: '#FFF8F1',
+  paper: '#FFFFFF',
+  ink: '#35241B',
+  inkMuted: '#76665C',
+  accent: '#FF7300',
+  accentDark: '#F26300',
+  sage: '#4E7A3B',
+  sageSoft: '#EAF5DE',
+  border: '#E7D8CB',
+  borderSoft: '#EEE1D5',
   night: '#121416',
   white: '#FFFFFF',
   overlay: 'rgba(15, 15, 13, 0.44)',
-  warning: '#B8563C',
+  warning: '#C94738',
 } as const
 
 export const premiumSpacing = {

@@ -33,7 +33,7 @@ const styles = StyleSheet.create({
   group: { gap: spacing.sm },
   label: { color: colors.brown, fontSize: 13, fontWeight: '900' },
   optional: { color: colors.brownSoft, fontSize: 11, fontWeight: '700' },
-  input: { minHeight: 50, paddingHorizontal: 14, borderWidth: 1, borderColor: colors.line, borderRadius: radius.md, color: colors.brown, backgroundColor: colors.white, fontSize: 14 },
+  input: { minHeight: 52, paddingHorizontal: 15, borderWidth: 1, borderColor: colors.line, borderRadius: 14, color: colors.brown, backgroundColor: colors.white, fontSize: 14 },
   inputError: { borderColor: colors.danger },
   multiline: { minHeight: 96, paddingTop: 14, textAlignVertical: 'top' },
   error: { color: colors.danger, fontSize: 11, lineHeight: 16 },

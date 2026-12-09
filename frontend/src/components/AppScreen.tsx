@@ -60,10 +60,10 @@ export function AppScreen({
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: colors.background },
   fill: { flex: 1 },
-  content: { padding: spacing.lg, paddingBottom: spacing.xxl, gap: spacing.lg },
+  content: { paddingHorizontal: spacing.lg, paddingTop: spacing.md, paddingBottom: 40, gap: spacing.lg },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: spacing.md },
   heading: { flex: 1 },
-  eyebrow: { color: colors.orange, fontSize: 12, fontWeight: '800', marginBottom: spacing.xs },
-  title: { color: colors.brown, fontSize: 27, fontWeight: '900', letterSpacing: -0.8 },
+  eyebrow: { color: colors.orange, fontSize: 11, fontWeight: '900', letterSpacing: 1.1, marginBottom: spacing.xs },
+  title: { color: colors.brown, fontSize: 26, lineHeight: 33, fontWeight: '900', letterSpacing: -0.9 },
   subtitle: { color: colors.brownSoft, fontSize: 14, lineHeight: 21, marginTop: spacing.sm },
 })

@@ -39,6 +39,7 @@ export type RootStackParamList = {
   OwnerProfileSettings: undefined
   UIStateGallery: undefined
   TrukuGallery: undefined
+  TrukuHomeConcept: undefined
   AdminDashboard: undefined
   AdminApplications: undefined
   AdminApplicationDetail: { applicationId: string }

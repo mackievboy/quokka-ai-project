@@ -1,6 +1,6 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
-import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native'
 import { useEffect, useRef, useState } from 'react'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
@@ -8,6 +8,7 @@ import { useAppState } from '../../hooks/useAppState'
 import { createMockLoginRunController, type MockLoginRunController } from '../../features/auth/mockLoginRun'
 import type { RootStackParamList } from '../../navigation/types'
 import { colors, radius, spacing } from '../../styles/theme'
+import { TrukuIllustration } from '../../components/TrukuIllustration'
 
 type Props = NativeStackScreenProps<RootStackParamList, 'OwnerLogin'>
 
@@ -65,7 +66,7 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
 
   return (
     <SafeAreaView style={styles.screen}>
-      <View style={styles.visual}><Image source={require('../../assets/quokka-foodtruck-hero.png')} style={styles.image} /></View>
+      <View style={styles.visual}><TrukuIllustration mood="hello" size={210} /></View>
       <View style={styles.copy}>
         <Text style={styles.eyebrow}>간편 로그인</Text>
         <Text style={styles.title}>소셜 계정으로{`\n`}가볍게 시작하세요</Text>
@@ -95,8 +96,7 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, padding: spacing.xl, backgroundColor: colors.background },
-  visual: { height: 210, marginTop: spacing.xl, overflow: 'hidden', borderRadius: radius.lg },
-  image: { width: '100%', height: '100%', resizeMode: 'cover' },
+  visual: { height: 210, alignItems: 'center', justifyContent: 'flex-end', marginTop: spacing.md, overflow: 'hidden', borderRadius: radius.lg, backgroundColor: colors.orangeSoft },
   copy: { marginTop: spacing.xl },
   eyebrow: { color: colors.orange, fontSize: 12, fontWeight: '900' },
   title: { color: colors.brown, marginTop: spacing.sm, fontSize: 29, lineHeight: 36, fontWeight: '900' },

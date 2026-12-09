@@ -32,15 +32,15 @@ export function AppButton({ label, loading, style, variant = 'primary', ...props
 
 const styles = StyleSheet.create({
   base: {
-    minHeight: 50,
+    minHeight: 52,
     paddingHorizontal: spacing.lg,
     justifyContent: 'center',
     alignItems: 'center',
-    borderRadius: radius.md,
+    borderRadius: 14,
   },
   primary: { backgroundColor: colors.orange },
-  secondary: { backgroundColor: colors.orangeSoft },
-  ghost: { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line },
+  secondary: { backgroundColor: colors.orangeSoft, borderWidth: 1, borderColor: '#FFD3B3' },
+  ghost: { backgroundColor: colors.white, borderWidth: 1, borderColor: colors.line },
   green: { backgroundColor: colors.greenSoft },
   pressed: { opacity: 0.82, transform: [{ scale: 0.99 }] },
   disabled: { opacity: 0.45 },

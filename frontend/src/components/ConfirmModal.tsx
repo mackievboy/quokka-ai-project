@@ -17,8 +17,9 @@ interface ConfirmModalProps {
 export function ConfirmModal({ cancelLabel = '취소', confirmLabel = '확인', danger, description, onCancel, onConfirm, title, visible }: ConfirmModalProps) {
   return (
     <Modal animationType="fade" transparent visible={visible} onRequestClose={onCancel}>
-      <Pressable accessibilityRole="button" accessibilityLabel="모달 닫기" style={styles.backdrop} onPress={onCancel}>
-        <Pressable accessibilityRole="none" style={styles.dialog} onPress={(event) => event.stopPropagation()}>
+      <View style={styles.modalRoot}>
+        <Pressable accessibilityRole="button" accessibilityLabel="모달 닫기" style={styles.backdrop} onPress={onCancel} />
+        <View accessibilityRole="alert" style={styles.dialog}>
           <View style={[styles.accent, danger && styles.dangerAccent]} />
           <Text style={styles.title}>{title}</Text>
           <Text style={styles.description}>{description}</Text>
@@ -26,15 +27,29 @@ export function ConfirmModal({ cancelLabel = '취소', confirmLabel = '확인', 
             <AppButton label={cancelLabel} variant="ghost" style={styles.button} onPress={onCancel} />
             <AppButton label={confirmLabel} style={[styles.button, danger && styles.dangerButton]} onPress={onConfirm} />
           </View>
-        </Pressable>
-      </Pressable>
+        </View>
+      </View>
     </Modal>
   )
 }
 
 const styles = StyleSheet.create({
-  backdrop: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.xl, backgroundColor: '#24170F88' },
-  dialog: { width: '100%', maxWidth: 420, overflow: 'hidden', padding: spacing.xl, borderRadius: radius.lg, backgroundColor: colors.white },
+  modalRoot: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.xl },
+  backdrop: { ...StyleSheet.absoluteFill, backgroundColor: '#24170FA8' },
+  dialog: {
+    width: '100%',
+    maxWidth: 420,
+    overflow: 'hidden',
+    padding: spacing.xl,
+    borderRadius: radius.lg,
+    backgroundColor: colors.white,
+    shadowColor: colors.brown,
+    shadowOffset: { width: 0, height: 12 },
+    shadowOpacity: 0.22,
+    shadowRadius: 24,
+    elevation: 12,
+    zIndex: 1,
+  },
   accent: { position: 'absolute', top: 0, left: 0, right: 0, height: 6, backgroundColor: colors.orange },
   dangerAccent: { backgroundColor: colors.danger },
   title: { color: colors.brown, fontSize: 20, fontWeight: '900' },

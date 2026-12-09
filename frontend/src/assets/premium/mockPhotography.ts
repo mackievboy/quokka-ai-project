@@ -7,19 +7,21 @@ const coffeePastry = require('./coffee-pastry.jpg') as ImageSourcePropType
 const pastryCloseup = require('./pastry-closeup.jpg') as ImageSourcePropType
 const takoyaki = require('./takoyaki.jpg') as ImageSourcePropType
 const coffeeCloseup = require('./coffee-closeup.jpg') as ImageSourcePropType
+const bungeoppangDaylight = require('./concept-bungeoppang-daylight.png') as ImageSourcePropType
+const takoyakiDaylight = require('./concept-takoyaki-daylight.png') as ImageSourcePropType
 
 const truckPhotos: Record<string, ImageSourcePropType> = {
-  'happy-bungeo': pastryCloseup,
-  takoyaki,
+  'happy-bungeo': bungeoppangDaylight,
+  takoyaki: takoyakiDaylight,
   coffee: coffeeCloseup,
 }
 
 const menuPhotos: Record<string, ImageSourcePropType> = {
-  redbean: pastryDark,
-  cream: coffeePastry,
-  mini: pastryDark,
-  classic: takoyaki,
-  cheese: pastryCloseup,
+  redbean: bungeoppangDaylight,
+  cream: bungeoppangDaylight,
+  mini: bungeoppangDaylight,
+  classic: takoyakiDaylight,
+  cheese: takoyakiDaylight,
   americano: coffeeCloseup,
   latte: coffeePastry,
 }
