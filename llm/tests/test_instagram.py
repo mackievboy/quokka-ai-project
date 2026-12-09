@@ -329,11 +329,12 @@ def test_컨테이너_ID가_없는_응답은_오류다() -> None:
         (200, {}),
         httpx2.Response(200, content=b""),
         httpx2.Response(200, text="<html>ok</html>"),
+        httpx2.Response(200, stream=httpx2.ByteStream(b"not-a-gzip-stream"), headers={"content-encoding": "gzip"}),
         (200, []),
         (200, {"id": "999", "error": {"code": 1}}),
         httpx2.Response(302, content=b""),
     ],
-    ids=["응답 없음", "서버 오류", "게시물 ID 없음", "200 빈 본문", "200 HTML", "200 배열", "200 오류 같이 옴", "302"],
+    ids=["응답 없음", "서버 오류", "게시물 ID 없음", "200 빈 본문", "200 HTML", "손상된 gzip", "200 배열", "200 오류 같이 옴", "302"],
 )
 def test_게시_결과가_불확실하면_다시_보내지_않고_확인_필요로_돌려준다(reply: object) -> None:
     meta = FakeMeta(ok_id("111"), status("FINISHED"), reply)

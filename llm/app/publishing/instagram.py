@@ -332,6 +332,8 @@ class InstagramClient:
                 headers=self._headers(),
                 timeout=timeout,
             )
+        except httpx2.DecodingError:
+            raise PublishUncertainError(container_id, "응답 본문 해석 실패") from None
         except httpx2.TransportError:
             raise PublishUncertainError(container_id, "응답 없음") from None
         if 400 <= response.status_code < 500:
