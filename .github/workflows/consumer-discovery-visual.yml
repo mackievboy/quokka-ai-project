@@ -1,0 +1,52 @@
+name: Consumer discovery actual screen validation
+on:
+  push:
+    branches:
+      - design/consumer-discovery-visual-check-20261209
+permissions:
+  contents: read
+jobs:
+  screenshot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install exact repo dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Typecheck production app screens
+        run: npm run typecheck
+      - name: Web runner dependencies (validation branch only)
+        run: |
+          npx expo install react-dom react-native-web @expo/metro-runtime --npm
+          npm install --no-save --package-lock=false playwright@1.58.0
+          npx playwright install --with-deps chromium
+      - name: Start React Native Web
+        run: |
+          CI=1 EXPO_OFFLINE=1 npx expo start --web --port 19006 >/tmp/discovery-expo.log 2>&1 &
+          for i in $(seq 1 100); do
+            if curl --fail --silent http://127.0.0.1:19006/ >/dev/null; then exit 0; fi
+            sleep 2
+          done
+          cat /tmp/discovery-expo.log
+          exit 1
+      - name: Browser interaction and screenshots (320, 390, 430)
+        run: node scripts/consumer-discovery-visual-check.cjs
+      - name: Copy Expo debug log
+        if: always()
+        run: |
+          mkdir -p artifacts
+          cp /tmp/discovery-expo.log artifacts/expo.log 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: consumer-discovery-visual-evidence
+          path: frontend/artifacts/
+          if-no-files-found: warn
