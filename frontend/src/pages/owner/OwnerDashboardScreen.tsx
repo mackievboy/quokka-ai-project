@@ -45,7 +45,7 @@ export function OwnerDashboardScreen() {
           </Pressable>
         </View>
       </View>
-      <BrandHero eyebrow="TODAY WITH YOUR TRUCK" title={'오늘도 맛있는 하루,\n트럭세권과 함께!'} description="매장 현황과 광고를 한곳에서 관리해요." variant="peach" />
+      <BrandHero eyebrow="TODAY WITH YOUR TRUCK" title={'오늘도 맛있는 하루,\n트럭세권과 함께!'} description="매장 현황과 광고를 한곳에서 관리해요." variant="peach" mood="hello" />
       <Text style={styles.mockMetric}>오늘의 수치는 UI 데모 데이터입니다.</Text>
       <View style={styles.metrics}>
         <AppCard style={[styles.metric, styles.metricGreen]}><Text style={styles.metricLabel}>오늘 방문 수</Text><Text style={styles.metricValue}>128</Text><Text style={styles.metricUnit}>명</Text></AppCard>
