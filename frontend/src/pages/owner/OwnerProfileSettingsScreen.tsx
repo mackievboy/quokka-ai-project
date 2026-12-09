@@ -23,7 +23,7 @@ export function OwnerProfileSettingsScreen({ navigation }: Props) {
     ['공통 상태 UI 확인', 'UIStateGallery'],
   ] as const
   return <AppScreen title="점주 프로필·설정" subtitle="계정과 등록 사업자 정보를 확인합니다.">
-    <BrandHero eyebrow="OWNER PROFILE" title={'우리 매장과 나,\\n한곳에서 관리해요.'} description="계정과 등록 정보를 확인해요." variant="sage" />
+    <BrandHero eyebrow="OWNER PROFILE" title={'우리 매장과 나,\n한곳에서 관리해요.'} description="계정과 등록 정보를 확인해요." variant="sage" />
     <AppCard style={styles.profile}><View style={styles.avatar}><TrukuIllustration mood="hello" size={62} /></View><View style={styles.flex}><Text style={styles.name}>{account?.displayName ?? '로그인 정보 없음'}</Text><Text style={styles.meta}>{ownerApplication?.truckName ?? '등록된 푸드트럭 없음'}</Text></View><StatusBadge tone={ownerStatusPresentation[ownerApplicationStatus].tone} label={ownerStatusPresentation[ownerApplicationStatus].label} /></AppCard>
     {ownerApplication ? <AppCard style={styles.business}><Text style={styles.businessTitle}>등록 사업자 정보 · Mock</Text>{[
       ['상호명', ownerApplication.businessName],
