@@ -72,19 +72,19 @@ export function AdminApplicationDetailScreen({ navigation, route }: Props) {
 }
 
 const styles = StyleSheet.create({
-  top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10, backgroundColor: '#FFF1DF' },
   id: { color: colors.brownSoft, fontSize: 10 },
-  section: { color: colors.brown, marginBottom: spacing.md, fontSize: 16, fontWeight: '900' },
+  section: { color: '#35241B', marginBottom: spacing.md, fontSize: 17, fontWeight: '900', letterSpacing: -0.4 },
   row: { flexDirection: 'row', gap: spacing.md, justifyContent: 'space-between', paddingVertical: spacing.sm, borderBottomWidth: 1, borderBottomColor: colors.line },
   label: { color: colors.brownSoft, fontSize: 12 },
   value: { flex: 1, color: colors.brown, fontSize: 13, fontWeight: '800', textAlign: 'right' },
   security: { color: colors.green, marginTop: spacing.md, fontSize: 10, lineHeight: 16 },
-  history: { paddingVertical: spacing.sm, borderBottomWidth: 1, borderBottomColor: colors.line },
+  history: { paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: '#F0DFD0' },
   historyTop: { flexDirection: 'row', justifyContent: 'space-between', gap: spacing.md },
   historyStatus: { color: colors.brown, fontSize: 12, fontWeight: '900' },
   historyTime: { color: colors.brownSoft, fontSize: 10 },
   historyReason: { color: colors.brownSoft, marginTop: 4, fontSize: 11, lineHeight: 16 },
-  form: { gap: spacing.sm },
+  form: { gap: 11, backgroundColor: '#FFF9F2' },
   actions: { flexDirection: 'row', gap: spacing.sm },
   button: { flex: 1 },
 })
