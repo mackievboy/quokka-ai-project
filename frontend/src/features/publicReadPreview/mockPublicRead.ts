@@ -20,13 +20,13 @@ const STORE_IDS = [
 const stores = [
   {
     id: STORE_IDS[0], name: '미리보기 붕어빵 트럭', category: { code: 'preview-dessert', name: '가상 디저트' },
-    thumbnail_url: null, is_open: true,
+    thumbnail_url: `https://images.example.test/stores/${STORE_IDS[0]}/thumbnails/20000000-0000-4000-8000-000000000777`, is_open: true,
     display_location: { source: 'current_session', region: { code: 'preview-region-a', name: '가상 지역 A' }, place_name: '미리보기 광장', latitude: 37.5, longitude: 127 },
     distance_m: null,
   },
   {
     id: STORE_IDS[1], name: '미리보기 식사 트럭', category: { code: 'preview-meal', name: '가상 식사' },
-    thumbnail_url: null, is_open: false,
+    thumbnail_url: `https://images.example.test/stores/${STORE_IDS[1]}/thumbnails/20000000-0000-4000-8000-000000000777`, is_open: false,
     display_location: { source: 'base_region', region: { code: 'preview-region-b', name: '가상 지역 B' }, place_name: null, latitude: null, longitude: null },
     distance_m: 0,
   },
