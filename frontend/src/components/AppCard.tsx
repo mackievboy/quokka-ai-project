@@ -1,7 +1,7 @@
 import type { PropsWithChildren } from 'react'
 import { StyleSheet, View, type ViewProps } from 'react-native'
 
-import { colors, radius, shadow, spacing } from '../styles/theme'
+import { colors, shadow } from '../styles/theme'
 
 export function AppCard({ children, style, ...props }: PropsWithChildren<ViewProps>) {
   return (
@@ -13,11 +13,11 @@ export function AppCard({ children, style, ...props }: PropsWithChildren<ViewPro
 
 const styles = StyleSheet.create({
   card: {
-    padding: spacing.lg,
+    padding: 18,
     borderWidth: 1,
-    borderColor: colors.line,
-    borderRadius: 18,
-    backgroundColor: colors.surfaceStrong,
+    borderColor: '#F0DFD0',
+    borderRadius: 21,
+    backgroundColor: '#FFFEFB',
     ...shadow,
   },
 })
