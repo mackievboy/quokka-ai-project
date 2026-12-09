@@ -163,7 +163,7 @@ export function CustomerHomeScreen() {
               <MaterialCommunityIcons name={winter ? 'snowflake' : 'truck-fast'} size={17} color={winter ? '#E6BC73' : '#FF9B33'} />
               <Text style={styles.approvedEyebrow}>{winter ? 'A LITTLE CHRISTMAS MAGIC' : 'STREET FOOD DISCOVERY'}</Text>
             </View>
-            {winter ? <Text style={styles.approvedEdition}>CHRISTMAS EDITION 2026</Text> : <Text style={styles.approvedEdition}>TRUKU ORIGINAL</Text>}
+            {winter ? null : <Text style={styles.approvedEdition}>TRUKU ORIGINAL</Text>}
           </View>
           <View style={styles.approvedHeroCopy}>
             <Text style={[styles.approvedTitle, compact && styles.approvedTitleCompact]}>
