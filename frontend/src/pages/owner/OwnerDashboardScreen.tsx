@@ -5,6 +5,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native'
 
 import { AppCard } from '../../components/AppCard'
 import { AppScreen } from '../../components/AppScreen'
+import { BrandHero } from '../../components/BrandHero'
 import { DeveloperConnectionStatus } from '../../components/DeveloperConnectionStatus'
 import { TrukuIllustration } from '../../components/TrukuIllustration'
 import type { RootStackParamList } from '../../navigation/types'
@@ -44,6 +45,8 @@ export function OwnerDashboardScreen() {
           </Pressable>
         </View>
       </View>
+      <BrandHero eyebrow="TODAY WITH YOUR TRUCK" title={'오늘도 맛있는 하루,\n트럭세권과 함께!'} description="매장 현황과 광고를 한곳에서 관리해요." variant="peach" />
+      <Text style={styles.mockMetric}>오늘의 수치는 UI 데모 데이터입니다.</Text>
       <View style={styles.metrics}>
         <AppCard style={[styles.metric, styles.metricGreen]}><Text style={styles.metricLabel}>오늘 방문 수</Text><Text style={styles.metricValue}>128</Text><Text style={styles.metricUnit}>명</Text></AppCard>
         <AppCard style={[styles.metric, styles.metricPink]}><Text style={styles.metricLabel}>찜한 수</Text><Text style={styles.metricValue}>42</Text><Text style={styles.metricUnit}>회</Text></AppCard>
@@ -69,6 +72,7 @@ export function OwnerDashboardScreen() {
 }
 
 const styles = StyleSheet.create({
+  mockMetric: { color: '#8B725F', fontSize: 10, fontWeight: '800' },
   header: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md },
   heading: { flex: 1, minWidth: 0 },
   headerActions: { flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
@@ -79,13 +83,13 @@ const styles = StyleSheet.create({
   settingsButtonPressed: { opacity: 0.78, transform: [{ scale: 0.97 }] },
   metrics: { flexDirection: 'row', gap: spacing.md },
   metric: { flex: 1, minHeight: 120 },
-  metricGreen: { backgroundColor: colors.greenSoft },
-  metricPink: { backgroundColor: colors.pinkSoft },
+  metricGreen: { backgroundColor: '#EAF3E4', borderColor: '#D8E7D0' },
+  metricPink: { backgroundColor: '#FFF1E1', borderColor: '#F4DFCB' },
   metricLabel: { color: colors.brownSoft, fontSize: 12, fontWeight: '700' },
   metricValue: { color: colors.brown, marginTop: spacing.sm, fontSize: 32, fontWeight: '900' },
   metricUnit: { color: colors.brownSoft, fontSize: 11 },
   shortcuts: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-  shortcut: { width: '48%', minHeight: 100, alignItems: 'center', justifyContent: 'center', gap: spacing.sm, borderWidth: 1, borderColor: colors.line, borderRadius: radius.md, backgroundColor: colors.white },
+  shortcut: { width: '48%', minHeight: 106, alignItems: 'center', justifyContent: 'center', gap: spacing.sm, borderWidth: 1, borderColor: '#F0DFD0', borderRadius: 20, backgroundColor: '#FFFEFB' },
   shortcutIcon: { width: 46, height: 46, alignItems: 'center', justifyContent: 'center', borderRadius: 23, backgroundColor: colors.orangeSoft },
   shortcutText: { color: colors.brown, fontSize: 13, fontWeight: '900' },
   notice: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
