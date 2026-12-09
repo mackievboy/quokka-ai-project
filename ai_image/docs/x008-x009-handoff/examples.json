@@ -1,8 +1,8 @@
 {
-  "brief_to_engine_optional": {
+  "brief_to_engine_required": {
     "job_id": "live-x008-009",
     "source_sha256": "504af4b68090d0549ca95d5be7c0c23519eda72aeb010478ada532b92622622e",
-    "creative_reference": {
+    "design_brief": {
       "brief_ref": "fixture-brief-1",
       "content": {
         "keep": [

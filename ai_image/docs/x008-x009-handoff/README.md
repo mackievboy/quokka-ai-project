@@ -12,7 +12,7 @@
 
 ## LLM · 현재 Draft #54
 
-/brief를 성공적으로 받고 해당 응답의 `appeal`·`experience`가 현재 `PostRequest` 검증을 통과한 경우에만 `/post`를 호출한다. 디자인 엔진에서 `/brief.content`를 볼지는 선택이다. 원래 의뢰·사진과 같은 `job_id` 및 원본 SHA-256에 연결하고, Backend가 검수된 결과의 원문을 보관한다. `keep`, `visual`, `mood`는 별도의 참고 입력 후보이며 기획과 제작 지시는 엔진이 소유한다. `mood`의 `없음`은 분위기 지정이 없다는 응답이다. `/brief` 오류 또는 `/post` 입력 검증 실패 후에도 완성 이미지·기존 버전을 유지하고 콘텐츠 생성 단계만 보류한다.
+/brief를 성공적으로 받고 해당 응답의 `appeal`·`experience`가 현재 `PostRequest` 검증을 통과한 경우에만 `/post`를 호출한다. 최종 서비스에서는 LLM이 `/brief`로 기획서를 생성하고, 검증된 `/brief.content` 전체를 디자인 엔진에 전달하는 과정이 필수다. 원래 의뢰·사진과 같은 `job_id` 및 원본 SHA-256에 연결하고, Backend가 검수된 결과의 원문을 보관한다. `keep`, `visual`, `mood` 등 기획서 필드와 원문은 유지한다. 기획서를 구체적인 구도·조명·레이아웃·레터링으로 구현하는 방식은 디자인 엔진이 창작 판단한다. `mood`의 `없음`은 분위기 지정이 없다는 응답이다. `/brief` 오류 또는 `/post` 입력 검증 실패 후에도 완성 이미지·기존 버전을 유지하고 콘텐츠 생성 단계만 보류한다.
 
 `/post`의 입력은 `store`, `today`, `image:{media_type,data}`, `appeal`, `experience`다. JPEG/PNG/WebP를 사용하며 디코딩한 바이트는 최대 5 MiB다. 실제 사용한 PNG는 한도 이내였다. 초과 시 원본과 별도 JPEG/WebP를 만들고 작은 글자까지 확인한 뒤 전달하는 방안과, 확인이 어려우면 콘텐츠 단계만 보류하는 방안을 협의한다. `copy`, `concept`, `business`는 현재 요청 필드 밖이므로 버전과 채널을 붙인 별도 JSON으로 유지한다. `examples.json`의 `post_request_shape_only_do_not_send`에는 실행할 수 없는 base64 자리표시자가 있다. Brief `appeal`은 모의 스키마 예제이며 실제 #54 생성 결과는 별도다.
 
@@ -24,7 +24,7 @@
 
 Image는 JPEG 파일과 검증 메타데이터를 반환한다. Backend는 업로드 승인·완료 증빙·버전 참조와 공개 적격을 관리한다. Infra는 비공개 R2 쓰기 역할·Gateway·정리 절차를 담당한다. #51·52의 R2 읽기 발급과 JPEG 공개 중계는 기존 계약을 유지한다. 업로드 권한과 완료 영수증은 후속 협의 사항이다. #53의 실환경·URL 정규화 검증 전에는 기존 `thumbnail_url=null` 경계를 유지한다. [Backend #51](https://github.com/mackievboy/quokka-ai-project/pull/51) · [Backend #52](https://github.com/mackievboy/quokka-ai-project/pull/52) · [Frontend #53](https://github.com/mackievboy/quokka-ai-project/pull/53)
 
-리뷰 요청 범위는 Backend의 작업·수정·R2 완료 경계, LLM의 참고입력과 `/post` 호환성, Frontend의 버전별 결과·승인·완성 레터링 표시, Infra의 Linux 런처·서비스 인증·쓰기 및 Gateway 검증이다.
+리뷰 요청 범위는 Backend의 작업·수정·R2 완료 경계, LLM 기획서 필수 전달과 `/post` 호환성, Frontend의 버전별 결과·승인·완성 레터링 표시, Infra의 Linux 런처·서비스 인증·쓰기 및 Gateway 검증이다.
 
 ### 공개 썸네일과 저장 상태
 
