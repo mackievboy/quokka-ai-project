@@ -42,7 +42,7 @@ async function main() {
         await page.getByText('붕어빵 (팥)').waitFor({timeout:15000})
         outcomes.push(await verify(page, errors, 'detail-menu', width))
         await page.getByRole('tab',{name:'매장 정보 보기'}).click()
-        await page.getByText('영업 일정').waitFor({timeout:15000})
+        await page.getByText('영업 일정',{exact:true}).waitFor({timeout:15000})
         outcomes.push(await verify(page, errors, 'detail-info', width))
         await page.getByRole('button',{name:'찜 해제'}).last().click()
         await page.getByRole('button',{name:'찜하기'}).last().waitFor({timeout:15000})
