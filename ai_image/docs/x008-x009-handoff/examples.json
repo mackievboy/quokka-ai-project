@@ -7,14 +7,13 @@
       "content": {
         "keep": [
           "butterflied shrimp",
-          "intact tails and shells",
-          "folded white paper tray"
+          "intact tails and shells"
         ],
         "visual": [
           "browned marks on the opened flesh",
           "orange tails and shells"
         ],
-        "appeal": "꼬리에서 펼쳐진 구운 살이 먼저 눈에 들어오는 새우구이.",
+        "appeal": "이 가게만의 장점이나 특징: 점주가 새우구이를 한입 간식으로 소개했습니다. 매력 후보: 산책 중 들르는 짧은 간식 시간, 친구와 나누는 시장 구경. 광고에 쓸 매력: 1. 걷다가 간식이 생각날 때 잠깐 들른다. 2. 함께 걷는 친구와 간식 시간을 만든다.",
         "experience": {
           "when": [
             "시장 구경 중",
@@ -31,51 +30,8 @@
             "이 냄새에 이끌려서"
           ]
         },
-        "mood": ""
+        "mood": "없음"
       }
-    }
-  },
-  "post_request_review_only": {
-    "store": {
-      "name": "트럭세권",
-      "category": "길거리 음식",
-      "menus": [
-        {
-          "name": "새우구이",
-          "price": 5000
-        }
-      ]
-    },
-    "today": {
-      "featured": {
-        "name": "새우구이",
-        "price": 5000,
-        "description": "명동 노점의 펼쳐 구운 새우와 흰 종이 용기. 꼬리와 껍질이 남아 있음. 나무 픽은 별개. 소스 재료와 판매량 미확인."
-      },
-      "place": "한빛공원 입구",
-      "start_at": "2026-12-12T17:00:00+09:00",
-      "end_at": "2026-12-12T21:00:00+09:00"
-    },
-    "image": {
-      "media_type": "image/png",
-      "data": "[BASE64_BYTES_OMITTED_FOR_GITHUB_REVIEW]"
-    },
-    "appeal": "꼬리에서 펼쳐진 구운 살이 먼저 눈에 들어오는 새우구이.",
-    "experience": {
-      "when": [
-        "시장 구경 중",
-        "산책 뒤에",
-        "간식이 생각날 때"
-      ],
-      "who": [
-        "친구와",
-        "혼자"
-      ],
-      "feeling": [
-        "출출해서",
-        "따끈한 게 당겨서",
-        "이 냄새에 이끌려서"
-      ]
     }
   },
   "actual_final_design_context": {
@@ -128,7 +84,6 @@
   "backend_lifecycle_proposed": {
     "scope": "proposal_for_backend_review",
     "submit": {
-      "idempotency_key": "shrimp-demo-20261209",
       "response_http": 202,
       "response": {
         "job_id": "shrimp-demo",
@@ -138,12 +93,18 @@
           "landing": "pending",
           "thumbnail": "pending"
         }
-      }
+      },
+      "idempotency_scope": [
+        "authorized_owner_id",
+        "store_id",
+        "owner_input_version_sha256"
+      ]
     },
     "cancel": {
       "request": {
         "job_id": "shrimp-demo",
-        "reason": "owner_requested"
+        "reason": "owner_requested",
+        "authorization_scope": "authenticated_owner_and_store"
       },
       "response": {
         "job_id": "shrimp-demo",
@@ -154,7 +115,8 @@
       "request": {
         "job_id": "shrimp-demo",
         "channel": "landing",
-        "failed_attempt_id": "attempt-1"
+        "failed_attempt_id": "attempt-1",
+        "authorization_scope": "authenticated_owner_and_store"
       },
       "response": {
         "job_id": "shrimp-demo",
@@ -167,5 +129,61 @@
         }
       }
     }
+  },
+  "example_provenance": {
+    "brief_and_post_inputs": "synthetic_shape_example_uses_research_owner_values",
+    "final_design_context": "preserved_actual_image_engine_result",
+    "post_request_requires": "valid successful brief and versioned completed SNS"
+  },
+  "post_request_shape_only_do_not_send": {
+    "store": {
+      "name": "트럭세권",
+      "category": "길거리 음식",
+      "menus": [
+        {
+          "name": "새우구이",
+          "price": 5000
+        }
+      ]
+    },
+    "today": {
+      "featured": {
+        "name": "새우구이",
+        "price": 5000,
+        "description": "펼쳐서 구운 새우입니다."
+      },
+      "place": "한빛공원 입구",
+      "start_at": "2026-12-12T17:00:00+09:00",
+      "end_at": "2026-12-12T21:00:00+09:00"
+    },
+    "image": {
+      "media_type": "image/png",
+      "data": "[NON_EXECUTABLE_BASE64_PLACEHOLDER]"
+    },
+    "appeal": "이 가게만의 장점이나 특징: 점주가 새우구이를 한입 간식으로 소개했습니다. 매력 후보: 산책 중 들르는 짧은 간식 시간, 친구와 나누는 시장 구경. 광고에 쓸 매력: 1. 걷다가 간식이 생각날 때 잠깐 들른다. 2. 함께 걷는 친구와 간식 시간을 만든다.",
+    "experience": {
+      "when": [
+        "시장 구경 중",
+        "산책 뒤에",
+        "간식이 생각날 때"
+      ],
+      "who": [
+        "친구와",
+        "혼자"
+      ],
+      "feeling": [
+        "출출해서",
+        "따끈한 게 당겨서",
+        "이 냄새에 이끌려서"
+      ]
+    }
+  },
+  "backend_jpeg_registration_proposal": {
+    "store_id": "00000000-0000-4000-8000-000000000101",
+    "asset_id": "00000000-0000-4000-8000-000000000102",
+    "content_type": "image/jpeg",
+    "byte_length": 85681,
+    "sha256": "20451686a4848d725feafbcef4d1bf0ae5429b92c63f814ec898e742d01a5ede",
+    "storage_state": "not_uploaded"
   }
 }
