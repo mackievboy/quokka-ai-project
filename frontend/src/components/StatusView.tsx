@@ -42,9 +42,9 @@ export function StatusView({ actionLabel, description, illustration, onAction, o
 }
 
 const styles = StyleSheet.create({
-  container: { minHeight: 330, alignItems: 'center', justifyContent: 'center', padding: spacing.xl, borderWidth: 1, borderColor: colors.line, borderRadius: radius.lg, backgroundColor: colors.white },
+  container: { minHeight: 350, alignItems: 'center', justifyContent: 'center', padding: 22, borderWidth: 1, borderColor: '#F1DFC8', borderRadius: 25, backgroundColor: '#FFF4E7' },
   spinner: { marginTop: -8, marginBottom: 4 },
-  title: { color: colors.brown, marginTop: spacing.sm, fontSize: 21, fontWeight: '900', letterSpacing: -0.6, textAlign: 'center' },
-  description: { maxWidth: 310, color: colors.brownSoft, marginTop: spacing.sm, fontSize: 13, lineHeight: 20, textAlign: 'center' },
+  title: { color: '#35241B', marginTop: spacing.sm, fontSize: 20, fontWeight: '900', letterSpacing: -0.7, textAlign: 'center' },
+  description: { maxWidth: 300, color: '#7A6252', marginTop: spacing.sm, fontSize: 12, lineHeight: 19, textAlign: 'center' },
   button: { alignSelf: 'stretch', marginTop: spacing.lg },
 })
