@@ -1,5 +1,6 @@
 import { Image, StyleSheet, Text, useWindowDimensions, View, type StyleProp, type ViewStyle } from 'react-native'
 import { trukuAssets } from '../assets/truku'
+import type { TrukuMood } from './TrukuIllustration'
 
 /**
  * Brand identity component for non-transactional introduction areas.
@@ -11,6 +12,7 @@ type BrandHeroProps = {
   title: string
   description?: string
   variant?: 'peach' | 'sage' | 'violet'
+  mood?: TrukuMood
   style?: StyleProp<ViewStyle>
 }
 
@@ -20,7 +22,8 @@ const backgrounds = {
   violet: '#F0EAF8',
 } as const
 
-export function BrandHero({ eyebrow, title, description, variant = 'peach', style }: BrandHeroProps) {
+export function BrandHero({ eyebrow, title, description, variant = 'peach', mood = 'fullbody', style }: BrandHeroProps) {
+  const mascotSource = mood === 'fullbody' ? trukuAssets.standard.fullbody : trukuAssets.standard.actions.find((asset) => asset.key === mood)?.source ?? trukuAssets.standard.fullbody
   const { width } = useWindowDimensions()
   const compact = width < 360
   return (
@@ -33,7 +36,7 @@ export function BrandHero({ eyebrow, title, description, variant = 'peach', styl
         {description ? <Text style={[styles.description, compact && styles.compactDescription]}>{description}</Text> : null}
       </View>
       <Image
-        source={trukuAssets.standard.fullbody}
+        source={mascotSource}
         accessibilityIgnoresInvertColors
         accessibilityLabel="초록색 스카프와 앞치마를 입은 공식 트쿠 캐릭터"
         resizeMode="contain"
