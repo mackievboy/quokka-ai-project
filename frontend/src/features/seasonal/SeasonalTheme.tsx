@@ -21,7 +21,7 @@ const fallback: SeasonalThemeContextValue = {
 const SeasonalThemeContext = createContext<SeasonalThemeContextValue>(fallback)
 
 export function SeasonalThemeProvider({ children }: PropsWithChildren) {
-  const [season, setSeason] = useState<Season>('default')
+  const [season, setSeason] = useState<Season>('christmas')
   const toggleSeason = useCallback(() => {
     setSeason((previous) => previous === 'default' ? 'christmas' : 'default')
   }, [])

@@ -18,6 +18,9 @@ const christmasMood: Record<string, string> = {
   location: 'tree',
   delicious: 'warm-cocoa',
   cooking: 'event',
+  resting: 'resting',
+  hello: 'hello',
+  excited: 'excited',
 }
 
 export function TrukuIllustration({ imageStyle, mood = 'hello', size = 180, style }: TrukuIllustrationProps) {

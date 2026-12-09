@@ -1,6 +1,7 @@
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native'
 
 import { colors, radius, spacing } from '../styles/theme'
+import { useSeasonalTheme } from '../features/seasonal/SeasonalTheme'
 import { AppButton } from './AppButton'
 import { TrukuIllustration, type TrukuMood } from './TrukuIllustration'
 
@@ -29,9 +30,11 @@ function resolveMood(tone: StatusTone, title: string): TrukuMood {
 }
 
 export function StatusView({ actionLabel, description, illustration, onAction, onSecondaryAction, secondaryActionLabel, title, tone = 'info' }: StatusViewProps) {
+  const { season } = useSeasonalTheme()
+  const christmas = season === 'christmas'
   return (
-    <View style={styles.container} accessibilityRole="summary">
-      <Text style={styles.eyebrow}>TRUCKSEKWON · EXPERIENCE</Text>
+    <View style={[styles.container, christmas && styles.christmasContainer]} accessibilityRole="summary">
+      <Text style={[styles.eyebrow, christmas && styles.christmasEyebrow]}>{christmas ? "TRUKU’S WINTER CARE · ❄" : "TRUCKSEKWON · EXPERIENCE"}</Text>
       <TrukuIllustration mood={illustration ?? resolveMood(tone, title)} size={150} />
       {tone === 'loading' ? <ActivityIndicator color={colors.orange} style={styles.spinner} /> : null}
       <Text style={styles.title}>{title}</Text>
@@ -43,6 +46,8 @@ export function StatusView({ actionLabel, description, illustration, onAction, o
 }
 
 const styles = StyleSheet.create({
+  christmasContainer: { borderColor: '#E9CEAA', backgroundColor: '#FFF5E7' },
+  christmasEyebrow: { color: '#B7533F' },
   container: { minHeight: 350, alignItems: 'center', justifyContent: 'center', padding: spacing.xl, borderWidth: 1, borderColor: '#F0DCC6', borderRadius: 24, backgroundColor: '#FFF9F1' },
   eyebrow: { color: colors.orangeDark, fontSize: 9, fontWeight: '900', letterSpacing: 1.2, marginBottom: spacing.sm },
   spinner: { marginTop: -8, marginBottom: 4 },

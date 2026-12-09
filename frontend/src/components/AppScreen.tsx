@@ -4,6 +4,7 @@ import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { useSeasonalTheme } from '../features/seasonal/SeasonalTheme'
 import { colors, premiumColors, premiumRadius, premiumSpacing, spacing } from '../styles/theme'
+import { WinterAccent } from './WinterAccent'
 
 interface AppScreenProps extends PropsWithChildren {
   eyebrow?: string
@@ -21,10 +22,11 @@ export function AppScreen({
   const holiday = season === 'christmas'
   const content = (
     <>
+      {holiday ? <WinterAccent compact mood="hello" /> : null}
       {(title || eyebrow || right) ? (
         <View style={[styles.header, holiday && styles.holidayHeader]}>
-          <View pointerEvents="none" style={[styles.halo, holiday && styles.holidayHalo]} />
-          <View pointerEvents="none" style={styles.decorativeDot} />
+
+
           <View style={styles.heading}>
             <Text style={[styles.eyebrow, holiday && styles.holidayEyebrow]}>{holiday ? 'HOLIDAY EDITION  ·  ' : 'TRUCKSEKWON  /  '}{eyebrow ?? 'PREMIUM EXPERIENCE'}</Text>
             {title ? <Text accessibilityRole="header" style={styles.title}>{title}</Text> : null}
@@ -59,14 +61,14 @@ const styles = StyleSheet.create({
   fill: { flex: 1 },
   content: { paddingHorizontal: premiumSpacing.lg, paddingTop: premiumSpacing.sm, paddingBottom: 42, gap: premiumSpacing.lg },
   header: { position: 'relative', flexDirection: 'row', minHeight: 144, alignItems: 'center', overflow: 'hidden', paddingHorizontal: premiumSpacing.lg, paddingVertical: premiumSpacing.lg, backgroundColor: '#FFEAD2', borderWidth: 1, borderColor: '#F3DBC3', borderRadius: premiumRadius.sheet },
-  holidayHeader: { backgroundColor: '#E5F0E5', borderColor: '#C9DCCA' },
+  holidayHeader: { backgroundColor: '#FFEAD5', borderColor: '#EACCAF', borderLeftWidth: 4, borderLeftColor: '#B95240' },
   halo: { position: 'absolute', width: 210, height: 210, borderRadius: 105, backgroundColor: '#FFDBB5', right: -85, top: -75 },
   holidayHalo: { backgroundColor: '#C8E1D0' },
   decorativeDot: { position: 'absolute', width: 72, height: 72, borderRadius: 36, right: 8, bottom: -30, backgroundColor: '#FFFFFF66' },
   heading: { flex: 1, minWidth: 0, zIndex: 1 },
   right: { flexShrink: 0, marginLeft: spacing.sm, zIndex: 2 },
   eyebrow: { color: colors.orangeDark, fontSize: 9, fontWeight: '900', letterSpacing: 1.1, marginBottom: premiumSpacing.xs },
-  holidayEyebrow: { color: '#306348' },
+  holidayEyebrow: { color: '#A94938' },
   title: { color: premiumColors.ink, fontSize: 25, lineHeight: 32, fontWeight: '900', letterSpacing: -0.9 },
   subtitle: { maxWidth: 290, color: premiumColors.inkMuted, fontSize: 12, lineHeight: 19, marginTop: premiumSpacing.sm },
   star: { position: 'absolute', right: 22, top: 14, fontSize: 23, color: '#E3A560', opacity: 0.83 },
