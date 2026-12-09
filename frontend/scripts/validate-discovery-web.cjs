@@ -45,8 +45,8 @@ async function run() {
         await page.getByRole('tab',{name:'메뉴'}).click()
         await page.getByText('붕어빵 (팥)').waitFor({timeout:15000})
         const detailMetric = await snapshot(page,'detail-'+width+'x844')
-        await page.getByRole('button',{name:'찜하기'}).first().click()
-        await page.getByRole('button',{name:'찜 해제'}).first().waitFor({timeout:12000})
+        await page.getByRole('button',{name:'찜 해제',exact:true}).first().click()
+        await page.getByRole('button',{name:'찜하기',exact:true}).first().waitFor({timeout:12000})
         assert.deepEqual(errors,[], 'browser errors')
         results.push({width,searchMetric,detailMetric,actions:['search','category','detail navigation','info/menu tabs','favorite'],pageErrors:errors.length})
       } catch(e) {
