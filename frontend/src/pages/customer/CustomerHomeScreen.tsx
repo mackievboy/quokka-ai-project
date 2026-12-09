@@ -126,39 +126,34 @@ export function CustomerHomeScreen() {
         </View>
       </SafeAreaView>
 
-      <View style={[styles.hero, { marginHorizontal: side, height: compact ? 225 : 238 }]}>
-        <View pointerEvents="none" style={styles.heroSun} />
-        <View pointerEvents="none" style={styles.heroCurve} />
-        <View pointerEvents="none" style={styles.heroCircle} />
-        <MaterialCommunityIcons name="star-four-points" size={22} color="#F6A345" style={styles.heroSparkle} />
+      <ImageBackground source={premiumPhotography.hero} resizeMode="cover" style={[styles.hero, { marginHorizontal: side, height: compact ? 320 : 352 }]} imageStyle={styles.heroPhoto}>
+        <View pointerEvents="none" style={styles.heroShade} />
+        <View style={styles.heroTopLine}>
+          <Text style={styles.heroEyebrow}>STREET FOOD DISCOVERY</Text>
+          <Text style={styles.photoTag}>PHOTO · MOCK</Text>
+        </View>
+        <View style={[styles.heroCopy, compact && styles.heroCopyCompact]}>
+          <Text style={[styles.heroTitle, compact && styles.heroTitleSmall]}>지금, 우리 동네{'\n'}푸드트럭을{'\n'}만나보세요!</Text>
+          <View style={styles.heroRule} />
+          <Text style={[styles.heroSubtitle, compact && styles.heroSubtitleSmall]}>거리에서 만나는 특별한 맛, 트럭세권!</Text>
+        </View>
         <Image
-          accessibilityLabel="초록색 앞치마를 입고 인사하는 공식 트쿠"
+          accessibilityLabel="푸드트럭 앞에서 인사하는 공식 트쿠"
           source={trukuAssets.standard.fullbody}
           resizeMode="contain"
-          style={[styles.heroMascot, { width: compact ? 153 : 177, height: compact ? 208 : 225 }]}
+          style={[styles.heroMascot, { width: compact ? 144 : 171, height: compact ? 184 : 218 }]}
         />
-        <View style={[styles.heroCopy, { left: compact ? 145 : 162, right: 9 }]}>
-          <Text style={[styles.heroEyebrow, compact && styles.heroEyebrowSmall]}>NEARBY FOOD DISCOVERY</Text>
-          <Text style={[styles.heroTitle, compact && styles.heroTitleSmall]}>가까운 곳에,{ '\n' }맛있는 즐거움.</Text>
-          <View style={styles.heroRule} />
-          <Text style={[styles.heroSubtitle, compact && styles.heroSubtitleSmall]}>지금 내 주변의{ '\n' }푸드트럭을 발견해 봐!</Text>
-          <Pressable accessibilityRole="button" accessibilityLabel="주변 푸드트럭 지도 열기" onPress={openMap} style={styles.heroLink}>
-            <Text style={styles.heroLinkText}>주변 탐색하기</Text>
-            <MaterialCommunityIcons name="arrow-top-right" size={16} color={C.ink} />
-          </Pressable>
-        </View>
-      </View>
-
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="음식 메뉴 푸드트럭 검색"
-        onPress={openSearch}
-        style={[styles.searchBar, { marginHorizontal: side }]}
-      >
-        <View style={styles.searchIcon}><MaterialCommunityIcons name="magnify" size={24} color={C.orange} /></View>
-        <Text style={styles.searchPlaceholder}>어떤 음식이 생각나?</Text>
-        <MaterialCommunityIcons name="arrow-right" size={21} color={C.ink} />
-      </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="음식 메뉴 푸드트럭 검색"
+          onPress={openSearch}
+          style={styles.searchBar}
+        >
+          <View style={styles.searchIcon}><MaterialCommunityIcons name="magnify" size={24} color={C.orange} /></View>
+          <Text style={styles.searchPlaceholder}>음식, 메뉴, 매장 검색</Text>
+          <MaterialCommunityIcons name="arrow-right" size={21} color={C.ink} />
+        </Pressable>
+      </ImageBackground>
 
       <CategoryRail compact={compact} onSelect={(category) => navigation.navigate('CustomerSearch', { initialCategory: category })} />
 
@@ -232,23 +227,28 @@ const styles = StyleSheet.create({
   brandName: { color: C.ink, fontSize: 19, fontWeight: '900', letterSpacing: -0.8 },
   brandCaption: { color: C.orange, fontSize: 7, fontWeight: '800', letterSpacing: 2.1 },
   bellButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 22, backgroundColor: C.paper },
-  hero: { position: 'relative', overflow: 'hidden', borderRadius: 28, backgroundColor: C.hero },
+  hero: { position: 'relative', overflow: 'hidden', borderRadius: 28, backgroundColor: '#50311D' },
+  heroPhoto: { borderRadius: 28 },
+  heroShade: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(33,19,10,0.36)' },
+  heroTopLine: { position: 'absolute', top: 18, left: 19, right: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  photoTag: { color: '#FFF5E9', fontSize: 8, fontWeight: '900', letterSpacing: 0.4, paddingHorizontal: 9, paddingVertical: 5, borderRadius: 999, backgroundColor: 'rgba(40,25,14,0.60)' },
   heroSun: { position: 'absolute', left: -44, top: -80, width: 265, height: 265, borderRadius: 150, backgroundColor: '#FFECCF' },
   heroCurve: { position: 'absolute', left: -135, bottom: -185, width: 390, height: 305, borderRadius: 200, backgroundColor: '#FFCC95' },
   heroCircle: { position: 'absolute', right: -26, top: -40, width: 120, height: 120, borderRadius: 65, backgroundColor: C.heroLight, opacity: 0.6 },
   heroSparkle: { position: 'absolute', top: 18, left: 20 },
-  heroMascot: { position: 'absolute', bottom: -2, left: -6 },
-  heroCopy: { position: 'absolute', top: 26, bottom: 10, justifyContent: 'flex-start' },
-  heroEyebrow: { color: '#BD5419', fontSize: 8, fontWeight: '900', letterSpacing: 1.0 },
+  heroMascot: { position: 'absolute', bottom: 68, right: -6 },
+  heroCopy: { position: 'absolute', top: 83, left: 18, width: 192, zIndex: 2 },
+  heroCopyCompact: { top: 72, width: 165 },
+  heroEyebrow: { color: '#FFE3BD', fontSize: 8, fontWeight: '900', letterSpacing: 1.0 },
   heroEyebrowSmall: { fontSize: 7, letterSpacing: 0.45 },
-  heroTitle: { color: C.ink, marginTop: 11, fontSize: 23, lineHeight: 30, fontWeight: '900', letterSpacing: -1.1 },
-  heroTitleSmall: { fontSize: 18.5, lineHeight: 25, letterSpacing: -0.8 },
-  heroRule: { marginTop: 10, width: 52, height: 4, borderRadius: 3, backgroundColor: C.orange },
-  heroSubtitle: { color: '#684B38', marginTop: 11, fontSize: 12, lineHeight: 18, fontWeight: '700' },
+  heroTitle: { color: '#FFFFFF', fontSize: 25, lineHeight: 31, fontWeight: '900', letterSpacing: -1.2, textShadowColor: 'rgba(0,0,0,0.4)', textShadowRadius: 6 },
+  heroTitleSmall: { fontSize: 22, lineHeight: 28, letterSpacing: -0.9 },
+  heroRule: { marginTop: 12, width: 60, height: 5, borderRadius: 4, backgroundColor: '#FF9F35' },
+  heroSubtitle: { color: '#FFF3E2', marginTop: 10, fontSize: 11, lineHeight: 17, fontWeight: '700', textShadowColor: 'rgba(0,0,0,0.4)', textShadowRadius: 4 },
   heroSubtitleSmall: { fontSize: 11, lineHeight: 16 },
   heroLink: { alignSelf: 'flex-start', minHeight: 36, marginTop: 10, flexDirection: 'row', gap: 3, alignItems: 'center' },
   heroLinkText: { color: C.ink, fontSize: 11, fontWeight: '900' },
-  searchBar: { minHeight: 58, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 9, paddingRight: 18, borderWidth: 1, borderColor: C.line, borderRadius: 20, backgroundColor: C.paper, ...premiumShadow },
+  searchBar: { position: 'absolute', left: 15, right: 15, bottom: 15, minHeight: 58, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 9, paddingRight: 18, borderWidth: 1, borderColor: 'rgba(255,255,255,0.9)', borderRadius: 20, backgroundColor: C.paper, ...premiumShadow },
   searchIcon: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: '#FFF0E4' },
   searchPlaceholder: { flex: 1, color: C.muted, fontSize: 14, fontWeight: '700' },
   categories: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 17, paddingBottom: 7 },
