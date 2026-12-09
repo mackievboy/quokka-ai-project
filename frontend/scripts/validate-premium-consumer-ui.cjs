@@ -34,7 +34,7 @@ assert.match(appScreen, /HOLIDAY EDITION/, 'shared screens should react to the s
 
 const detail = read(screens[3])
 assert.match(detail, /Backend 연동 후 실제 일정이 표시됩니다/, 'detail must not invent operating schedules')
-assert.match(detail, /MOCK PHOTO/, 'detail must label the photo fixture')
+assert.match(detail, /사진은 Mock 시안입니다/, 'detail must label the photo fixture')
 
 const navigation = read('App.tsx')
 for (const route of ['CustomerHome', 'CustomerMap', 'CustomerSearchTab', 'CustomerFavorites', 'CustomerProfile']) {
