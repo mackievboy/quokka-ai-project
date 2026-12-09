@@ -33,7 +33,7 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Activate screenshot entry only inside CI
         run: |
-          printf "import { registerRootComponent } from 'expo'\\n\\nimport App from './src/dev/FullPremiumVisualApp'\\n\\nregisterRootComponent(App)\\n" > index.ts
+          printf "import { registerRootComponent } from 'expo'\n\nimport App from './src/dev/FullPremiumVisualApp'\n\nregisterRootComponent(App)\n" > index.ts
       - name: Start isolated Expo Web
         run: |
           CI=1 EXPO_OFFLINE=1 npx expo start --web --port 19006 > /tmp/full-premium-expo.log 2>&1 &
