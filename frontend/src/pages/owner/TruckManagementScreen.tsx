@@ -3,6 +3,7 @@ import * as ImagePicker from 'expo-image-picker'
 import { useState } from 'react'
 import { Image, Linking, Pressable, StyleSheet, Text, View } from 'react-native'
 
+import { premiumPhotography } from '../../assets/premium/mockPhotography'
 import { AppButton } from '../../components/AppButton'
 import { AppCard } from '../../components/AppCard'
 import { AppScreen } from '../../components/AppScreen'
@@ -46,8 +47,8 @@ export function TruckManagementScreen() {
   return (
     <AppScreen title="매장·푸드트럭 관리" subtitle="소비자에게 보일 대표 정보를 관리하세요.">
     <BrandHero eyebrow="YOUR STREET FOOD STORY" title={'우리 매장의\n첫인상을 예쁘게.'} description="사진 한 장으로 맛있는 기억을 남겨요." />
-      <Pressable style={styles.imageBox} onPress={pickImage}>
-        <Image source={imageUri ? { uri: imageUri } : require('../../assets/quokka-foodtruck-hero.png')} style={styles.image} />
+      <Pressable accessibilityRole="button" accessibilityLabel="매장 대표 사진 변경" style={styles.imageBox} onPress={pickImage}>
+        <Image source={imageUri ? { uri: imageUri } : premiumPhotography.truck('happy-bungeo')} style={styles.image} />
         <View style={styles.editBadge}><MaterialCommunityIcons name="camera" size={20} color={colors.white} /><Text style={styles.editText}>사진 변경</Text></View>
       </Pressable>
       {uploadState === 'uploading' ? <Text style={styles.info}>이미지 업로드 진행 데모…</Text> : null}{uploadState === 'failed' ? <Text style={styles.error}>이미지 업로드에 실패했습니다. 다시 선택해 주세요.</Text> : null}{permissionError ? <View style={styles.permission}><Text style={styles.error}>사진 권한이 거부되었습니다.</Text><AppButton label="앱 설정 열기" variant="ghost" onPress={() => void Linking.openSettings()} /></View> : null}
@@ -65,9 +66,9 @@ export function TruckManagementScreen() {
 }
 
 const styles = StyleSheet.create({
-  imageBox: { height: 220, overflow: 'hidden', borderRadius: radius.lg, backgroundColor: colors.orangeSoft },
+  imageBox: { height: 236, overflow: 'hidden', borderRadius: 23, backgroundColor: '#F3DDBF' },
   image: { width: '100%', height: '100%', resizeMode: 'cover' },
-  editBadge: { position: 'absolute', right: 12, bottom: 12, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 8, borderRadius: radius.pill, backgroundColor: colors.brown },
+  editBadge: { position: 'absolute', right: 13, bottom: 13, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 13, paddingVertical: 9, borderRadius: radius.pill, backgroundColor: 'rgba(47,29,17,0.88)' },
   editText: { color: colors.white, fontSize: 11, fontWeight: '800' },
   form: { gap: spacing.lg },
   fieldLabel: { color: colors.brown, marginBottom: spacing.sm, fontSize: 13, fontWeight: '900' },
