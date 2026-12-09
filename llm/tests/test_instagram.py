@@ -43,6 +43,7 @@ class FakeMeta:
         self.replies = list(replies)
         self.requests: list[httpx2.Request] = []
         self.sleeps: list[float] = []
+        self.now = 0.0  # 가짜 시계. sleep하면 그만큼 흐른다.
 
     def handler(self, request: httpx2.Request) -> httpx2.Response:
         self.requests.append(request)
@@ -52,9 +53,13 @@ class FakeMeta:
         status, body = reply
         return httpx2.Response(status, json=body)
 
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
     def client(self, **kwargs: object) -> InstagramClient:
         http = httpx2.Client(transport=httpx2.MockTransport(self.handler))
-        return InstagramClient(config(), http_client=http, sleep=self.sleeps.append, **kwargs)
+        return InstagramClient(config(), http_client=http, sleep=self.sleep, clock=lambda: self.now, **kwargs)
 
     def calls(self) -> list[tuple[str, str]]:
         """(메서드, 경로+쿼리) 목록. 비교하기 쉽게 기본 주소는 뺀다."""
@@ -178,8 +183,8 @@ def test_게시할_수_없는_상태면_게시하지_않는다(code: str) -> Non
 
 def test_캐러셀_게시_순서와_내용() -> None:
     meta = FakeMeta(
-        ok_id("201"), status("FINISHED"),
-        ok_id("202"), status("FINISHED"),
+        ok_id("201"), ok_id("202"),  # 사진 컨테이너를 먼저 모두 만든다
+        status("FINISHED"), status("FINISHED"),  # 그다음 한꺼번에 확인
         ok_id("300"), status("FINISHED"),
         ok_id("999"),
     )
@@ -187,10 +192,61 @@ def test_캐러셀_게시_순서와_내용() -> None:
     result = meta.client().post_carousel(urls, "건대 오늘의 트럭")
 
     assert result == PublishResult(media_id="999", container_id="300")
+    assert meta.calls() == [
+        ("POST", f"/{USER}/media"),
+        ("POST", f"/{USER}/media"),
+        ("GET", "/201?fields=status_code"),
+        ("GET", "/202?fields=status_code"),
+        ("POST", f"/{USER}/media"),
+        ("GET", "/300?fields=status_code"),
+        ("POST", f"/{USER}/media_publish"),
+    ]
     assert meta.form(0) == {"image_url": urls[0], "is_carousel_item": "true"}  # 사진에는 게시글 없음
-    assert meta.form(2) == {"image_url": urls[1], "is_carousel_item": "true"}
+    assert meta.form(1) == {"image_url": urls[1], "is_carousel_item": "true"}
     assert meta.form(4) == {"media_type": "CAROUSEL", "children": "201,202", "caption": "건대 오늘의 트럭"}
     assert meta.form(6) == {"creation_id": "300"}
+    assert meta.sleeps == []
+
+
+def test_캐러셀은_처리_중인_사진만_다시_확인하고_한_번에_기다린다() -> None:
+    meta = FakeMeta(
+        ok_id("201"), ok_id("202"), ok_id("203"),
+        status("FINISHED"), status("IN_PROGRESS"), status("IN_PROGRESS"),  # 1차 확인
+        status("FINISHED"), status("FINISHED"),  # 60초 뒤: 202·203만 다시 확인
+        ok_id("300"), status("FINISHED"),
+        ok_id("999"),
+    )
+    urls = [f"https://img.example.com/{i}.jpg" for i in range(3)]
+    meta.client().post_carousel(urls, "글")
+    gets = [p for m, p in meta.calls() if m == "GET"]
+    assert gets[:5] == [f"/{i}?fields=status_code" for i in ("201", "202", "203", "202", "203")]
+    assert meta.sleeps == [60]  # 사진 수와 상관없이 한 번만 기다림
+
+
+def test_전체_마감_시간이_지나면_기다리지_않고_멈춘다() -> None:
+    meta = FakeMeta(ok_id("201"), ok_id("202"), *[status("IN_PROGRESS")] * 4)
+    urls = ["https://img.example.com/1.jpg", "https://img.example.com/2.jpg"]
+    with pytest.raises(ContainerNotReadyError) as info:
+        meta.client(poll_interval=60, max_wait=300, total_timeout=100).post_carousel(urls, "글")
+    assert info.value.timed_out
+    assert meta.sleeps == [60]  # 60초 뒤 확인, 그다음 120초는 마감 100초를 넘기므로 멈춤
+    assert all("media_publish" not in p for _, p in meta.calls())
+
+
+def test_마감이_게시_직전에_지났으면_게시하지_않는다() -> None:
+    meta = FakeMeta(ok_id("111"), status("FINISHED"))
+    client = meta.client(total_timeout=10)
+    original = client.get_status
+
+    def slow_status(container_id: str) -> str:  # 상태 확인 응답이 늦게 온 상황
+        meta.now += 11
+        return original(container_id)
+
+    client.get_status = slow_status
+    with pytest.raises(ContainerNotReadyError) as info:
+        client.post_image("https://img.example.com/a.jpg", "글")
+    assert info.value.timed_out and info.value.container_id == "111"
+    assert len(meta.requests) == 2  # 게시 요청 없음
 
 
 @pytest.mark.parametrize("count", [0, 1, 11])

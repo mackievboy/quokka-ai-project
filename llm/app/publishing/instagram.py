@@ -9,7 +9,7 @@
     2. GET  /{container_id}?fields=status_code  FINISHED가 될 때까지 확인
     3. POST /{ig_user_id}/media_publish  creation_id               → 게시물 ID
   캐러셀
-    1. 사진마다 POST /media  image_url, is_carousel_item=true  → 사진 컨테이너 (각각 FINISHED 확인)
+    1. 사진마다 POST /media  image_url, is_carousel_item=true  → 사진 컨테이너 (모두 만든 뒤 한꺼번에 FINISHED 확인)
     2. POST /media  media_type=CAROUSEL, children=ID1,ID2,…, caption → 묶음 컨테이너 (FINISHED 확인)
     3. POST /media_publish  creation_id=묶음 컨테이너 ID      → 게시물 ID
 
@@ -39,6 +39,10 @@ DEFAULT_API_VERSION = "v27.0"
 # Meta 권장: 컨테이너 상태는 1분에 한 번, 5분까지만 확인한다.
 POLL_INTERVAL_SECONDS = 60.0
 MAX_WAIT_SECONDS = 300.0
+
+# 게시 1건 전체 마감 시간. 넘으면 게시 요청을 보내지 않고 멈춘다.
+# 캐러셀 최악: 사진 대기 5분 + 묶음 대기 5분 + 요청 시간. 예약 작업 타임아웃과 맞출 값이다(인프라와 협의).
+TOTAL_TIMEOUT_SECONDS = 900.0
 
 CONNECT_TIMEOUT_SECONDS = 10.0
 READ_TIMEOUT_SECONDS = 60.0
@@ -92,7 +96,10 @@ class InstagramApiError(InstagramError):
 
 
 class ContainerNotReadyError(InstagramError):
-    """컨테이너가 게시할 수 있는 상태(FINISHED)가 되지 않음. 게시 요청은 보내지 않았다."""
+    """컨테이너가 게시할 수 있는 상태(FINISHED)가 되지 않았거나, 게시 1건 전체 마감 시간이 지남.
+
+    어느 경우든 게시 요청은 보내지 않았다(올라간 것 없음).
+    """
 
     def __init__(self, container_id: str, status_code: str, *, timed_out: bool = False) -> None:
         reason = "기다리는 시간이 지남" if timed_out else "게시할 수 없는 상태"
@@ -162,36 +169,45 @@ class InstagramClient:
         *,
         http_client: httpx2.Client | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
         poll_interval: float = POLL_INTERVAL_SECONDS,
         max_wait: float = MAX_WAIT_SECONDS,
+        total_timeout: float = TOTAL_TIMEOUT_SECONDS,
     ) -> None:
         self._config = config
         self._http = http_client or httpx2.Client(
             timeout=httpx2.Timeout(READ_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS)
         )
         self._sleep = sleep
+        self._clock = clock
         self._poll_interval = poll_interval
         self._max_wait = max_wait
+        self._total_timeout = total_timeout
 
     # ---- 게시 (밖에서 부르는 곳) ----
 
     def post_image(self, image_url: str, caption: str) -> PublishResult:
         """사진 1장 게시."""
+        deadline = self._clock() + self._total_timeout
         container_id = self.create_image_container(image_url, caption=caption)
-        self.wait_until_ready(container_id)
+        self.wait_until_ready(container_id, deadline=deadline)
+        self._check_deadline(container_id, deadline)
         return self.publish(container_id)
 
     def post_carousel(self, image_urls: Sequence[str], caption: str) -> PublishResult:
-        """사진 2~10장을 묶어 게시 1건으로 올림."""
+        """사진 2~10장을 묶어 게시 1건으로 올림.
+
+        사진 컨테이너를 먼저 모두 만든 뒤 한꺼번에 기다린다. Meta가 사진들을 동시에 처리하므로
+        한 장씩 기다릴 때(최악 약 55분)보다 훨씬 짧다(최악 약 10분).
+        """
         if not CAROUSEL_MIN <= len(image_urls) <= CAROUSEL_MAX:
             raise ValueError(f"캐러셀 사진은 {CAROUSEL_MIN}~{CAROUSEL_MAX}장이어야 합니다 (받은 수: {len(image_urls)})")
-        children = []
-        for url in image_urls:
-            child_id = self.create_image_container(url, carousel_item=True)
-            self.wait_until_ready(child_id)
-            children.append(child_id)
+        deadline = self._clock() + self._total_timeout
+        children = [self.create_image_container(url, carousel_item=True) for url in image_urls]
+        self.wait_until_ready(*children, deadline=deadline)
         container_id = self.create_carousel_container(children, caption)
-        self.wait_until_ready(container_id)
+        self.wait_until_ready(container_id, deadline=deadline)
+        self._check_deadline(container_id, deadline)
         return self.publish(container_id)
 
     # ---- 단계별 호출 ----
@@ -224,18 +240,35 @@ class InstagramClient:
             raise InstagramApiError("상태 확인", 200, meta_message="status_code 없음")
         return status
 
-    def wait_until_ready(self, container_id: str) -> None:
-        """FINISHED면 돌아간다. 처음엔 바로 확인하고, 그 뒤 poll_interval마다 max_wait까지 확인한다."""
-        checks = int(self._max_wait // self._poll_interval) + 1
-        for i in range(checks):
-            status = self.get_status(container_id)
-            if status == "FINISHED":
+    def wait_until_ready(self, *container_ids: str, deadline: float | None = None) -> None:
+        """모든 컨테이너가 FINISHED가 되면 돌아간다.
+
+        처음엔 바로 확인하고, 아직 처리 중인 것만 poll_interval마다 다시 확인한다.
+        max_wait 또는 deadline(전체 마감 시각)을 넘기게 되면 기다리지 않고 멈춘다.
+        """
+        started = self._clock()
+        pending = list(container_ids)
+        while True:
+            still = []
+            for container_id in pending:
+                status = self.get_status(container_id)
+                if status == "FINISHED":
+                    continue
+                if status != "IN_PROGRESS":  # ERROR, EXPIRED, PUBLISHED(이미 게시됨) 등
+                    raise ContainerNotReadyError(container_id, status)
+                still.append(container_id)
+            if not still:
                 return
-            if status != "IN_PROGRESS":  # ERROR, EXPIRED, PUBLISHED(이미 게시됨) 등
-                raise ContainerNotReadyError(container_id, status)
-            if i < checks - 1:
-                self._sleep(self._poll_interval)
-        raise ContainerNotReadyError(container_id, "IN_PROGRESS", timed_out=True)
+            wake = self._clock() + self._poll_interval
+            if wake - started > self._max_wait or (deadline is not None and wake > deadline):
+                raise ContainerNotReadyError(still[0], "IN_PROGRESS", timed_out=True)
+            pending = still
+            self._sleep(self._poll_interval)
+
+    def _check_deadline(self, container_id: str, deadline: float) -> None:
+        """게시 요청 직전 마지막 확인. 마감이 지났으면 게시하지 않는다(올라간 것 없음)."""
+        if self._clock() > deadline:
+            raise ContainerNotReadyError(container_id, "FINISHED", timed_out=True)
 
     def publish(self, container_id: str) -> PublishResult:
         """게시 요청. 한 번만 보낸다. 결과가 불확실하면 PublishUncertainError."""
