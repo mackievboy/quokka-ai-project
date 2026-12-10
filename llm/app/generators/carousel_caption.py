@@ -3,13 +3,13 @@
 import json
 import time
 from dataclasses import dataclass
-from pathlib import Path
 from string import Template
 from typing import Protocol
 
 from pydantic import ValidationError
 
-from app.generators.ad_copy import AdGenerationError, ClientReply, Prompts
+# 프롬프트 파일은 광고 생성과 같은 llm/prompts/에 있다.
+from app.generators.ad_copy import PROMPTS_DIR, AdGenerationError, ClientReply, Prompts
 from app.schemas import CarouselCaptionContent, CarouselCaptionRequest
 
 
@@ -24,9 +24,6 @@ class CarouselGenerationResult:
     elapsed_seconds: float
     input_tokens: int
     output_tokens: int
-
-
-PROMPTS_DIR = Path(__file__).resolve().parents[1] / "prompts"
 
 
 def render_carousel_prompts(request: CarouselCaptionRequest) -> Prompts:
