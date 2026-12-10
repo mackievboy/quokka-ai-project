@@ -1,7 +1,12 @@
 """Instagram 게시 클라이언트 (서비스 공식 비즈니스 계정).
 
-1단계 범위: Meta Graph API로 사진 1장 게시와 캐러셀 게시를 실제로 수행하는 부분만 만든다.
-한도 조회·보내기 전 검사·게시글 조립·오류 세분화·결과 Schema는 다음 단계에서 붙인다.
+1단계: Meta Graph API로 사진 1장 게시와 캐러셀 게시를 실제로 수행한다.
+       캐러셀 게시글은 4단계부터 글 함수로만 받는다. 1단계(#67)에서 문자열로 받던 방식이 여기서 바뀌었다
+       (app/에는 아직 post_carousel을 부르는 곳이 없다).
+2단계: 남은 게시 한도 조회(get_publishing_limit).
+4단계: 캐러셀 게시글은 '최종 포함 사진 위치 → 게시글' 함수(CaptionBuilder)로만 받는다. 사진을 뺀 뒤 남은 사진에
+       맞춰 글을 만들어 빠진 사진의 가게 글이 남지 않는다. 문자열을 넘기면 요청을 보내기 전에 TypeError로 거부한다.
+5단계: 캐러셀에서 사진 탓으로 준비되지 않은 이미지만 빼고 다시 묶으며, 게시 결과 불명은 상태 조회로 대조한다.
 
 흐름 (Meta 문서 2026-12-09 확인, Graph API v27.0)
   사진 1장
@@ -25,6 +30,19 @@
   지났으면 보내지 않는다(DeadlineExceededError). 요청 하나의 타임아웃도 남은 시간을 넘지 않는다.
 - 클라이언트가 직접 만든 HTTP 연결은 close() 또는 with 문으로 닫는다. 밖에서 넘긴 연결은 넘긴 쪽이 닫는다.
   닫기 실패는 InstagramCloseError다. with 블록 안에서 이미 오류가 났으면 그 오류를 덮지 않는다.
+
+캐러셀에서 이미지를 빼는 기준 (5단계, Meta 오류 코드·IG Container 문서 2026-12-10 확인)
+- 빼는 것은 그 사진 때문이라고 볼 수 있는 경우만이다.
+  · 사진 컨테이너 만들기를 Meta가 이미지 문제로 거절: HTTP 400이고 (code, subcode) 짝이 문서와 같을 때
+    (IMAGE_REJECTIONS). 일시 장애 표시(is_transient=true)가 붙은 거절은 다시 하면 될 수도 있어 빼지 않는다.
+  · 사진 컨테이너 상태가 ERROR
+  · 다른 사진은 FINISHED인데 이 사진만 max_wait가 지나도록 IN_PROGRESS
+- 그 밖의 실패는 사진 탓이 아니다: 토큰·권한·호출 한도·게시 한도·계정 제한·Meta 일시 장애·네트워크·
+  상태 조회 실패·처음 보는 상태값·준비된 사진 없이 시간 초과·전체 마감.
+  이때는 남은 요청을 보내지 않고 원래 오류를 그대로 낸다. 게시 요청 전이라 올라간 것은 없다.
+- 묶는 순서는 받은 순서 그대로다. Meta 처리 속도에 따라 바뀌지 않는다.
+- 한 장만 남으면 그 사진으로 단일 게시 컨테이너를 새로 만든다(캐러셀 사진 컨테이너는 혼자 게시할 수 없다).
+- 게시글은 사진을 뺀 뒤 최종 포함 사진 위치로 글 함수를 불러 만든다(4단계). 빠진 사진의 가게 글은 남지 않는다.
 """
 
 import os
@@ -55,6 +73,23 @@ READ_TIMEOUT_SECONDS = 60.0
 # 캐러셀 사진 수. Meta 문서끼리 최대 10장/20장으로 어긋나서 작은 쪽(10장)을 쓴다.
 CAROUSEL_MIN = 2
 CAROUSEL_MAX = 10
+
+# 캐러셀 게시글 함수: 최종 포함 이미지 위치(받은 순서) → 게시글. 4단계 caption.carousel_caption_builder가 만든다.
+# 캐러셀 게시글은 이 함수로만 받는다. 문자열은 남은 사진에 맞춰 다시 만들 수 없어 요청 전에 TypeError로 거부한다.
+CaptionBuilder = Callable[[tuple[int, ...]], str]
+
+# 사진 컨테이너 만들기에서 "이 사진 때문"이라고 Meta가 알려 주는 거절: HTTP 400 + 문서의 (code, subcode) 짝.
+# 짝이 문서와 다르거나, 일시 장애 표시(is_transient=true)가 붙었거나, 여기 없는 거절(토큰·권한·한도·
+# 계정 제한·일시 장애·처음 보는 코드)은 사진 탓으로 보지 않는다.
+IMAGE_REJECTIONS = frozenset(
+    {
+        (9004, 2207052),  # 주소에서 미디어를 받지 못함 (주소가 틀렸거나 공개되지 않음)
+        (36000, 2207004),  # 이미지가 너무 큼 (8MiB)
+        (36001, 2207005),  # 지원하지 않는 이미지 형식
+        (36003, 2207009),  # 가로:세로 비율이 4:5 ~ 1.91:1 밖
+        (100, 2207023),  # 미디어 종류를 알 수 없음
+    }
+)
 
 _ID = re.compile(r"[0-9]{1,32}")
 _VERSION = re.compile(r"v[0-9]{1,3}\.[0-9]{1,3}")
@@ -127,12 +162,35 @@ class DeadlineExceededError(InstagramError):
 
 
 class PublishUncertainError(InstagramError):
-    """게시 요청을 보냈지만 올라갔는지 알 수 없음. 다시 보내지 말고 컨테이너 ID로 대조한다."""
+    """게시 요청을 보냈지만 올라갔는지 알 수 없음. 다시 보내지 말고 컨테이너 ID로 대조한다.
 
-    def __init__(self, container_id: str, reason: str) -> None:
+    캐러셀이면 그 게시 요청에 어느 이미지가 들어갔는지도 담는다(PublishResult와 같은 뜻).
+    Backend가 매장별 게시 상태를 '확인 필요'와 '제외'로 나눠 적을 때 쓴다.
+    """
+
+    def __init__(
+        self,
+        container_id: str,
+        reason: str,
+        *,
+        included_indexes: tuple[int, ...] = (),
+        excluded_images: tuple["CarouselImageFailure", ...] = (),
+        single_image_fallback: bool = False,
+    ) -> None:
         super().__init__(f"컨테이너 {container_id}: 게시 여부 확인 필요 ({reason})")
         self.container_id = container_id
         self.reason = reason
+        self.included_indexes = included_indexes
+        self.excluded_images = excluded_images
+        self.single_image_fallback = single_image_fallback
+
+
+class CarouselPreparationError(InstagramError):
+    """캐러셀에 쓸 이미지를 준비하지 못해 게시하지 않음."""
+
+    def __init__(self, failures: Sequence["CarouselImageFailure"]) -> None:
+        super().__init__("캐러셀 이미지가 남지 않아 게시하지 않았습니다")
+        self.failures = tuple(failures)
 
 
 class InstagramCloseError(InstagramError):
@@ -186,6 +244,60 @@ class InstagramConfig:
 class PublishResult:
     media_id: str  # 인스타에 올라간 게시물 ID (Backend가 이력에 남길 외부 식별자)
     container_id: str  # 게시에 쓴 컨테이너 ID (대조용)
+    # 아래는 캐러셀일 때만 채운다. 위치는 post_carousel에 넘긴 image_urls의 순서(0부터)다.
+    included_indexes: tuple[int, ...] = ()  # 게시물에 들어간 이미지 (받은 순서)
+    excluded_images: tuple["CarouselImageFailure", ...] = ()  # 뺀 이미지와 이유 (위치 순서)
+    single_image_fallback: bool = False  # 한 장만 남아 단일 게시로 바꿈
+
+
+@dataclass(frozen=True)
+class PublishingLimit:
+    """지금 계정의 게시 한도. Meta가 직전 window_seconds(보통 24시간) 동안 센 값이다."""
+
+    used: int  # 이미 쓴 게시 수 (캐러셀도 1건)
+    total: int  # 한도 (문서상 50 또는 100이라 어긋나서, 실제 값은 이것으로 확인한다)
+    window_seconds: int  # 세는 기간 (86400 = 24시간, 고정 시각이 아니라 계속 움직이는 기간)
+
+    @property
+    def remaining(self) -> int:
+        return max(self.total - self.used, 0)
+
+
+@dataclass(frozen=True)
+class CarouselImageFailure:
+    """캐러셀에서 뺀 이미지 하나.
+
+    reason
+      image_rejected          사진 컨테이너 만들기를 Meta가 이미지 문제로 거절 (http_status·meta_code·meta_subcode)
+      container_error         사진 컨테이너 상태가 ERROR
+      container_wait_timeout  다른 사진은 준비됐는데 이 사진만 max_wait 동안 처리 중
+    """
+
+    index: int
+    reason: str
+    http_status: int | None = None
+    meta_code: int | None = None
+    meta_subcode: int | None = None
+
+
+@dataclass(frozen=True)
+class PublishReconciliation:
+    """게시 결과 불명을 컨테이너 상태로 대조한 결과.
+
+    published
+      True  상태가 PUBLISHED: 게시물이 올라갔다.
+      None  그 밖의 상태(FINISHED·IN_PROGRESS·ERROR·EXPIRED 등): 올라가지 않았다고 단정하지 않는다.
+            다시 게시할지는 Backend가 정한다(이 클라이언트는 자동으로 다시 게시하지 않는다).
+    게시물 ID(media_id)는 이 대조로 알 수 없다. Meta 컨테이너 조회 결과(id·status_code·status 등)에는
+    게시물 ID가 없다. published=True여도 Backend는 '게시됨·외부 ID 미확인'으로 적고, 외부 ID는 따로 확인한다.
+    """
+
+    container_id: str
+    status_code: str
+
+    @property
+    def published(self) -> bool | None:
+        return True if self.status_code == "PUBLISHED" else None
 
 
 class InstagramClient:
@@ -253,22 +365,113 @@ class InstagramClient:
         self.wait_until_ready(container_id, deadline=deadline)
         return self.publish(container_id, deadline=deadline)
 
-    def post_carousel(self, image_urls: Sequence[str], caption: str) -> PublishResult:
-        """사진 2~10장을 묶어 게시 1건으로 올림.
+    def post_carousel(self, image_urls: Sequence[str], caption: CaptionBuilder) -> PublishResult:
+        """사진 2~10장을 묶어 게시한다. 사진 탓으로 준비되지 않은 사진은 빼고 결과에 적는다(모듈 설명의 5단계 기준).
 
-        사진 컨테이너를 먼저 모두 만든 뒤 한꺼번에 기다린다. Meta가 사진들을 동시에 처리하므로
-        한 장씩 기다릴 때(최악 약 55분)보다 훨씬 짧다(최악 약 10분).
+        caption은 글 함수만 받는다(caption.carousel_caption_builder). 사진을 뺀 뒤 최종 포함 사진 위치로 불러 글을 만든다.
+        문자열은 요청을 보내기 전에 TypeError로 거부한다. 1단계(#67)의 문자열 방식에서 바뀌었고, app/에는 아직 부르는 곳이 없다.
+        """
+        return self.post_carousel_with_partial_failures(image_urls, caption)
+
+    def post_carousel_with_partial_failures(
+        self, image_urls: Sequence[str], caption: CaptionBuilder
+    ) -> PublishResult:
+        """사진 탓으로 실패한 이미지를 빼고 다시 묶고, 1장만 남으면 단일 게시로 바꾼다.
+
+        - caption: '최종 포함 이미지 위치 → 게시글' 함수(4단계 caption.carousel_caption_builder)만 받는다.
+          사진을 뺀 뒤에 불러서, 빠진 사진의 가게가 글에 남지 않는다. 함수가 오류를 내면 묶음·게시 요청을
+          보내지 않는다(올라간 것 없음). 문자열은 남은 사진에 맞춰 다시 만들 수 없으므로 요청을 보내기 전에
+          TypeError로 거부한다.
+        - 사진 탓이 아닌 실패는 남은 요청을 보내지 않고 원래 오류를 그대로 낸다(올라간 것 없음).
+        - 모든 사진이 사진 탓으로 빠지면 CarouselPreparationError (failures에 위치별 이유).
+        - 게시 요청이 불명확하면 PublishUncertainError에 포함·제외 이미지를 담아 낸다. 다시 게시하지 않는다.
         """
         if not CAROUSEL_MIN <= len(image_urls) <= CAROUSEL_MAX:
             raise ValueError(f"캐러셀 사진은 {CAROUSEL_MIN}~{CAROUSEL_MAX}장이어야 합니다 (받은 수: {len(image_urls)})")
+        if not callable(caption):
+            raise TypeError("캐러셀 게시글은 글 함수로 넘겨야 합니다 (caption.carousel_caption_builder)")
         deadline = self._clock() + self._total_timeout
-        children = [
-            self.create_image_container(url, carousel_item=True, deadline=deadline) for url in image_urls
-        ]
-        self.wait_until_ready(*children, deadline=deadline)
-        container_id = self.create_carousel_container(children, caption, deadline=deadline)
+        failures: list[CarouselImageFailure] = []
+        pending: dict[str, tuple[int, str]] = {}
+        for index, url in enumerate(image_urls):
+            try:
+                child = self.create_image_container(url, carousel_item=True, deadline=deadline)
+            except InstagramApiError as error:
+                if not _is_image_rejection(error):
+                    raise  # 토큰·권한·한도·일시 장애 등: 남은 사진도 같은 이유로 실패하므로 여기서 멈춘다
+                failures.append(
+                    CarouselImageFailure(
+                        index,
+                        "image_rejected",
+                        http_status=error.http_status,
+                        meta_code=error.code,
+                        meta_subcode=error.subcode,
+                    )
+                )
+                continue
+            pending[child] = (index, url)
+
+        prepared: list[tuple[int, str, str]] = []
+        started = self._clock()
+        while pending:
+            still: dict[str, tuple[int, str]] = {}
+            for child, (index, url) in pending.items():
+                status = self.get_status(child, deadline=deadline)  # 조회 실패는 사진 탓이 아니므로 그대로 낸다
+                if status == "FINISHED":
+                    prepared.append((index, url, child))
+                elif status == "IN_PROGRESS":
+                    still[child] = (index, url)
+                elif status == "ERROR":  # Meta가 이 사진을 처리하지 못함
+                    failures.append(CarouselImageFailure(index, "container_error"))
+                else:  # EXPIRED·PUBLISHED·처음 보는 값: 방금 만든 사진 컨테이너에서 나올 상태가 아니다
+                    raise ContainerNotReadyError(child, status)
+            if not still:
+                break
+            wake = self._clock() + self._poll_interval
+            waited_too_long = wake - started > self._max_wait
+            if wake > deadline or (waited_too_long and not prepared):
+                # 전체 마감이거나 준비된 사진이 하나도 없으면 사진 탓이 아니라 게시 1건의 시간 초과다
+                raise ContainerNotReadyError(next(iter(still)), "IN_PROGRESS", timed_out=True)
+            if waited_too_long:  # 다른 사진은 준비됐는데 이 사진들만 남음
+                failures.extend(CarouselImageFailure(index, "container_wait_timeout") for index, _ in still.values())
+                break
+            pending = still
+            self._sleep(self._poll_interval)
+
+        excluded = tuple(sorted(failures, key=lambda failure: failure.index))
+        if not prepared:
+            raise CarouselPreparationError(excluded)
+        prepared.sort(key=lambda item: item[0])  # 처리가 끝난 순서가 아니라 받은 순서대로 묶는다
+        included = tuple(index for index, _, _ in prepared)
+        single = len(prepared) == 1
+        text = caption(included)  # 최종 포함 사진에 맞춘 게시글
+        if single:
+            # 캐러셀 사진 컨테이너는 혼자 게시할 수 없고 게시글도 붙일 수 없어, 그 사진으로 새로 만든다
+            _, url, _ = prepared[0]
+            container_id = self.create_image_container(url, caption=text, deadline=deadline)
+        else:
+            children = [child for _, _, child in prepared]
+            container_id = self.create_carousel_container(children, text, deadline=deadline)
         self.wait_until_ready(container_id, deadline=deadline)
-        return self.publish(container_id, deadline=deadline)
+        try:
+            result = self.publish(container_id, deadline=deadline)
+        except PublishUncertainError as error:
+            # 이 게시 요청에 어느 이미지가 들어갔는지 Backend가 매장별로 적을 수 있게 함께 넘긴다
+            raise PublishUncertainError(
+                error.container_id,
+                error.reason,
+                included_indexes=included,
+                excluded_images=excluded,
+                single_image_fallback=single,
+            ) from None
+        return PublishResult(result.media_id, result.container_id, included, excluded, single)
+
+    def reconcile_publish(self, container_id: str) -> PublishReconciliation:
+        """게시 결과 불명인 컨테이너의 상태를 한 번 조회한다. 게시 요청은 다시 보내지 않는다.
+
+        상태 조회로는 게시물 ID(media_id)를 알 수 없다(PublishReconciliation 설명).
+        """
+        return PublishReconciliation(container_id=container_id, status_code=self.get_status(container_id))
 
     # ---- 단계별 호출 (deadline: 게시 1건 전체 마감 시각, clock 기준. None이면 마감 없음) ----
 
@@ -368,6 +571,30 @@ class InstagramClient:
             raise PublishUncertainError(container_id, f"HTTP {response.status_code}, 게시물 ID 확인 못 함")
         return PublishResult(media_id=media_id, container_id=container_id)
 
+    def get_publishing_limit(self) -> PublishingLimit:
+        """남은 게시 한도 조회 (2단계). 게시 한도를 쓰지 않는 읽기 요청이다.
+
+        GET /{ig_user_id}/content_publishing_limit?fields=quota_usage,config
+        → {"data": [{"quota_usage": 2, "config": {"quota_total": 50, "quota_duration": 86400}}]}
+        한도가 남았는지 보고 게시를 막을지·미룰지는 Backend가 정한다. 여기서는 값만 돌려준다.
+        """
+        step = "한도 조회"
+        body = self._request(
+            step,
+            "GET",
+            f"/{self._config.user_id}/content_publishing_limit",
+            params={"fields": "quota_usage,config"},
+        )
+        data = body.get("data")
+        item = data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else {}
+        conf = item.get("config") if isinstance(item.get("config"), dict) else {}
+        used = _int_or_none(item.get("quota_usage"))
+        total = _int_or_none(conf.get("quota_total"))
+        window = _int_or_none(conf.get("quota_duration"))
+        if used is None or total is None or window is None or min(used, total, window) < 0:
+            raise InstagramApiError(step, 200, meta_message="한도 값이 없거나 숫자가 아님")
+        return PublishingLimit(used=used, total=total, window_seconds=window)
+
     # ---- 내부 ----
 
     def _headers(self) -> dict[str, str]:
@@ -453,3 +680,14 @@ def _check_id(value: str) -> None:
 
 def _int_or_none(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _is_image_rejection(error: InstagramApiError) -> bool:
+    """Meta가 이 사진 때문이라고 알려 준 거절인지.
+
+    일시 장애 표시(is_transient=true)가 붙으면 다시 하면 될 수도 있으므로 사진 탓으로 보지 않는다.
+    그 밖에는 HTTP 400이고 (code, subcode) 짝이 문서와 같을 때(IMAGE_REJECTIONS)만 사진 탓이다.
+    """
+    if error.is_transient:
+        return False
+    return error.http_status == 400 and (error.code, error.subcode) in IMAGE_REJECTIONS
