@@ -1,5 +1,6 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons'
-import { Pressable, StyleSheet, Text, View } from 'react-native'
+import { useState } from 'react'
+import { Image, Pressable, StyleSheet, Text, View } from 'react-native'
 
 import type { PublicMenuItem, PublicStoreDetail, PublicStoreListItem } from '../../api/publicReadModels'
 import { publicDistance, publicOpenStatus, publicPrice, publicSessionTime } from '../../features/publicReadPreview/state'
@@ -10,6 +11,18 @@ function transmittedLocation(store: PublicStoreListItem) {
   return store.displayLocation?.placeName ?? store.displayLocation?.region?.name ?? null
 }
 
+function PublicThumbnail({ url, detail = false }: { url: string | null; detail?: boolean }) {
+  const [failed, setFailed] = useState(false)
+  if (!url || failed) {
+    return <View style={[styles.placeholder, detail && styles.detailPlaceholder]} accessibilityLabel="등록된 대표 이미지 없음">
+      <MaterialCommunityIcons name="truck-outline" size={34} color={colors.orange} />
+    </View>
+  }
+  return <Image source={{ uri: url }} resizeMode="cover"
+    style={detail ? styles.detailImage : styles.thumbnailImage}
+    accessibilityLabel="푸드트럭 대표 이미지" onError={() => setFailed(true)} />
+}
+
 export function PublicStoreCard({ onPress, selected, store }: { onPress: () => void; selected: boolean; store: PublicStoreListItem }) {
   const distance = publicDistance(store.distanceM)
   const location = transmittedLocation(store)
@@ -18,9 +31,7 @@ export function PublicStoreCard({ onPress, selected, store }: { onPress: () => v
   return (
     <Pressable accessibilityRole="button" accessibilityState={{ selected }} accessibilityLabel={`${store.name} 상세 보기`} onPress={onPress}>
       <AppCard style={[styles.storeCard, selected && styles.selectedCard]}>
-        <View style={styles.placeholder} accessibilityLabel="등록된 대표 이미지 없음">
-          <MaterialCommunityIcons name="truck-outline" size={34} color={colors.orange} />
-        </View>
+        <PublicThumbnail key={store.imageUrl ?? 'no-image'} url={store.imageUrl} />
         <View style={styles.storeCopy}>
           <View style={styles.row}>
             <Text style={styles.storeName}>{store.name}</Text>
@@ -50,6 +61,7 @@ function SessionRow({ label, session }: { label: string; session: NonNullable<Pu
 export function PublicStoreDetailView({ detail }: { detail: PublicStoreDetail }) {
   return (
     <AppCard style={styles.detailCard}>
+      {detail.imageUrl ? <PublicThumbnail key={detail.imageUrl} url={detail.imageUrl} detail /> : null}
       <Text style={styles.sectionEyebrow}>공개 매장 상세 · 가상 응답</Text>
       <Text style={styles.detailTitle}>{detail.name}</Text>
       <Text style={styles.category}>{detail.category.name}</Text>
@@ -82,6 +94,9 @@ const styles = StyleSheet.create({
   storeCard: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.md, borderRadius: radius.md },
   selectedCard: { borderColor: colors.orange, borderWidth: 2 },
   placeholder: { width: 72, height: 72, alignItems: 'center', justifyContent: 'center', borderRadius: radius.md, backgroundColor: colors.orangeSoft },
+  thumbnailImage: { width: 72, height: 72, borderRadius: radius.md },
+  detailImage: { width: '100%', height: 192, borderRadius: radius.md },
+  detailPlaceholder: { width: '100%', height: 192 },
   storeCopy: { flex: 1, gap: spacing.xs },
   row: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
   storeName: { flex: 1, color: colors.brown, fontSize: 16, fontWeight: '900' },

@@ -33,7 +33,7 @@ export interface PublicStoreListItem {
   id: string
   name: string
   category: PublicCategory
-  imageUrl: null
+  imageUrl: string | null
   isOpen: boolean | null
   displayLocation: PublicLocation | null
   distanceM: number | null
