@@ -17,7 +17,7 @@ DB 적용·복구 및 역할 검토는 [RLS 안내](../../supabase/policies/owne
 기본 `app.main:app`은 변경 없이 `/health`만 등록한다. 이미 제한 역할과 가상 membership을 준비한 개발 환경에서 Backend 디렉터리를 기준으로 실행한다.
 
 ```powershell
-python -m uvicorn app.owner_dev:create_app --factory --host 127.0.0.1 --port 8000 --log-config uvicorn-log-config.json --no-access-log
+python -m uvicorn app.owner_dev:create_app --factory --host 127.0.0.1 --port 8002 --workers 1 --log-config uvicorn-log-config.json --no-access-log
 ```
 
 실행 명령은 안내이며 이번 작업에서 VM이나 외부 공개 서버를 시작하지 않았다.
@@ -34,6 +34,47 @@ python -m uvicorn app.owner_dev:create_app --factory --host 127.0.0.1 --port 800
 
 실제 URL·토큰·비밀번호는 Git·PR·로그에 넣지 않는다. 새 역할의 비밀번호 생성·Secret 공급·공유 환경 기동은 별도 적용 단계다.
 worker 계정은 점주 factory에 공급하지 않는다. JobWorkerRepository는 별도 worker=True OwnerDatabase만 받으며 HTTP 경로가 없다.
+
+## PR #66 Infra 리뷰: 공유 개발 환경 연결안
+
+2026-12-10. 생산자는 Backend 점주 앱, 소비자는 Frontend 점주 화면이며 배포·Gateway·Secret·TLS는 Infra(seolwoom) 검토 대상이다. 이 문서는 실행안을 구체화하며 공유 VM 실행·Gateway 변경 승인을 대신하지 않는다. 공통 API나 다른 담당자의 설정은 변경하지 않는다.
+
+현재 `owner_dev`는 `/health`와 점주 경로만 조립한다. 이번 연결안은 **기존 공개 조회·대표 이미지 프로세스를 유지하고 `/owner/`만 별도 upstream으로 연결**하는 방식이다. `owner_dev`를 기존 공개 프로세스의 실행 명령으로 대체하지 않는다. 단일 앱 통합은 별도 수명주기·계정 분리·회귀 검토 후 진행한다.
+
+- 기존 공개 upstream: 현재 검증된 factory·SHA·환경·포트·읽기/이미지 Secret을 그대로 기록하고 유지한다. 대표 이미지 Migration 적용 후에는 해당 Schema와 호환되는 기존 이미지 factory를 사용하며 옛 공개 전용 factory로 임의 교체하지 않는다.
+- 점주 upstream: 같은 VM의 `127.0.0.1:8002`를 **예시 포트**로 사용한다. Infra가 포트 사용 여부와 네트워크 경계를 확인한 뒤 최종 주소를 기록한다. 다른 컨테이너·호스트의 Gateway는 이 loopback에 직접 연결할 수 없으므로 내부 주소·TLS 경계를 별도로 합의한다.
+- Gateway 라우팅 제안: `/owner/` 하위만 점주 upstream으로 보내고 prefix와 원래 HTTP 메서드·본문·Bearer·Idempotency-Key를 보존한다. `/owner/stores`를 `/stores`로 바꾸는 prefix 제거는 하지 않는다. `/stores`와 기존 대표 이미지 경로·공개 `/health`는 기존 upstream에 남긴다.
+- 정확한 `/owner`와 잘못된 경로의 처리도 Infra와 확인해 공개 앱으로 잘못 우회하거나 redirect로 POST를 재전송하지 않게 한다. 점주 앱의 `/health`는 loopback에서 별도 점검한다. 200 health만으로 JWT·매장 권한·업무 SQL 정상 여부를 판단하지 않는다.
+
+Backend 디렉터리에서 위 명령을 사용할 수 있다. 저장소 루트에서 실행할 때는 다음과 같다. 두 명령은 동일한 프로세스를 실행하는 대안이며 동시에 띄우지 않는다.
+
+```text
+python -m uvicorn app.owner_dev:create_app --factory --app-dir backend --host 127.0.0.1 --port 8002 --workers 1 --log-config backend/uvicorn-log-config.json --no-access-log
+```
+
+Python 3.12와 해당 승인 SHA의 고정 의존성을 사용한다. 별도 점주 프로세스에 `OWNER_DATABASE_URL`과 JWT·DB CA/예산·로그 설정만 안전하게 공급한다. 파일 자동 로딩·관리 계정 fallback은 없으며 worker LOGIN·기존 이미지 issuer Secret을 점주 앱에 공급하지 않는다. 실제 Secret을 명령 인자·채팅·Git·로그에 넣지 않는다.
+
+실행 소스 기준은 `9e67ae87c42ed111305741cd5e63e2cbb50e6f80`이다. 이번 후속은 문서만 보강하며 실제 적용 시에는 Infra와 승인한 **후속 head 전체 SHA**와 세 Migration의 버전을 함께 기록한다. 기존 공개 upstream의 별도 SHA도 기록한다. #69 실행기·Migration과 별도 브랜치 공개 최적화 `d31b3c4`를 포함했다고 가정하지 않는다. 자세한 DB 적용 순서와 실패 분기는 [적용·복구 안내](../../supabase/policies/owner-ad-jobs.md)를 따른다.
+
+### 공유 환경 연결 전·후 인수 항목
+
+아래는 Backend·Infra·Frontend가 조율된 개발 환경에서 수행할 절차다. 실제 Supabase·VM·Gateway 통과 결과는 아직 없다.
+
+1. 변경 전 기존 공개 목록·상세·메뉴·대표 이미지의 상태와 공개/비공개 기준을 기록한다. 가상 fixture와 검증된 SHA를 사용하고 실제 개인정보를 로그에 남기지 않는다.
+2. 점주 프로세스의 startup TLS·제한 역할 감사 통과와 loopback health를 확인한 뒤, 승인된 가상 사용자의 Bearer로 `/owner/stores`를 확인한다. JWT 없는 요청은 401, 권한 없는 매장은 404여야 한다.
+3. 승인된 가상 매장·메뉴·영업 회차로 신규 접수 202 → 동일 키/입력 200·동일 job ID → 다른 입력 409 → 개별 작업·이력 200을 확인한다. 권한 회수 후 조회/재접수 차단도 별도 승인된 fixture로 확인한다. 공개 API에서 받은 메뉴만으로 비공개 관리 매장의 선택 데이터를 대체하지 않는다.
+4. Gateway 연결 후 같은 점주 검사를 반복하고 200/202/400/401/404/405/409/413/422 및 유도 가능한 안전한 오류에서 `Cache-Control: no-store`와 캐시 MISS/BYPASS를 확인한다. 500/503·전송 장애는 합의한 개발 fault injection에서만 확인한다. 사용자 간 응답 공유·stale 응답 제공·POST 자동 재시도를 허용하지 않는다.
+5. 기존 공개 목록·상세·메뉴·대표 이미지가 기존 upstream으로 계속 연결되는지 회귀 확인한다. 이미지 200·철회/비공개 404·목록/상세 null 기준은 기존 대표 이미지 계약을 따른다. 점주 연결 때문에 공개 경로가 404로 바뀌면 연결을 중단한다.
+6. 앱·Uvicorn·Gateway·APM에서 토큰·원문 본문·query·원시 경로의 매장/작업 ID를 저장하지 않는지 확인한다. 현재 앱 접근 로그에서 점주 경로는 `/unmatched`로 정제된다. Gateway가 원시 URL을 남기면 앱 정제만으로 보호되지 않는다.
+7. Infra가 VM의 pool 대기·권한 감사·업무 SQL·전체 HTTP 시간을 각각 측정한다. 앱의 HTTP 12초/DB 5초는 현재 후보 예산이다. Gateway/JWKS/네트워크까지 포함한 성공 보장이 아니며, Gateway timeout·표준 오류와 함께 판단한다. 예산 증가는 Backend 단독으로 적용하지 않는다. 기존 공개·이미지 pool과 새 점주 pool의 합산 연결 수도 확인한다.
+
+실패 시 Gateway의 새 점주 경로를 비활성화하고 점주 프로세스만 중단한다. 기존 공개/이미지 upstream을 유지하며 점주 URL을 공개 upstream으로 fallback시키지 않는다. 전달됐을 수 있는 POST의 결과는 확인된 job ID 조회 또는 **동일 사용자·키·입력** 재접수로 확인한다. 새 키를 자동 생성하거나 processing을 다시 실행하지 않는다. DB에 저장된 작업·이력과 기존 공개 자산은 보존한다.
+
+### Frontend 리뷰의 후속 범위
+
+관리 매장별 메뉴·영업 회차 선택 조회와 앱 재실행 후 작업 목록/복구 정책은 아직 API로 제공하지 않는다. 전체 목록 대신 개별 이벤트 조회를 안내하지 않는다. 1차 연결은 명시적으로 승인된 가상 선택 데이터로 제한하고 실제 제작 폼 연결은 해당 조회·권한·페이지·복구 계약을 합의한 뒤 진행한다. 현재 `job_id`가 있으면 개별 조회가 가능하고, 응답을 잃어 ID가 없으면 동일 키/입력을 보존했을 때만 같은 접수를 복구할 수 있다. 앱 재실행 후의 키 보관·만료 정책은 Frontend와 별도 합의한다.
+
+mood/promotion·장소·영업시간 등 최종 생성 입력 규칙도 #54/#69와 협의한다. 현재 #66 접수 상한을 LLM 최종 허용값으로 안내하거나 Frontend에서 임의로 자르거나 채우지 않는다. 새 조회 API·공통 계약·기본 앱 조립 변경은 이번 문서 수정에 포함하지 않는다.
 
 ## 검증 명령
 
@@ -69,6 +110,8 @@ Supabase의 auth.users는 이 격리 DB 안에서만 최소 가상 테이블로 
 2026-12-08 Python 3.12.10에서 신규 단위·API 검사 15개, 공식 Backend 검사 386개(신규 포함),
 ComfyUI Mock 7개와 pip check가 통과했다. PostgreSQL 17.12의 임시 localhost TLS 검사도 통과했고 서버를 종료했다.
 기존 TestClient의 Starlette deprecation 경고는 남아 있다. 실제 공유 Supabase·VM·Gateway·R2 검증은 실행하지 않았다.
+
+2026-12-10 문서 후속 검증: 점주 단위/API 15개·HTTP 로그 회귀 7개 통과. PostgreSQL 17.12의 새 localhost TLS DB에서 기존 공개/대표 이미지/점주 접수 전체 DB 회귀와 위 적용 안내의 메타데이터 SQL을 실행했다. 역할 4개·LOGIN별 대응 그룹·RLS/FORCE·postgres 소유 고정 definer·직접 EXECUTE 차단, 실제 두 제한 LOGIN의 TLS 연결을 확인했고 임시 서버를 종료했다. 문서 링크·factory별 경로 구분·git diff --check도 확인했다. 이 결과는 공유 Supabase·Gateway 적용 성공을 뜻하지 않는다.
 
 ## 활성화 전 남은 일
 
