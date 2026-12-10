@@ -2,7 +2,7 @@
 
 1단계: Meta Graph API로 사진 1장 게시와 캐러셀 게시를 실제로 수행한다.
 2단계: 남은 게시 한도 조회(get_publishing_limit).
-보내기 전 검사·게시글 조립·오류 세분화·결과 Schema는 다음 단계에서 붙인다.
+5단계: 일부 이미지가 준비되지 않으면 제외하고 재구성하며, 게시 결과 불명은 상태 조회로 대조한다.
 
 흐름 (Meta 문서 2026-12-09 확인, Graph API v27.0)
   사진 1장
@@ -136,6 +136,14 @@ class PublishUncertainError(InstagramError):
         self.reason = reason
 
 
+class CarouselPreparationError(InstagramError):
+    """캐러셀에 쓸 이미지를 준비하지 못해 게시하지 않음."""
+
+    def __init__(self, failures: Sequence["CarouselImageFailure"]) -> None:
+        super().__init__("캐러셀 이미지가 남지 않아 게시하지 않았습니다")
+        self.failures = tuple(failures)
+
+
 class InstagramCloseError(InstagramError):
     """직접 만든 HTTP 연결을 닫지 못함. 게시 실패가 아니다.
 
@@ -187,6 +195,9 @@ class InstagramConfig:
 class PublishResult:
     media_id: str  # 인스타에 올라간 게시물 ID (Backend가 이력에 남길 외부 식별자)
     container_id: str  # 게시에 쓴 컨테이너 ID (대조용)
+    included_indexes: tuple[int, ...] = ()
+    excluded_images: tuple["CarouselImageFailure", ...] = ()
+    single_image_fallback: bool = False
 
 
 @dataclass(frozen=True)
@@ -200,6 +211,24 @@ class PublishingLimit:
     @property
     def remaining(self) -> int:
         return max(self.total - self.used, 0)
+
+
+@dataclass(frozen=True)
+class CarouselImageFailure:
+    index: int
+    reason: str
+    http_status: int | None = None
+    meta_code: int | None = None
+
+
+@dataclass(frozen=True)
+class PublishReconciliation:
+    container_id: str
+    status_code: str
+
+    @property
+    def published(self) -> bool | None:
+        return True if self.status_code == "PUBLISHED" else None
 
 
 class InstagramClient:
@@ -268,21 +297,77 @@ class InstagramClient:
         return self.publish(container_id, deadline=deadline)
 
     def post_carousel(self, image_urls: Sequence[str], caption: str) -> PublishResult:
-        """사진 2~10장을 묶어 게시 1건으로 올림.
+        """사진 2~10장을 묶어 게시한다. 준비 실패 사진은 제외하고 결과에 기록한다."""
+        return self.post_carousel_with_partial_failures(image_urls, caption)
 
-        사진 컨테이너를 먼저 모두 만든 뒤 한꺼번에 기다린다. Meta가 사진들을 동시에 처리하므로
-        한 장씩 기다릴 때(최악 약 55분)보다 훨씬 짧다(최악 약 10분).
+    def post_carousel_with_partial_failures(
+        self, image_urls: Sequence[str], caption: str
+    ) -> PublishResult:
+        """실패 이미지를 제외해 다시 구성하고, 1장만 준비되면 단일 게시로 전환한다.
+
+        게시 요청이 불명확한 경우는 이 메서드에서도 전파한다. 이를 다시 게시로 바꾸지 않는다.
         """
         if not CAROUSEL_MIN <= len(image_urls) <= CAROUSEL_MAX:
             raise ValueError(f"캐러셀 사진은 {CAROUSEL_MIN}~{CAROUSEL_MAX}장이어야 합니다 (받은 수: {len(image_urls)})")
         deadline = self._clock() + self._total_timeout
-        children = [
-            self.create_image_container(url, carousel_item=True, deadline=deadline) for url in image_urls
-        ]
-        self.wait_until_ready(*children, deadline=deadline)
-        container_id = self.create_carousel_container(children, caption, deadline=deadline)
-        self.wait_until_ready(container_id, deadline=deadline)
-        return self.publish(container_id, deadline=deadline)
+        failures: list[CarouselImageFailure] = []
+        pending: dict[str, tuple[int, str]] = {}
+        for index, url in enumerate(image_urls):
+            try:
+                child = self.create_image_container(url, carousel_item=True, deadline=deadline)
+            except (InstagramApiError, InstagramNetworkError) as error:
+                failures.append(_carousel_image_failure(index, error))
+                continue
+            pending[child] = (index, url)
+
+        prepared: list[tuple[int, str, str]] = []
+        started = self._clock()
+        while pending:
+            still = {}
+            for child, (index, url) in pending.items():
+                try:
+                    status = self.get_status(child, deadline=deadline)
+                except (InstagramApiError, InstagramNetworkError) as error:
+                    failures.append(_carousel_image_failure(index, error))
+                    continue
+                if status == "FINISHED":
+                    prepared.append((index, url, child))
+                elif status == "IN_PROGRESS":
+                    still[child] = (index, url)
+                else:
+                    failures.append(CarouselImageFailure(index, f"container_{status.lower()}"))
+            if not still:
+                break
+            wake = self._clock() + self._poll_interval
+            if wake - started > self._max_wait or wake > deadline:
+                failures.extend(CarouselImageFailure(index, "container_wait_timeout") for index, _ in still.values())
+                break
+            pending = still
+            self._sleep(self._poll_interval)
+
+        if not prepared:
+            raise CarouselPreparationError(failures)
+        if len(prepared) == 1:
+            index, url, _child = prepared[0]
+            standalone = self.create_image_container(url, caption=caption, deadline=deadline)
+            self.wait_until_ready(standalone, deadline=deadline)
+            result = self.publish(standalone, deadline=deadline)
+            return PublishResult(result.media_id, result.container_id, (index,), tuple(failures), True)
+
+        parent = self.create_carousel_container([child for _, _, child in prepared], caption, deadline=deadline)
+        self.wait_until_ready(parent, deadline=deadline)
+        result = self.publish(parent, deadline=deadline)
+        return PublishResult(
+            result.media_id,
+            result.container_id,
+            tuple(index for index, _, _ in prepared),
+            tuple(failures),
+            False,
+        )
+
+    def reconcile_publish(self, container_id: str) -> PublishReconciliation:
+        """불명확한 게시 결과를 상태 조회로만 대조한다. 재게시 요청은 보내지 않는다."""
+        return PublishReconciliation(container_id=container_id, status_code=self.get_status(container_id))
 
     # ---- 단계별 호출 (deadline: 게시 1건 전체 마감 시각, clock 기준. None이면 마감 없음) ----
 
@@ -491,3 +576,9 @@ def _check_id(value: str) -> None:
 
 def _int_or_none(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _carousel_image_failure(index: int, error: InstagramApiError | InstagramNetworkError) -> CarouselImageFailure:
+    if isinstance(error, InstagramApiError):
+        return CarouselImageFailure(index, "meta_api_error", http_status=error.http_status, meta_code=error.code)
+    return CarouselImageFailure(index, "network_error")
