@@ -322,3 +322,12 @@ SQL source는 전역 조건·정렬·keyset 후 limit+1을 조회하고 선택 �
 `GET /stores/{store_id}/thumbnails/{asset_id}`는 적격 JPEG 200, 철회·교체·비공개·다른 매장 404, 의존 서비스 장애 503을 반환하며 모두 no-store다. 목록·상세의 기존 필수 `thumbnail_url`은 opt-in 후 HTTPS URL 또는 null이다. 기본은 계속 null이며 URL 전환 전 소비자 검증이 필요하다.
 
 구현·설정·검증 명령·적용 제한은 [Backend 중계 안내](../backend/docs/thumbnail-relay.md)를 참조한다. 기본 `app.main`에 새 경로가 자동 등록되지는 않는다.
+
+## 점주 권한·광고 작업 접수 개발 후보 (2026-12-08)
+
+목적은 활성 매장 관리 관계를 확인하고 작업 접수·입력 스냅샷·상태 이력을 영속 저장하는 것이다.
+사용자 승인으로 Backend·Supabase와 지정 공동 문서를 작성했다. 생산자 Backend(jins091125), 소비자 Frontend(mackievboy), 계정·실행 환경 검토 Infra(seolwoom)의 리뷰 대상이며 팀 합의·공유 환경 활성화는 별도다.
+
+신규 `/owner/stores`와 매장별 `ad-jobs` 접수·개별 조회·이력 경로의 단일 규격은 [점주 작업 계약 후보 v1](../shared/contracts/owner-ad-jobs.md)이다.
+기본 앱은 자동 활성화하지 않으며 기존 공개 JSON·대표 이미지 경로는 유지한다.
+현재 범위는 접수 저장이며 실제 AI 실행·결과 저장·완료 응답은 후속 계약이 필요하다. 설정·검증·제한은 [Backend 안내](../backend/docs/owner-ad-jobs.md)를 따른다.

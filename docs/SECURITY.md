@@ -199,3 +199,17 @@ RLS는 행 접근을 제한하지만 column 공개를 자동 제한하지 않는
 - no-store, nosniff를 적용하고 ETag/304/공유 캐시를 사용하지 않는다. Gateway에서 오류 응답과 조건부 요청도 캐시 우회해야 한다. 공개 이미지 동시성/호출 빈도와 운영 예산은 Infra와 추가 검토한다.
 
 격리 PostgreSQL에서 실제 제한 역할·컬럼 음성 검사·부모 공개 RLS·타 매장 FK 차단·철회 검증을 수행했다. 공유 VM·실제 R2·Gateway·브라우저의 종합 검증을 완료한 상태로 해석하지 않는다.
+
+## 점주 권한·광고 작업 저장 보안 후보 (2026-12-08)
+
+사용자 승인으로 추가한 개발 후보이며 Backend(jins091125)·Infra(seolwoom)가 JWT/DB 문맥·역할·Secret·trigger를, Frontend(mackievboy)가 비공개 응답·권한 오류 처리를 검토한다.
+외부 계약은 [점주 작업 후보](../shared/contracts/owner-ad-jobs.md), 단일 정책 SQL과 상세 보안·적용/복구 검토는 [RLS 안내](../supabase/policies/owner-ad-jobs.md)를 따른다.
+
+- 검증된 JWT 사용자와 현재 활성 membership을 매 요청·재접수마다 확인한다. 로그인·NTS 검증으로 관리 권한을 자동 부여하지 않는다.
+- 전용 점주 LOGIN과 별도 worker LOGIN은 비소유·비우회 역할이다. 행 RLS/FORCE와 컬럼 GRANT, 시작/transaction별 권한 감사를 함께 적용한다.
+- 사용자 문맥은 Backend가 transaction-local GUC로 전달한다. DB에서 JWT를 재검증하는 구조가 아니므로 해당 DB 자격증명을 가진 Backend를 신뢰 경계로 둔다. 취소·반납 후 다른 사용자의 문맥이 남지 않아야 한다.
+- 일반 점주는 관계 부여·상태 변경·이력 쓰기를 못 한다. 이력 추가만 postgres 소유의 고정 SQL SECURITY DEFINER trigger로 제한하고 직접 EXECUTE·동적 SQL을 허용하지 않는다.
+- 본문·query·멱등 키를 제한하고 서버 스냅샷만 저장한다. 응답에 작성자·hash·key를 노출하지 않으며 모든 `/owner/` 응답은 no-store다. 원문·JWT·SQL·연결 문자열을 오류·접근 로그에 넣지 않는다.
+- 기존 공개/이미지 역할은 신규 관계·작업·이력을 읽지 못한다. 실제 제한 로그인·RLS·철회·취소·재시작은 격리 로컬 DB 검증 대상이며 공유 환경 적용·VM 검증은 별도다.
+
+운영 활성화 전 관리 권한 부여/회수, 요청·비용 한도, 작업 실행·결과 대조·성공 저장, 보관·회원 탈퇴/개인정보 삭제와 FK RESTRICT 해소 절차를 협의한다.
