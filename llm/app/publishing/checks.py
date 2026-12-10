@@ -90,6 +90,18 @@ def check_image(data: bytes, field: str = "image") -> list[Issue]:
     return issues
 
 
+def check_carousel_images(images: list[bytes], field: str = "images") -> list[Issue]:
+    """캐러셀 각 이미지를 검사하고, 이미지끼리 가로세로 비율이 같은지 확인한다."""
+    issues = [issue for i, data in enumerate(images) for issue in check_image(data, f"{field}[{i}]")]
+    sizes = [jpeg_size(data) for data in images]
+    valid_sizes = [(i, size) for i, size in enumerate(sizes) if size is not None]
+    if len(valid_sizes) == len(images) and valid_sizes:
+        first_width, first_height = valid_sizes[0][1]
+        if any(width * first_height != first_width * height for _, (width, height) in valid_sizes[1:]):
+            issues.append(Issue(field, "carousel_image_ratio_mismatch", "캐러셀 이미지의 가로:세로 비율이 서로 다릅니다"))
+    return issues
+
+
 def check_image_url(url: str, field: str = "image_url") -> list[Issue]:
     """Meta가 내려받을 주소인지 검사: https, 주소에 계정 정보(user:pass@) 없음."""
     try:
