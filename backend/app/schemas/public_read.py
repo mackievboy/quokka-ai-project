@@ -1,10 +1,11 @@
 """Backend-only DTO candidates following PR #20; explicit public projections.
 
 No from_attributes/asdict serialization of internal snapshots is permitted.
-Image publication is not connected: thumbnail_url remains null.
+URLs require explicit runtime activation after consumer readiness; default is null.
 """
 
 import unicodedata
+from urllib.parse import urlsplit
 from datetime import datetime, timezone
 from typing import Annotated, Generic, Literal, TypeVar
 from uuid import UUID
@@ -94,8 +95,22 @@ class StoreSummary(PublicDTO):
     id: UUID
     name: Name
     category: Category
-    # The image eligibility/relay boundary has not been implemented.
-    thumbnail_url: None
+    # Only an explicitly enabled runtime projects an eligible immutable asset URL.
+    thumbnail_url: Annotated[str, Field(max_length=2048)] | None
+
+    @model_validator(mode="after")
+    def safe_thumbnail_reference(self):
+        if self.thumbnail_url is not None:
+            url = urlsplit(self.thumbnail_url)
+            prefix = f"/stores/{self.id}/thumbnails/"
+            if (url.scheme != "https" or not url.hostname or url.username is not None or url.password is not None
+                or "?" in self.thumbnail_url or "#" in self.thumbnail_url
+                or not url.path.startswith(prefix)):
+                raise ValueError("Invalid public thumbnail URL.")
+            asset = url.path[len(prefix):]
+            if str(UUID(asset)) != asset:
+                raise ValueError("Invalid public thumbnail version.")
+        return self
     is_open: bool | None
     display_location: DisplayLocation | None
     distance_m: Annotated[int, Field(ge=0)] | None
@@ -164,7 +179,7 @@ def session_dto(session: Session | None, store_id: UUID,
                          end_at=session.effective_end, **location_fields(session.location, snapshot))
 
 
-def summary_fields(item: ReadItem, snapshot: PublicReadSnapshot) -> dict:
+def summary_fields(item: ReadItem, snapshot: PublicReadSnapshot, thumbnail_origin=None) -> dict:
     store, state = item.store, item.state
     if not store.public or not store.public_eligible or store.deleted:
         raise InvalidReadData("Nonpublic store cannot be projected.")
@@ -174,16 +189,18 @@ def summary_fields(item: ReadItem, snapshot: PublicReadSnapshot) -> dict:
         raise InvalidReadData("Missing public category.") from None
     location = (DisplayLocation(source=state.source, **location_fields(state.location, snapshot))
                 if state.location is not None else None)
-    return {"id": store.id, "name": store.name, "category": category, "thumbnail_url": None,
+    return {"id": store.id, "name": store.name, "category": category, "thumbnail_url": (
+        f"{thumbnail_origin}/stores/{store.id}/thumbnails/{store.thumbnail_asset_id}"
+        if thumbnail_origin is not None and store.thumbnail_asset_id is not None else None),
             "is_open": state.is_open, "display_location": location, "distance_m": item.distance_m}
 
 
-def summary_dto(item: ReadItem, snapshot: PublicReadSnapshot) -> StoreSummary:
-    return StoreSummary(**summary_fields(item, snapshot))
+def summary_dto(item: ReadItem, snapshot: PublicReadSnapshot, thumbnail_origin=None) -> StoreSummary:
+    return StoreSummary(**summary_fields(item, snapshot, thumbnail_origin))
 
 
-def detail_dto(item: ReadItem, snapshot: PublicReadSnapshot) -> StoreDetail:
-    return StoreDetail(**summary_fields(item, snapshot), description=item.store.description,
+def detail_dto(item: ReadItem, snapshot: PublicReadSnapshot, thumbnail_origin=None) -> StoreDetail:
+    return StoreDetail(**summary_fields(item, snapshot, thumbnail_origin), description=item.store.description,
                        current_session=session_dto(item.state.current_session, item.store.id, snapshot),
                        next_session=session_dto(item.state.next_session, item.store.id, snapshot))
 

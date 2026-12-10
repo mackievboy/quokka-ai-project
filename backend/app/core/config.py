@@ -39,6 +39,20 @@ class ConfigurationError(ValueError):
 
 
 @dataclass(frozen=True)
+class NtsSettings:
+    api_key: str = field(repr=False)
+    request_timeout: float = 5.0
+
+    def __post_init__(self):
+        if (not isinstance(self.api_key, str) or not 1 <= len(self.api_key) <= 4096
+                or any(not 33 <= ord(character) <= 126 for character in self.api_key)):
+            raise ConfigurationError("NTS_API_KEY requires the original general authentication key without whitespace.")
+        if (type(self.request_timeout) not in (int, float)
+                or not math.isfinite(self.request_timeout) or not 0 < self.request_timeout <= 30):
+            raise ConfigurationError("NTS request timeout must be a finite positive number up to 30 seconds.")
+
+
+@dataclass(frozen=True)
 class CursorSettings:
     secret: bytes = field(repr=False)
     environment: str
@@ -152,6 +166,14 @@ def load_log_level(
     if name not in levels:
         raise ConfigurationError("LOG_LEVEL must be DEBUG, INFO, WARNING, ERROR or CRITICAL.")
     return levels[name]
+
+
+def load_nts_settings(
+    env_file: Path | None = ROOT_ENV_FILE,
+    environ: Mapping[str, str] | None = None,
+) -> NtsSettings:
+    """Explicit loading only; existing process-over-file precedence, no interpolation."""
+    return NtsSettings(api_key=_read_environment(env_file, environ).get("NTS_API_KEY"))
 
 
 def load_jwt_settings(

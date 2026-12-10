@@ -4,20 +4,24 @@ const { ApiClientError } = require('../src/api/client.ts')
 const {
   classifyPublicReadError,
   fetchPublicMenuPage,
+  fetchPublicMenuPageWithCursorRecovery,
   fetchPublicStoreDetail,
   fetchPublicStorePage,
   fetchPublicStorePageWithCursorRecovery,
 } = require('../src/api/publicRead.ts')
+const { createPublicReadPreviewModeRequester } = require('../src/features/publicReadPreview/dataSource.ts')
 const { createPublicReadPreviewRequester } = require('../src/features/publicReadPreview/mockPublicRead.ts')
 const {
   appendUniquePublicStores,
   createPublicReadDetailRequestCoordinator,
+  createPublicReadMenuRequestCoordinator,
   createPublicReadRequestCoordinator,
   publicDistance,
   publicOpenStatus,
   publicPrice,
   publicSessionTime,
   reconcileRecoveredSelection,
+  resetPublicReadSelectionAfterCursorRecovery,
 } = require('../src/features/publicReadPreview/state.ts')
 
 const STORE_ID = '10000000-0000-4000-8000-000000000001'
@@ -53,7 +57,31 @@ async function main() {
   assert.equal(detail.currentSession.startAt, '2026-12-02T03:00:00Z')
   assert.equal(detail.nextSession.endAt, '2026-12-05T10:00:00+09:00')
   const menuPage = await fetchPublicMenuPage(STORE_ID, {}, successRequester)
-  assert.deepEqual(menuPage.items.map((item) => item.price), [null, 0, 4_000])
+  assert.deepEqual(menuPage.items.map((item) => item.price), [null, 0])
+  assert.equal(menuPage.nextCursor, 'preview-menu-page-2')
+  const nextMenuPage = await fetchPublicMenuPage(STORE_ID, { cursor: menuPage.nextCursor }, successRequester)
+  assert.deepEqual(nextMenuPage.items.map((item) => item.price), [4_000])
+  assert.equal(nextMenuPage.nextCursor, null)
+
+  // Fixture가 기본이며 Backend 모드는 개발 환경에서 명시적으로 선택해야 합니다.
+  const defaultModeRequester = createPublicReadPreviewModeRequester({ development: false })
+  assert.equal((await fetchPublicStorePage({}, defaultModeRequester)).items.length, 2)
+  assert.throws(
+    () => createPublicReadPreviewModeRequester({ mode: 'backend', development: false }),
+    (error) => error instanceof ApiClientError && error.kind === 'configuration',
+  )
+
+  // Fixture 요청도 화면 전환 AbortSignal을 따르며 가짜 결과로 재시도하지 않습니다.
+  const fixtureAbort = new AbortController()
+  const cancelledFixtureRequest = fetchPublicStorePage(
+    { q: '느린 검색' },
+    createPublicReadPreviewModeRequester({ signal: fixtureAbort.signal, development: false }),
+  )
+  fixtureAbort.abort()
+  await assert.rejects(
+    () => cancelledFixtureRequest,
+    (error) => error instanceof ApiClientError && error.kind === 'cancelled',
+  )
 
   const merged = appendUniquePublicStores(firstPage.items, [firstPage.items[1], ...secondPage.items])
   assert.equal(merged.length, 3)
@@ -186,9 +214,9 @@ async function main() {
   assert.equal(missingSelection.shouldReloadDetail, true)
   assert.equal(missingSelection.selectedId, recoveryResult.page.items[0].id)
   const recoveredDetail = await fetchPublicStoreDetail(missingSelection.selectedId, {}, recoveryRequester)
-  const recoveredMenus = await fetchPublicMenuPage(missingSelection.selectedId, {}, recoveryRequester)
+  const recoveredSelectionMenus = await fetchPublicMenuPage(missingSelection.selectedId, {}, recoveryRequester)
   assert.equal(recoveredDetail.id, missingSelection.selectedId)
-  assert.equal(recoveredMenus.items.length, 3)
+  assert.equal(recoveredSelectionMenus.items.length, 2)
   const preservedSelection = reconcileRecoveredSelection(recoveryResult.page.items[0].id, recoveryResult.page.items)
   assert.deepEqual(preservedSelection, { selectedId: recoveryResult.page.items[0].id, shouldClearDetail: false, shouldReloadDetail: false })
   assert.deepEqual(reconcileRecoveredSelection(STORE_ID, []), { selectedId: null, shouldClearDetail: true, shouldReloadDetail: false })
@@ -208,6 +236,243 @@ async function main() {
   assert.deepEqual(detailApplied, [latestDetail.storeId])
   detailCoordinator.invalidate()
   assert.equal(detailCoordinator.isCurrent(latestDetail.token), false)
+
+  // 메뉴 cursor·중복 요청·매장 전환도 목록과 독립된 generation으로 관리합니다.
+  const menuCoordinator = createPublicReadMenuRequestCoordinator()
+  const firstMenusRequest = menuCoordinator.beginStore(STORE_ID)
+  const firstMenus = await fetchPublicMenuPage(STORE_ID, { limit: 2 }, createPublicReadPreviewRequester('success'))
+  assert.equal(menuCoordinator.acceptPage(firstMenusRequest.token, STORE_ID, firstMenus.nextCursor), true)
+  assert.equal(menuCoordinator.currentCursor(), 'preview-menu-page-2')
+  const moreMenusRequest = menuCoordinator.beginNextPage()
+  assert.equal(menuCoordinator.beginNextPage(), null)
+  const moreMenus = await fetchPublicMenuPageWithCursorRecovery(
+    moreMenusRequest.storeId,
+    { limit: 2, cursor: moreMenusRequest.cursor },
+    createPublicReadPreviewRequester('success'),
+  )
+  assert.equal(moreMenus.restartedFromFirstPage, false)
+  assert.equal(menuCoordinator.acceptPage(moreMenusRequest.token, moreMenusRequest.storeId, moreMenus.page.nextCursor), true)
+  menuCoordinator.finishNextPage(moreMenusRequest.token)
+  assert.deepEqual(appendUniquePublicStores(firstMenus.items, moreMenus.page.items).map((item) => item.price), [null, 0, 4_000])
+
+  // 이전 매장의 늦은 메뉴 응답은 새 매장 메뉴를 덮어쓰지 못합니다.
+  const staleMenuRequest = menuCoordinator.beginStore(STORE_ID)
+  const staleMenuResponse = fetchPublicMenuPage(STORE_ID, {}, createPublicReadPreviewRequester('success'))
+  const nextStoreId = '10000000-0000-4000-8000-000000000002'
+  const latestMenuRequest = menuCoordinator.beginStore(nextStoreId)
+  const latestMenus = await fetchPublicMenuPage(nextStoreId, {}, createPublicReadPreviewRequester('success'))
+  assert.equal(menuCoordinator.acceptPage(latestMenuRequest.token, nextStoreId, latestMenus.nextCursor), true)
+  const staleMenus = await staleMenuResponse
+  assert.equal(menuCoordinator.acceptPage(staleMenuRequest.token, STORE_ID, staleMenus.nextCursor), false)
+
+  // 만료된 메뉴 cursor는 동일 매장의 첫 페이지로 한 번만 복구합니다.
+  const expiringMenuRequester = createPublicReadPreviewRequester('cursor-expired')
+  const expiringFirstMenus = await fetchPublicMenuPage(STORE_ID, {}, expiringMenuRequester)
+  let menuRecoveryStarted = 0
+  const recoveredMenus = await fetchPublicMenuPageWithCursorRecovery(
+    STORE_ID,
+    { limit: 2, cursor: expiringFirstMenus.nextCursor },
+    expiringMenuRequester,
+    { onRecoveryStart: () => { menuRecoveryStarted += 1 } },
+  )
+  assert.equal(menuRecoveryStarted, 1)
+  assert.equal(recoveredMenus.restartedFromFirstPage, true)
+  assert.equal(recoveredMenus.page.items.length, 2)
+
+  // 복구 첫 페이지도 실패하면 반복하지 않고 오류를 그대로 전달합니다.
+  let failedMenuRecoveryStarted = 0
+  let failedMenuRecoveryRequests = 0
+  await assert.rejects(
+    () => fetchPublicMenuPageWithCursorRecovery(
+      STORE_ID,
+      { cursor: 'always-invalid-menu-cursor' },
+      async () => {
+        failedMenuRecoveryRequests += 1
+        throw new ApiClientError('safe', 'http', 400, 'INVALID_CURSOR', ['cursor'])
+      },
+      { onRecoveryStart: () => { failedMenuRecoveryStarted += 1 } },
+    ),
+    (error) => error instanceof ApiClientError && error.backendCode === 'INVALID_CURSOR',
+  )
+  assert.equal(failedMenuRecoveryStarted, 1)
+  assert.equal(failedMenuRecoveryRequests, 2)
+  menuCoordinator.invalidate()
+  assert.equal(menuCoordinator.currentStoreId(), null)
+
+  // 실제 cursor 복구 handler와 같은 순서로 첫 메뉴 요청을 취소·무효화·정리합니다.
+  const initialResetMenuCoordinator = createPublicReadMenuRequestCoordinator()
+  const initialResetDetailCoordinator = createPublicReadDetailRequestCoordinator()
+  const initialMenuController = new AbortController()
+  const initialDetailController = new AbortController()
+  const initialMenuRequest = initialResetMenuCoordinator.beginStore(STORE_ID)
+  const initialDetailRequest = initialResetDetailCoordinator.begin(STORE_ID)
+  let initialMenuWasAborted = false
+  let initialDetailWasAborted = false
+  let initialMenuState = {
+    selectedId: STORE_ID,
+    detail: { id: STORE_ID },
+    menus: [{ id: 'stale-initial' }],
+    menuNextCursor: 'stale-cursor',
+    detailError: 'stale-error',
+    menuError: 'stale-error',
+    detailLoading: true,
+    menusLoading: true,
+    menusLoadingMore: false,
+  }
+  const lateInitialMenu = fetchPublicMenuPage(
+    STORE_ID,
+    { limit: 2 },
+    createPublicReadPreviewRequester('success', initialMenuController.signal),
+  ).then((page) => {
+    if (initialResetMenuCoordinator.acceptPage(initialMenuRequest.token, initialMenuRequest.storeId, page.nextCursor)) {
+      initialMenuState = { ...initialMenuState, menus: page.items, menuNextCursor: page.nextCursor }
+    }
+  }).catch((error) => {
+    initialMenuWasAborted = error instanceof ApiClientError && error.kind === 'cancelled'
+    if (initialResetMenuCoordinator.isCurrent(initialMenuRequest.token, initialMenuRequest.storeId)) {
+      initialMenuState = { ...initialMenuState, menuError: classifyPublicReadError(error).kind }
+    }
+  })
+  const lateInitialDetail = fetchPublicStoreDetail(
+    STORE_ID,
+    {},
+    createPublicReadPreviewRequester('success', initialDetailController.signal),
+  ).then((nextDetail) => {
+    if (initialResetDetailCoordinator.isCurrent(initialDetailRequest.token)) {
+      initialMenuState = { ...initialMenuState, detail: nextDetail }
+    }
+  }).catch((error) => {
+    initialDetailWasAborted = error instanceof ApiClientError && error.kind === 'cancelled'
+    if (initialResetDetailCoordinator.isCurrent(initialDetailRequest.token)) {
+      initialMenuState = { ...initialMenuState, detailError: classifyPublicReadError(error).kind }
+    }
+  })
+  const emptyRecovery = reconcileRecoveredSelection(STORE_ID, [])
+  assert.equal(emptyRecovery.shouldClearDetail, true)
+  resetPublicReadSelectionAfterCursorRecovery({
+    abortRequests: () => {
+      initialDetailController.abort()
+      initialMenuController.abort()
+    },
+    detailCoordinator: initialResetDetailCoordinator,
+    menuCoordinator: initialResetMenuCoordinator,
+    clearState: () => {
+      initialMenuState = {
+        selectedId: null,
+        detail: null,
+        menus: [],
+        menuNextCursor: null,
+        detailError: null,
+        menuError: null,
+        detailLoading: false,
+        menusLoading: false,
+        menusLoadingMore: false,
+      }
+    },
+  })
+  await Promise.all([lateInitialDetail, lateInitialMenu])
+  assert.equal(initialDetailWasAborted, true)
+  assert.equal(initialMenuWasAborted, true)
+  assert.deepEqual(initialMenuState, {
+    selectedId: null,
+    detail: null,
+    menus: [],
+    menuNextCursor: null,
+    detailError: null,
+    menuError: null,
+    detailLoading: false,
+    menusLoading: false,
+    menusLoadingMore: false,
+  })
+
+  // 같은 handler가 진행 중인 '메뉴 더 보기'도 취소해 늦은 page가 다시 붙지 않게 합니다.
+  const moreResetMenuCoordinator = createPublicReadMenuRequestCoordinator()
+  const moreResetDetailCoordinator = createPublicReadDetailRequestCoordinator()
+  const loadedMenuRequest = moreResetMenuCoordinator.beginStore(STORE_ID)
+  const loadedMenuPage = await fetchPublicMenuPage(STORE_ID, { limit: 2 }, createPublicReadPreviewRequester('success'))
+  moreResetMenuCoordinator.acceptPage(loadedMenuRequest.token, loadedMenuRequest.storeId, loadedMenuPage.nextCursor)
+  let moreMenuState = {
+    selectedId: STORE_ID,
+    detail: { id: STORE_ID },
+    menus: loadedMenuPage.items,
+    menuNextCursor: loadedMenuPage.nextCursor,
+    detailError: null,
+    menuError: null,
+    detailLoading: false,
+    menusLoading: false,
+    menusLoadingMore: true,
+  }
+  const moreMenuController = new AbortController()
+  const pendingMoreRequest = moreResetMenuCoordinator.beginNextPage()
+  let moreMenuWasAborted = false
+  const lateMoreMenu = fetchPublicMenuPageWithCursorRecovery(
+    pendingMoreRequest.storeId,
+    { limit: 2, cursor: pendingMoreRequest.cursor },
+    createPublicReadPreviewRequester('success', moreMenuController.signal),
+  ).then((result) => {
+    if (moreResetMenuCoordinator.acceptPage(pendingMoreRequest.token, pendingMoreRequest.storeId, result.page.nextCursor)) {
+      moreMenuState = {
+        ...moreMenuState,
+        menus: appendUniquePublicStores(moreMenuState.menus, result.page.items),
+        menuNextCursor: result.page.nextCursor,
+      }
+    }
+  }).catch((error) => {
+    moreMenuWasAborted = error instanceof ApiClientError && error.kind === 'cancelled'
+    if (moreResetMenuCoordinator.isCurrent(pendingMoreRequest.token, pendingMoreRequest.storeId)) {
+      moreMenuState = { ...moreMenuState, menuError: classifyPublicReadError(error).kind }
+    }
+  }).finally(() => {
+    moreResetMenuCoordinator.finishNextPage(pendingMoreRequest.token)
+  })
+  resetPublicReadSelectionAfterCursorRecovery({
+    abortRequests: () => moreMenuController.abort(),
+    detailCoordinator: moreResetDetailCoordinator,
+    menuCoordinator: moreResetMenuCoordinator,
+    clearState: () => {
+      moreMenuState = {
+        selectedId: null,
+        detail: null,
+        menus: [],
+        menuNextCursor: null,
+        detailError: null,
+        menuError: null,
+        detailLoading: false,
+        menusLoading: false,
+        menusLoadingMore: false,
+      }
+    },
+  })
+  await lateMoreMenu
+  assert.equal(moreMenuWasAborted, true)
+  assert.deepEqual(moreMenuState.menus, [])
+  assert.equal(moreMenuState.menuNextCursor, null)
+  assert.equal(moreMenuState.menusLoadingMore, false)
+
+  // 복구 page에 새 매장이 있으면 기존 요청을 정리한 뒤 새 generation만 반영합니다.
+  const replacementStore = firstPage.items[1]
+  const replacementSelection = reconcileRecoveredSelection(STORE_ID, [replacementStore])
+  assert.equal(replacementSelection.shouldClearDetail, true)
+  assert.equal(replacementSelection.shouldReloadDetail, true)
+  assert.equal(replacementSelection.selectedId, replacementStore.id)
+  const replacementController = new AbortController()
+  const replacementDetailController = new AbortController()
+  const replacementRequest = moreResetMenuCoordinator.beginStore(replacementSelection.selectedId)
+  const replacementDetailRequest = moreResetDetailCoordinator.begin(replacementSelection.selectedId)
+  const replacementDetail = await fetchPublicStoreDetail(
+    replacementSelection.selectedId,
+    {},
+    createPublicReadPreviewRequester('success', replacementDetailController.signal),
+  )
+  const replacementMenus = await fetchPublicMenuPage(
+    replacementSelection.selectedId,
+    { limit: 2 },
+    createPublicReadPreviewRequester('success', replacementController.signal),
+  )
+  assert.equal(moreResetDetailCoordinator.isCurrent(replacementDetailRequest.token), true)
+  assert.equal(replacementDetail.id, replacementSelection.selectedId)
+  assert.equal(moreResetMenuCoordinator.acceptPage(replacementRequest.token, replacementRequest.storeId, replacementMenus.nextCursor), true)
+  assert.deepEqual(replacementMenus.items.map((item) => item.storeId), [replacementSelection.selectedId])
 
   coordinator.invalidate()
   assert.equal(coordinator.isCurrent(latestSearch.token), false)

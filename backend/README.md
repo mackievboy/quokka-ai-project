@@ -1,5 +1,272 @@
 # Backend baseline
 
+## Backend 내부 LLM 호출 어댑터 (2026-12-07)
+
+`app/services/llm_client.py`는 현재 LLM `POST /generate` 형식을 소비하는 독립 어댑터다.
+`LLMClient`를 async context manager로 열고 `generate(prepared_request)`로 준비된 JSON
+입력을 전달한다. 환경·DB·모델을 읽지 않고 import 시 HTTP client를 만들지 않는다.
+광고 API·pipeline·앱 lifespan에는 연결하지 않았다. 작업 상태·저장·인가·공개 승인과
+공통 계약의 버전 규칙은 후속 합의 범위다.
+
+서버 측 호출자는 다음 설정을 공급한다. endpoint를 사용자 입력에서 가져오지 않는다.
+
+| 설정 | 의미 |
+|---|---|
+| `endpoint` | 승인된 HTTPS 주소. `/generate`와 `/llm/generate` 같은 prefix 경로 허용. 자격증명·query·fragment 금지 |
+| `timeout_seconds` | 해당 호출의 전체 deadline. 응답 헤더와 전체 본문 수신 포함 |
+| `connect_timeout_seconds` | 연결 대기. 양수이며 전체 deadline 이하 |
+| `max_request_bytes` | 실제 UTF-8 JSON 직렬화 요청 상한 |
+| `max_response_bytes` | 정상/알려진 오류 JSON의 실제 수신 상한 |
+| `max_connections` | 이 client의 연결 pool 상한. 서비스 전체 비용/요청 quota와 별개 |
+| `tls_context` | 선택적 서버 제공 `ssl.SSLContext`. 기본은 httpx의 인증서 검증. 제공 시 CERT_REQUIRED·hostname 검증 필수 |
+
+사설 CA는 호출자가 승인된 CA를 로드한 SSL context를 명시적으로 공급한다. 설정과
+client 시작 시 검증 조건을 확인하며, `verify=False`나 `SSL_CERT_FILE`에 의존하지 않는다.
+환경 proxy·redirect·자동 재시도·공급자 cookie 전달을 사용하지 않는다. 서비스 인증
+헤더 정책과 사용자 JWT 전달 기능은 추가하지 않았다.
+
+현재 LLM 컨테이너의 평문 HTTP `:8001`은 이 설정으로 직접 연결하지 않는다. 실제
+HTTPS 내부 endpoint·TLS 종료 위치·신뢰 CA·서비스 인증은 LLM/Infra와 합의한 뒤
+연결한다. 경로 prefix/SSL context의 지원은 이 배포 구성이 검증됐다는 뜻이 아니다.
+공통 HTTPS 규칙을 변경하거나 평문 HTTP를 허용하는 결정은 이 PR에 포함하지 않는다.
+국세청·공개 조회·썸네일의 timeout을 LLM 운영 SLO로 채택하지 않는다.
+
+요청은 현재 `store/today`의 필드 이름·JSON 형태를 검사한다. 추가 키·중첩 객체의
+임의 비공개 컬럼·비JSON 값·초과 본문은 전송 전에 거부한다. 길이·메뉴 수·가격·날짜·
+문구 규칙은 LLM/업무 입력 경계의 책임이며 값을 자르거나 채우지 않는다. 요청 필드
+확장과 공통 버전 규칙은 생산자·소비자 합의 후 반영한다. 허용된 자유 텍스트 안에도
+불필요한 개인정보가 섞이지 않도록 호출자가 입력을 준비해야 한다.
+
+200 응답은 `content/issues/meta` 및 하위 객체의 **필수 키·타입·유한한 수치**를 확인한다.
+추가 키는 허용하되 반환 객체에서 제외한다. `meta.prompt_version`처럼 항목이 늘어도
+정상 결과를 버리지 않으며, 모르는 정보를 공개하거나 저장하지 않는다. 필수 키 누락·
+잘못된 타입·중복 JSON key·비JSON 값·초과 본문은 계속 거부한다. 이 동작은 기존 응답을
+소비하는 로컬 호환 정책이며 공식 공통 Schema나 버전을 확정하지 않는다.
+
+`issues`가 있어도 결과를 보존하며 재생성·공개 승인으로 바꾸지 않는다.
+`LLMGenerationResult`는 호출별로 소유한 **가변·비해시 객체**다. 불변 객체로 약속하지
+않고 호출 간 중첩 데이터를 공유하지 않는다. `analysis/concept`를 포함한 비공개
+데이터이므로 공개 API에 그대로 직렬화하지 않는다. 설정·결과 repr은 값을 숨긴다.
+`LLMClientConfigurationError`는 고정 메시지를 유지하며 copy/pickle 복원을 지원한다.
+
+`LLMClientError`의 `http_status`는 관측한 공급자 상태이며 Frontend 응답 상태가 아니다.
+
+| kind | 의미 |
+|---|---|
+| `invalid_input` | 직렬화·요청 상한·허용 필드/형태 오류. HTTP 호출 없음 |
+| `input_rejected` | 400 INVALID_REQUEST. 알려진 필드/유효 메뉴 인덱스만 fields에 남김 |
+| `refused` | 500 GENERATION_REFUSED |
+| `remote_error` | 500 INTERNAL_ERROR |
+| `unavailable` | 공급자 SERVICE_UNAVAILABLE 또는 알려진 JSON으로 해석되지 않는 5xx. 비JSON 503·Gateway 502/504 포함 |
+| `client_error` | 로컬 client 수명주기·초기화·종료 실패. 원격 503과 구분 |
+| `http_error` | 위 분류에 없는 HTTP 상태. redirect/retry하지 않음 |
+| `invalid_response` | 200/400의 필수 응답·형태·JSON/UTF-8·크기 오류 |
+| `timeout` | HTTP 또는 전체 호출 deadline 초과 |
+| `connection_error` | 전송·연결 실패 |
+| `internal_error` | 예상 밖 로컬 처리 오류 |
+
+오류의 `request_state`는 해당 실패 호출의 전송 관측 정보다.
+
+| 값 | 의미 |
+|---|---|
+| `not_sent` | 사전 입력·client 초기화/사용 오류 또는 ConnectError/ConnectTimeout/PoolTimeout. 요청 미전송 |
+| `unknown` | 전체 deadline·읽기/쓰기/기타 전송 실패 및 client 종료 실패. 요청 전달·모델 실행 결과를 확정할 수 없음 |
+| `response_received` | 공급자 응답을 받아 HTTP/형식/알려진 업무 오류로 분류. 모델 실행·저장 성공을 뜻하지 않음 |
+
+어떤 값도 자동 재시도 허가로 사용하지 않는다. 취소가 원격 실행·과금 취소를 보장하지
+않는다. 공급자 message·본문·URL·토큰·원문 예외는 오류에 포함하지 않는다. 5xx만으로
+timeout·인증·할당량을 추정하지 않으며, 공개 오류/재시도 정책은 후속이다.
+
+LLM과 NTS client는 일반적인 종료 실패가 블록 안의 원래 오류·timeout·취소를 덮지 않게 한다.
+다만 종료 대기 중 새 CancelledError가 발생하면 원래 오류 유무와 관계없이 즉시 전파하고,
+원래 오류는 __context__에 남긴다. 원래 오류 없는 일반 종료 실패는 안전한 로컬 오류
+(LLM client_error/NTS NTS_UNAVAILABLE)로 변환한다. LLM 종료 오류의 request_state는
+항상 unknown으로 두어 이미 성공한 생성을 미전송으로 오해하지 않게 한다.
+
+Python 3.12 및 고정 httpx 0.28.1의 `backend/scripts/check.py`에서 Backend 318개
+(LLM client 36개, NTS 24개 포함), ComfyUI Mock 7개, pip check를 통과했다.
+PR 리뷰 재현과 UTF-8 경계·추가 응답 필드 제외·필수값 검증·5xx·전송 관측·원래 예외/취소
+보존·SSL context 전달/검증·copy/pickle·환경변수 직접 접근 금지를 합성 데이터로 확인했다.
+기존 TestClient deprecation 경고는 남아 있다. 실제 LLM/OpenAI·서비스 인증·TLS 경로·
+GPU·DB·R2·배포 검사는 실행하지 않았다. LLM/Infra의 실제 연결 기준은 별도로 확인한다.
+
+## 국세청 진위확인 HTTP API 개발 구현 (2026-12-07)
+
+[PR #44의 개발 합의](https://github.com/mackievboy/quokka-ai-project/pull/44)에 따라
+`POST /verification/business/validate`를 명시적 runtime 주입형 Router로 구현했다.
+기존 JWT 검증기·Bearer 검증 의존성과 `NtsClient.validate()`를 재사용하며,
+기본 `app.main:app`에는 이 Router를 자동 등록하지 않는다. 별도 개발 factory는
+`app.verification_dev:create_app`이고, 시작·종료에 JWT/국세청 HTTP client를 한 번씩
+생성·해제한다. import/factory 호출 때 설정·외부 연결을 읽지 않으며 DB를 사용하지 않는다.
+
+- Supabase Access Token의 서명·발급자·audience·시간·사용자 ID를 검증한 가입자가 호출한다.
+  기존 점주 권한을 선행 요구하지 않는다. 국세청 일치 결과로 신청 상태·매장 권한을 바꾸지 않는다.
+- `application/json` 본문의 세 필수 문자열 `business_number`, `opening_date`,
+  `representative_name`만 받으며 추가 필드와 query는 422로 거부한다. 번호의 선행 0·하이픈,
+  실제 달력 날짜의 YYYYMMDD/YYYY-MM-DD, 이름의 NFC·공백 정규화는 기존 호출부를 재사용한다.
+- 본문을 실제 수신 바이트로 누적해 4096바이트까지 크기 검사를 통과시키고 4097바이트부터
+  JSON 파싱·JWT/국세청 호출 전에 413으로 차단한다. Content-Length만 신뢰하지 않는다.
+  잘못된 UTF-8·JSON·중복 key·비정상 상수·타입·날짜도 안전한 422로 거부한다.
+- 결과는 `{item:{matched,business_state}}`만 반환한다. 일치 시 active/suspended/closed,
+  불일치 시 명시적 null이며, 공급자 원문·번호·과세 정보·권한 플래그는 반환하지 않는다.
+- 사용자 3회/60초·전체 30회/60초, 동시 사용자 1건·전체 3건을 대기열 없이 판정한다.
+  인증·입력 실패와 제한 거부는 quota에 넣지 않고 외부 호출 시작 시도는 실패해도 계산한다.
+  종료·취소 시 HTTP 응답 정리가 끝나야 동시 슬롯을 반환한다. 빈도 해제 시각을 계산할 수
+  있을 때만 올림한 정수 초 Retry-After를 붙이며 동시 제한에는 예측값을 붙이지 않는다.
+- 본문 수신 후 JWT 검증 시작부터 입력 검증·제한·국세청 호출·결과 생성까지 동일한 12초
+  deadline을 적용한다. JWKS·국세청 호출은 각각 기존 기본 5초를 사용한다. 본문 업로드와
+  네트워크 전송 전체 시간은 이 업무 deadline 보장에 포함하지 않는다. 자동 재시도는 0회다.
+- 검증 경로의 성공·오류·메서드 오류에 no-store를 설정한다. 입력 오류는 허용 필드명만
+  반환하고 검증 input/context·토큰·키·외부 원문·원문 예외를 로그/응답에 넣지 않는다.
+
+| HTTP | code |
+|---|---|
+| 401 | AUTHENTICATION_REQUIRED |
+| 403 | VERIFICATION_FORBIDDEN (별도 자격 정책용 변환만 준비, 새 정책은 추가하지 않음) |
+| 413 | REQUEST_TOO_LARGE |
+| 422 | VALIDATION_ERROR |
+| 429 | VERIFICATION_RATE_LIMITED |
+| 502 | VERIFICATION_INVALID_RESPONSE |
+| 503 | VERIFICATION_UNAVAILABLE |
+| 504 | VERIFICATION_TIMEOUT |
+| 500 | INTERNAL_ERROR |
+
+오류는 `{error:{code,message,fields}}`이고 fields는 허용 입력 키 배열 또는 []다.
+공급자 401/403/429·장애는 사용자 로그인 오류가 아닌 503, 비정상 응답은 502로 구분한다.
+공개 조회의 400 계약·기본 앱·다른 pipeline의 오류 처리에는 영향을 주지 않는다.
+
+### 명시적 로컬 실행과 실제 연결 전 조건
+
+factory는 프로세스 환경의 기존 `SUPABASE_URL`, `SUPABASE_JWT_AUDIENCE`,
+`SUPABASE_JWT_ALGORITHMS`, `NTS_API_KEY`와 선택적 issuer/JWKS·로그 설정만 읽는다.
+루트 .env를 자동 로드하지 않는다. 설정 이름·기존 의존성을 재사용하고 사용자 환경 파일을 수정하지 않는다.
+아래는 승인된 설정을 공급한 뒤 선택할 실행 명령이며 이번 작업에서 서버를 실행하지 않았다.
+
+```powershell
+# backend/에서, 기존 Python 3.12 가상환경 사용
+.venv/python312-env/Scripts/python.exe -m uvicorn --factory app.verification_dev:create_app --host 127.0.0.1 --port 8000 --workers 1 --log-config uvicorn-log-config.json --no-access-log
+```
+
+limiter는 단일 프로세스·event loop의 메모리 개발 제한이며 재시작 시 초기화된다.
+최대 30건의 사용자 ID·시각과 동시 카운터만 유지하고, 만료 시각은 다음 admission에서 정리한다.
+입력·결과·작업 이력을 저장하지 않는다. 실제 키 할당량·동일 키의 다른 호출 경로·단일 인스턴스/
+worker 확인 전 외부 공개하지 않으며, 다중 worker/인스턴스·재시작 후 예산 정책은 별도 합의한다.
+Gateway의 4KiB/표준 413·15초, 앱 20초, 실제 Auth·TLS·로그/APM 보호와 표준 504 선도착은
+Frontend·Infra와 실제 HTTPS에서 후속 검증해야 한다. DB 저장·암호화·사업주 확인·권한 정책,
+공통 API/보안/Schema 문서 반영·다른 pipeline·Gateway 설정·배포는 이번 구현에 포함하지 않았다.
+
+Python 3.12에서 `backend/scripts/check.py`로 Backend 277개(신규 검증 회귀 30개),
+ComfyUI Mock 7개, pip check를 통과했다. 실제 서명한 가상 JWT·Mock JWKS/국세청으로
+바이트·UTF-8/chunked 경계·엄격 입력·최소 결과·오류/로그 비노출·빈도/동시 제한·deadline·
+취소 중 정리 슬롯 유지·client 수명주기·기존 공개 조회 회귀를 확인했다. 기존 TestClient 경고는
+남아 있다. 실제 Supabase Auth·국세청·DB·HTTPS·배포 검사는 실행하지 않았다.
+관련 리뷰 대상은 Backend/보안·Frontend(mackievboy)·Infra(seolwoom)다.
+
+## 공개 조회 카탈로그 DB 왕복 축소 (2026-12-07)
+
+`SQLPublicReadReader.prepare()`의 카테고리·지역·버전 조회를 3회에서 1회로 묶었다.
+각 하위 SELECT에 기존 상한(카테고리·지역 각 5001행, 버전 2행)을 먼저 적용하고
+JSONB 배열로 모은 뒤 asyncpg 기본 문자열 codec으로 읽는다. 카탈로그는 각 5000행까지
+허용하고 버전은 정확히 1행이어야 한다. 비활성 지역도 보존해 기존 계층·활성 검사를 유지한다.
+
+권한 점검을 먼저 통과한 동일 read-only repeatable-read 트랜잭션에서 실행한다.
+요청 간 캐시·권한 검사 생략·timeout 상향은 없으며, 목록·상세·메뉴의 기존 공개 계약과
+DB Schema·RLS·GRANT는 그대로다. main 기준 권한·카탈로그 조회는 합계 9회에서 7회가 된다.
+별도 권한 점검 최적화 커밋 998613d를 함께 적용하면 6회에서 4회가 된다. 이 PR에는
+해당 권한 점검 변경을 포함하지 않는다. pool·트랜잭션 제어·업무 데이터 조회는 위 횟수에서 제외한다.
+
+Python 3.12에서 `backend/scripts/check.py`로 Backend 247개(카탈로그 회귀 9개 포함),
+ComfyUI Mock 7개 및 `pip check`를 통과했다. 기존 TestClient deprecation 경고는 남아 있다.
+격리 localhost PostgreSQL/TLS 검사에서는 실제 제한 계정으로 기존 세 SQL과 통합 결과의
+동등성·각 하위 조회 상한·빈 배열·repeatable-read 안/밖의 카탈로그 버전 변경을 확인했다.
+기존 73개 목록 페이지 대조·상세/메뉴·cursor 무효화·공개 철회·권한 차단·SQL timeout·
+취소 후 단일 pool 재사용/종료도 통과했다. 제한 실행 환경의 첫 검사는 초기 출력 없이 대기해
+중단했고, 권한을 확장한 로컬 검사로 통과한 뒤 임시 DB 종료·TLS 개인 키 정리를 확인했다.
+
+Infra가 보고한 상세 약 6.07초의 503, 메뉴 약 4.89~4.95초의 200 및 앱 연결 종료를
+후속 최적화의 근거로 삼았다. 약 0.7초 절감은 이전 카탈로그 측정에서 추정한 여지이며
+이번 변경의 실측값이나 모바일 앱 5초 이내 성공 보장이 아니다. 실제 VM/ngrok/Android에서
+같은 적용 SHA의 첫·반복 목록/상세/메뉴에 대해 Backend 처리 시간·상태와 앱 전체 시간을
+구분해 재측정해야 한다. 이번 작업에서 공유 VM·원격 DB·앱 설정·배포는 변경하지 않았다.
+Backend/보안 리뷰 및 Infra 실기기 성능 재검증 대상이다.
+
+## 국세청 외부 API 연동 (2026-12-03)
+
+`app/services/nts.py`는 국세청 상태조회·진위확인 **외부 호출부**다. Backend 내부에서 명시적으로
+사용하며 Frontend HTTP endpoint·DB 저장·사업주 확인·매장 권한 부여를 구현하거나 활성화하지 않는다.
+`api/verification.py`와 기본 앱 Router는 그대로다. 해당 연결에는 Frontend 입력/응답·인증·호출 제한과
+사업자번호 암호화/키 관리·보관·DB/RLS 계약을 먼저 합의해야 한다.
+
+기준 명세는 사용자 제공 [국세청 Swagger 1.1.0](https://infuser.odcloud.kr/api/stages/28493/api-docs?1728017570963)다.
+호출 주소는 검증된 HTTPS `https://api.odcloud.kr/api/nts-businessman/v1`로 고정하며,
+상태조회는 `POST /status`, 진위확인은 `POST /validate`, 본문은 JSON, 응답은 `returnType=JSON`이다.
+URL·프록시·redirect를 통해 다른 대상에 인증정보가 전달되지 않도록 임의 base URL·redirect·환경 프록시를 사용하지 않는다.
+
+`load_nts_settings()`를 명시적으로 호출할 때만 기존 규칙대로 루트 `.env`와 프로세스의
+`NTS_API_KEY`를 읽는다. 프로세스가 우선하고 `${...}` 치환을 하지 않는다.
+프로세스 환경만 사용하려면 `load_nts_settings(env_file=None)`을 호출한다.
+키 누락·공백·제어문자·비 ASCII·과도한 길이는 비밀값 없는 설정 오류로 거부한다.
+설정 repr에는 키가 없으며 기존 앱 시작에 국세청 키를 필수로 추가하지 않았다.
+사용자가 준비한 `.env`는 읽기만 했고 값·계정·파일을 수정하지 않았다.
+
+명세의 헤더 인증 대안과 공공데이터포털 [인증 안내](https://www.data.go.kr/images/biz/swagger-guide/multi_swagger_guide.pdf)에 따라
+`Authorization: Infuser <NTS_API_KEY>`를 사용한다. 가상 번호 호출로 이 서비스의 헤더 인증을 직접 확인했다.
+키를 query에 넣지 않으므로 일반 HTTPX 요청 로그의 URL에도 키가 들어가지 않는다.
+헤더/본문을 임의로 덤프하는 외부 진단 도구까지 마스킹하는 구현은 아니므로 그런 로그를 추가하지 않는다.
+
+내부 사용 예(비밀값·실제 사업자 정보 없이 표기):
+
+```python
+from app.core.config import load_nts_settings
+from app.services.nts import NtsClient
+
+async with NtsClient(load_nts_settings()) as client:
+    status = await client.status("0000000000")
+    result = await client.validate("0000000000", "20000101", "SYNTHETIC TEST")
+```
+
+- 한 호출에서 사업자 1건만 처리한다. 번호는 10자리 ASCII 문자열 또는 `000-00-00000` 형태를 받아
+  하이픈을 제거하고 선행 0을 보존한다. 개업일자는 실제 달력 날짜의 `YYYYMMDD`/`YYYY-MM-DD`를 받아 정규화한다.
+- 대표자명은 NFC·앞뒤 공백 정규화 후 비어 있지 않은 최대 100 Unicode code point로 제한하고
+  제어문자·surrogate를 거부한다. 이는 호출부의 내부 입력 한도이며 공통 API/UI 계약을 확정하지 않는다.
+- 결과는 `BusinessStatus`의 계속사업/휴업/폐업/미등록 또는 `BusinessValidation`의 일치 여부와
+  최소 상태 정보다. `matched=True`는 입력 일치이며, 실제 사업주·영업 허용·매장 권한을 뜻하지 않는다.
+- 결과의 사업자번호는 repr에서 숨기고, 대표자명·공급자 메시지·응답의 `request_param`은 반환/보관하지 않는다.
+  원문 응답·요청·토큰·키를 앱 로그에 기록하지 않는다. 이 클라이언트에는 DB·캐시·파일 저장이 없다.
+- HTTP client는 `async with`로 소유·종료한다. 기존 HTTPX 0.28.1을 사용하고 신규 패키지는 추가하지 않았다.
+  전체 호출/본문 수신 제한 시간은 기본 5초이며 Python에서 `NtsSettings(..., request_timeout=...)`로
+  0초 초과 30초 이하를 설정할 수 있다. 응답은 identity encoding·JSON·64KiB 상한으로 제한한다.
+- 빈/잘못된 JSON·중복 JSON key·잘못된 타입/개수·다른 사업자번호·누락 상태·모순된 집계는 실패다.
+  선택적인 `match_cnt`/`valid_cnt`는 없는 경우 개별 항목을 검증하고, 있으면 결과와의 일치를 검사한다.
+  실제 API는 가상 미등록/불일치 결과에서 해당 집계를 생략했으므로 이 경우를 회귀에 포함했다.
+- 입력 오류는 `NtsInputError`, 인증 실패·제한 초과·timeout·외부 장애·거절·비정상 응답은
+  고정 코드의 `NtsServiceError`로 구분한다. 외부 오류를 미등록/진위 불일치로 바꾸지 않는다.
+  자동 재시도는 하지 않으며 취소를 호출자에게 전파하고 응답 스트림을 닫는다.
+
+### 검증과 실행
+
+공식 단위 검사에 실제 국세청 호출을 포함하지 않는다. `tests/test_nts_config.py`와
+`tests/test_nts.py`는 가상 키·입력 및 HTTPX MockTransport로 정상/불일치/휴폐업·미등록,
+입력 검증·설정 우선순위·키/개인정보 비노출·HTTP 오류·redirect 차단·timeout/취소·자원 해제를 확인한다.
+
+실제 연결은 저장소 루트에서 아래 명령을 **명시적으로** 실행할 때만 수행한다.
+기본으로 상태조회 1건, `--check-validation`을 붙이면 진위확인 1건을 추가하며 모두 고정된 가상 입력이다.
+실제 사업자번호·대표자명을 인자로 받거나 원문 결과를 출력하지 않는다.
+
+```powershell
+backend/.venv/python312-env/Scripts/python.exe backend/scripts/check_nts.py --check-validation
+```
+
+`--env-file <Git 제외 설정 파일>` 또는 `--process-env-only`도 지원한다. 성공/실패와 고정 오류 코드만 출력한다.
+2026-12-03 실제 키로 가상 미등록 번호의 상태조회와 가상 입력의 진위 불일치 응답을 확인했다.
+정상 등록 사업자의 실제 일치 결과는 개인정보를 사용하지 않았으므로 Mock 검증과 구분한다.
+공식 `backend/scripts/check.py`에서 Backend 236개(기존 213 + 신규 23), ComfyUI Mock 7개와
+`pip check`가 통과했다. 기존 TestClient deprecation 경고는 남아 있다.
+
+목적·영향은 Backend의 국세청 외부 호출·설정·검증 도구다. Frontend/LLM/이미지/Infra·공통 계약·
+DB/RLS·Migration·사용자 환경 파일은 수정하지 않았다. 사업자 검증 HTTP endpoint·저장·권한 연결은
+공통 계약 변경 전 중단 지침에 따라 이 단계에서 진행하지 않는다.
+
 ## 개발 설정 공급과 실제 DB 검증 (2026-12-03)
 
 이 PC에서 기존 Git 제외 `backend/.env.public-read`의 지정 개발 프로젝트·제한 LOGIN·CA 경로와
@@ -610,3 +877,7 @@ ComfyUI Mock 7개와 `pip check`가 통과했다. 가짜 키의 길이/인코딩
 cursor 호환·요청별 공급 범위·다른 매장 차단과, 설치된 Uvicorn 0.54.0의 실제 h11 요청/예외/잘못된
 HTTP 처리를 메모리 transport로 검증했다. 소켓 서버·Docker·실제 ngrok/NGINX·DB/RLS 검증은
 실행하지 않았으며 기존 TestClient deprecation 경고는 남아 있다.
+
+## 대표 이미지 중계 개발 후보
+
+[구현·설정·검증 안내](docs/thumbnail-relay.md)를 참조한다. Frontend 준비 전에는 URL 반환을 비활성화하고 null을 유지한다.

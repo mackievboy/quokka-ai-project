@@ -134,6 +134,7 @@ for (const [fixture, status, kind, restartable] of responseErrors) {
 const localErrors = [
   [new ApiClientError('safe', 'http', 500, 'INTERNAL_ERROR'), 'internal', false],
   [new ApiClientError('safe', 'timeout'), 'timeout', false],
+  [new ApiClientError('safe', 'cancelled'), 'cancelled', false],
   [new ApiClientError('safe', 'network'), 'network', false],
   [new ApiClientError('safe', 'invalid-response'), 'invalid-response', false],
 ]

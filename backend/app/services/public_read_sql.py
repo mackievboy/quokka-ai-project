@@ -8,6 +8,7 @@ state schedules for those stores, then checks SQL state against existing Python.
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime
+import json
 from uuid import UUID
 
 import asyncpg
@@ -22,6 +23,22 @@ SESSION_LIMIT = 10000
 STORE_COLUMNS = "id, name, description, category_code, base_region_code, created_at"
 SESSION_COLUMNS = "id, store_id, start_at, end_at, early_end_at, status, is_closed_all, region_code, place_name, latitude, longitude"
 MENU_COLUMNS = "id, store_id, name, price, currency, is_sold_out, display_order"
+
+# Bound each input before aggregation. Retain inactive rows for hierarchy checks
+# and up to two versions so a missing/duplicate singleton still fails closed.
+# asyncpg's default JSONB codec returns text; no connection codec is changed.
+CATALOG_SQL = """
+SELECT
+ COALESCE((SELECT jsonb_agg(to_jsonb(c) ORDER BY c.code) FROM (
+   SELECT code,name,is_active FROM public.store_categories ORDER BY code LIMIT $1
+ ) c), '[]'::jsonb) AS categories,
+ COALESCE((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.code) FROM (
+   SELECT code,name,level,parent_code,is_active FROM public.regions ORDER BY code LIMIT $1
+ ) r), '[]'::jsonb) AS regions,
+ COALESCE((SELECT jsonb_agg(to_jsonb(v)) FROM (
+   SELECT version FROM public.public_read_catalog LIMIT 2
+ ) v), '[]'::jsonb) AS versions
+"""
 
 LIST_SQL = """
 WITH states AS (
@@ -81,18 +98,21 @@ FROM distances WHERE {continuation} ORDER BY {ordering} LIMIT $8::integer
 
 
 class SQLPublicReadSource:
-    def __init__(self, pool, *, acquire_timeout=5.0):
+    def __init__(self, pool, *, acquire_timeout=5.0, thumbnails=False):
         self.pool = pool
         self.acquire_timeout = acquire_timeout
+        self.thumbnails = thumbnails
 
     @asynccontextmanager
     async def open(self, request):
         try:
             async with self.pool.acquire(timeout=self.acquire_timeout) as connection:
                 async with connection.transaction(isolation="repeatable_read", readonly=True):
-                    if not (await audit_public_reader(connection)).passed:
+                    audit = (await audit_public_reader(connection, thumbnails=True) if self.thumbnails
+                             else await audit_public_reader(connection))
+                    if not audit.passed:
                         raise ReadSourceUnavailable()
-                    reader = SQLPublicReadReader(connection, request)
+                    reader = SQLPublicReadReader(connection, request, thumbnails=self.thumbnails)
                     await reader.prepare()
                     yield reader
         except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError):
@@ -100,16 +120,21 @@ class SQLPublicReadSource:
 
 
 class SQLPublicReadReader:
-    def __init__(self, connection, request):
+    def __init__(self, connection, request, *, thumbnails=False):
         self.connection, self.request = connection, request
+        self.thumbnails = thumbnails
         self.parent_exists = False
         self.parent = None
 
     async def prepare(self):
         connection, request = self.connection, self.request
-        categories = await connection.fetch("SELECT code,name,is_active FROM public.store_categories ORDER BY code LIMIT $1", CATALOG_LIMIT + 1)
-        regions = await connection.fetch("SELECT code,name,level,parent_code,is_active FROM public.regions ORDER BY code LIMIT $1", CATALOG_LIMIT + 1)
-        versions = await connection.fetch("SELECT version FROM public.public_read_catalog LIMIT 2")
+        record = await connection.fetchrow(CATALOG_SQL, CATALOG_LIMIT + 1)
+        try:
+            categories, regions, versions = (json.loads(record[name]) for name in ("categories", "regions", "versions"))
+        except (KeyError, TypeError, ValueError):
+            raise InvalidReadData("Invalid SQL catalog encoding.") from None
+        if any(not isinstance(rows, list) for rows in (categories, regions, versions)):
+            raise InvalidReadData("Invalid SQL catalog shape.")
         if len(categories) > CATALOG_LIMIT or len(regions) > CATALOG_LIMIT or len(versions) != 1:
             raise InvalidReadData("Invalid or oversized SQL catalog.")
         catalog = RegionCatalog(str(versions[0]["version"]), tuple(
@@ -152,6 +177,15 @@ class SQLPublicReadReader:
         if not rows:
             return self.metadata
         identities = [r["id"] for r in rows]
+        thumbnails = {}
+        if self.thumbnails:
+            refs = await self.connection.fetch(
+                "SELECT id,store_id FROM public.image_assets WHERE store_id=ANY($1::uuid[]) LIMIT $2",
+                identities, len(identities) + 1)
+            for ref in refs:
+                if ref["store_id"] not in identities or ref["store_id"] in thumbnails:
+                    raise InvalidReadData("Invalid current thumbnail references.")
+                thumbnails[ref["store_id"]] = ref["id"]
         sessions = await self.connection.fetch(f"SELECT {SESSION_COLUMNS} FROM public.business_sessions WHERE store_id = ANY($1::uuid[]) ORDER BY store_id,start_at,id LIMIT $2",
             identities, SESSION_LIMIT + 1)
         if len(sessions) > SESSION_LIMIT:
@@ -166,7 +200,8 @@ class SQLPublicReadReader:
             menus = (Menu(row["matching_menu_name"]),) if request.operation == "list" and row["matching_menu_name"] is not None else ()
             store = Store(row["id"], row["name"], row["category_code"], row["created_at"],
                 tuple(grouped[row["id"]]), menus, row["base_region_code"],
-                description=row["description"] if request.operation == "detail" else None)
+                description=row["description"] if request.operation == "detail" else None,
+                thumbnail_asset_id=thumbnails.get(row["id"]))
             if request.operation == "list":
                 state = read_state(store, request.now)
                 location = state.location

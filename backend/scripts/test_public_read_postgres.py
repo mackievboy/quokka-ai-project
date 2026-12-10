@@ -78,6 +78,48 @@ async def check_development_factory(admin, options, certificate):
     print("PASS: committed local revocation/restore, real SQL timeout/caller cancellation, single-connection pool reuse/shutdown", flush=True)
 
 
+async def check_catalog_sql(admin, reader):
+    """Compare bounded JSONB output and snapshot/version behavior as the reader."""
+    import json
+    from datetime import datetime, timezone
+    from app.services.public_read import ReadQuery
+    from app.services.public_read_source import PublicReadRequest
+    from app.services.public_read_sql import CATALOG_LIMIT, CATALOG_SQL, SQLPublicReadReader
+
+    def decoded(record):
+        return {name: json.loads(record[name]) for name in ("categories", "regions", "versions")}
+
+    original = await admin.fetchval("SELECT name FROM public.store_categories WHERE code = 'fixture-food'")
+    intent = PublicReadRequest("list", datetime(2026, 12, 7, tzinfo=timezone.utc), query=ReadQuery())
+    try:
+        async with reader.transaction(isolation="repeatable_read", readonly=True):
+            assert (await audit_public_reader(reader)).passed
+            combined = decoded(await reader.fetchrow(CATALOG_SQL, CATALOG_LIMIT + 1))
+            categories = await reader.fetch("SELECT code,name,is_active FROM public.store_categories ORDER BY code LIMIT $1", CATALOG_LIMIT + 1)
+            regions = await reader.fetch("SELECT code,name,level,parent_code,is_active FROM public.regions ORDER BY code LIMIT $1", CATALOG_LIMIT + 1)
+            versions = await reader.fetch("SELECT version FROM public.public_read_catalog LIMIT 2")
+            assert combined == dict(categories=[dict(r) for r in categories], regions=[dict(r) for r in regions],
+                                    versions=[dict(version=str(r["version"])) for r in versions])
+            limited = decoded(await reader.fetchrow(CATALOG_SQL, 1))
+            assert limited["categories"] == combined["categories"][:1]
+            assert limited["regions"] == combined["regions"][:1]
+            empty = decoded(await reader.fetchrow(CATALOG_SQL, 0))
+            assert empty == dict(categories=[], regions=[], versions=combined["versions"])
+            await admin.execute("UPDATE public.store_categories SET name = '가상 카탈로그 동시 변경' WHERE code = 'fixture-food'")
+            current = SQLPublicReadReader(reader, intent)
+            await current.prepare()
+            assert current.metadata.category_names["fixture-food"] == original
+            assert current.metadata.catalog.version == combined["versions"][0]["version"]
+        async with reader.transaction(isolation="repeatable_read", readonly=True):
+            current = SQLPublicReadReader(reader, intent)
+            await current.prepare()
+            assert current.metadata.category_names["fixture-food"] == "가상 카탈로그 동시 변경"
+            assert current.metadata.catalog.version != combined["versions"][0]["version"]
+        print("PASS: combined catalog matches legacy SQL, per-input bounds/empty arrays, restricted reader and repeatable-read version consistency", flush=True)
+    finally:
+        await admin.execute("UPDATE public.store_categories SET name = $1 WHERE code = 'fixture-food'", original)
+
+
 async def check_sql_http_source(admin, options):
     """Compare real SQL HTTP pages against the canonical complete-snapshot code."""
     from datetime import datetime, timedelta, timezone
@@ -248,6 +290,7 @@ async def run_database_checks(port: int, password: str, certificate: Path) -> No
             assert result.passed, result.findings
             await verify_fixture_visibility(reader)
         print("PASS: migration rollback, restricted SCRAM login, metadata and fixture RLS", flush=True)
+        await check_catalog_sql(admin, reader)
         # Supabase extension views can have PUBLIC SELECT while their schema is
         # inaccessible. Audit effective access, never grant schema access to pass.
         await admin.execute("CREATE SCHEMA hidden_diagnostics; CREATE TABLE hidden_diagnostics.sample(id integer); GRANT SELECT ON hidden_diagnostics.sample TO PUBLIC")
@@ -366,14 +409,17 @@ def main() -> int:
               [(Path(frame.filename).name, frame.lineno) for frame in frames[-3:]], flush=True)
         return 1
     finally:
-        if pwfile.exists():
-            pwfile.unlink()
-        if started:
-            command([pgctl, "-D", data, "-w", "-t", "15", "stop", "-m", "fast"])
-            print("Temporary localhost PostgreSQL stopped.", flush=True)
-        private_key = folder / "server.key"
-        if private_key.exists():
-            private_key.unlink()
+        try:
+            if pwfile.exists():
+                pwfile.unlink()
+            if started:
+                command([pgctl, "-D", data, "-w", "-t", "15", "stop", "-m", "fast"])
+                print("Temporary localhost PostgreSQL stopped.", flush=True)
+        finally:
+            # Even a failed stop must not skip temporary TLS key cleanup.
+            private_key = folder / "server.key"
+            if private_key.exists():
+                private_key.unlink()
 
 
 if __name__ == "__main__":

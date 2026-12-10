@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import io
+import json
 import runpy
 import unittest
 from pathlib import Path
@@ -12,7 +13,8 @@ from unittest.mock import AsyncMock, patch
 import asyncpg
 
 from app.security.public_read_db import (ALLOWED_COLUMNS, COLUMNS_SQL, GROUP, IDENTITY_SQL,
-    OWNERSHIP_SQL, READER, ROLES_SQL, SCHEMAS_SQL, TABLES_SQL, audit_public_reader,
+    IMAGE_ROLES_METADATA_SQL, OWNERSHIP_SQL, READER, ROLES_SQL, SCHEMAS_SQL, TABLES_SQL,
+    audit_public_reader, audit_thumbnail_reader,
     matches_development_project, verify_fixture_visibility)
 
 
@@ -136,6 +138,103 @@ class PublicReadRoleAuditTests(unittest.IsolatedAsyncioTestCase):
         connection = MetadataConnection()
         connection.columns *= 10001
         self.assertEqual((await audit_public_reader(connection)).findings, ("METADATA_LIMIT_EXCEEDED",))
+
+
+class ImageMetadataConnection(MetadataConnection):
+    def __init__(self):
+        super().__init__()
+        self.reader, self.group = "quokka_public_image_reader", "quokka_public_image_read"
+        self.identity.update(current_role=self.reader, session_role=self.reader)
+        self.roles[0]["rolname"], self.roles[1]["rolname"] = self.reader, self.group
+        allowed = {"stores": {"id", "thumbnail_asset_id"},
+            "image_assets": {"id", "store_id", "object_key", "content_type", "byte_length", "sha256"}}
+        self.columns = [dict(schema_name="public", table_name=table, column_name=column,
+            can_read=True, can_write=False) for table, columns in allowed.items() for column in columns]
+        self.tables = [{**self.tables[0], "table_name": name} for name in allowed]
+
+    async def fetchrow(self, query, *args):
+        self.calls.append(query)
+        if query == IDENTITY_SQL:
+            assert not args
+            return self.identity
+        assert query == IMAGE_ROLES_METADATA_SQL and args == (self.reader, self.group)
+        allowed = (len(self.roles) == 2 and {r["rolname"] for r in self.roles} == {self.reader, self.group}
+            and all(not any(r[k] for k in ("rolsuper", "rolbypassrls", "rolcreaterole", "rolcreatedb", "rolreplication"))
+                    and r["rolcanlogin"] == (r["rolname"] == self.reader) for r in self.roles))
+        return {"roles": json.dumps(self.roles), "metadata": json.dumps(dict(
+            schema_create_allowed=bool(self.schemas), owns_objects=self.owns,
+            columns=self.columns, tables=self.tables)) if allowed else None}
+
+
+class ImageRoleAuditTests(unittest.IsolatedAsyncioTestCase):
+    async def test_two_image_audit_queries_and_unchanged_public_audit_path(self):
+        connection = ImageMetadataConnection()
+        self.assertTrue((await audit_thumbnail_reader(connection)).passed)
+        self.assertEqual(connection.calls, [IDENTITY_SQL, IMAGE_ROLES_METADATA_SQL])
+        public = MetadataConnection()
+        self.assertTrue((await audit_public_reader(public)).passed)
+        self.assertEqual(public.calls, [IDENTITY_SQL, ROLES_SQL, SCHEMAS_SQL, OWNERSHIP_SQL, COLUMNS_SQL, TABLES_SQL])
+
+    async def test_identity_and_transaction_context_reject_before_combined_query(self):
+        for values in (dict(current_role="postgres", session_role="postgres"),
+                       dict(session_role="postgres"), dict(current_role="quokka_public_image_read"),
+                       dict(read_only=False), dict(row_security=False)):
+            connection = ImageMetadataConnection()
+            connection.identity.update(values)
+            self.assertFalse((await audit_thumbnail_reader(connection)).passed)
+            self.assertEqual(connection.calls, [IDENTITY_SQL])
+
+    async def test_bad_roles_reject_without_decoding_suppressed_metadata(self):
+        for index in (0, 1):
+            for flag in ("rolsuper", "rolbypassrls", "rolcreaterole", "rolcreatedb", "rolreplication"):
+                connection = ImageMetadataConnection()
+                connection.roles[index][flag] = True
+                self.assertIn("PRIVILEGED_ROLE", (await audit_thumbnail_reader(connection)).findings)
+        connection = ImageMetadataConnection()
+        connection.roles.append({**connection.roles[1], "rolname": "quokka_public_read"})
+        self.assertIn("UNEXPECTED_ROLE_MEMBERSHIP", (await audit_thumbnail_reader(connection)).findings)
+        for index in (0, 1):
+            connection = ImageMetadataConnection()
+            connection.roles[index]["rolcanlogin"] = not connection.roles[index]["rolcanlogin"]
+            self.assertIn("UNEXPECTED_LOGIN_ATTRIBUTE", (await audit_thumbnail_reader(connection)).findings)
+
+    async def test_metadata_privilege_and_rls_failures_keep_existing_categories(self):
+        cases = (("columns", "can_write", True, "COLUMN_WRITE_ALLOWED"),
+                 ("tables", "can_write", True, "TABLE_WRITE_ALLOWED"),
+                 ("tables", "table_select", True, "TABLE_WIDE_SELECT_ALLOWED"),
+                 ("tables", "relrowsecurity", False, "TABLE_RLS_REQUIRED"),
+                 ("tables", "relforcerowsecurity", False, "TABLE_RLS_REQUIRED"),
+                 ("tables", "relkind", "v", "TABLE_RLS_REQUIRED"))
+        for collection, field, value, finding in cases:
+            connection = ImageMetadataConnection()
+            getattr(connection, collection)[0][field] = value
+            self.assertIn(finding, (await audit_thumbnail_reader(connection)).findings)
+        connection = ImageMetadataConnection()
+        connection.columns.append(dict(schema_name="public", table_name="stores", column_name="name",
+                                       can_read=True, can_write=False))
+        self.assertIn("UNEXPECTED_COLUMN_READ", (await audit_thumbnail_reader(connection)).findings)
+
+    async def test_role_and_individual_metadata_scan_bounds_are_preserved(self):
+        for collection in ("roles", "columns", "tables"):
+            connection = ImageMetadataConnection()
+            rows = getattr(connection, collection)
+            setattr(connection, collection, [rows[0]] * 10001)
+            self.assertEqual((await audit_thumbnail_reader(connection)).findings, ("METADATA_LIMIT_EXCEEDED",))
+            self.assertEqual(connection.calls, [IDENTITY_SQL, IMAGE_ROLES_METADATA_SQL])
+
+    async def test_combined_missing_metadata_findings_are_sorted_and_fail_closed(self):
+        connection = ImageMetadataConnection()
+        connection.schemas, connection.owns = [{}], True
+        connection.columns, connection.tables = [], []
+        self.assertEqual((await audit_thumbnail_reader(connection)).findings,
+            ("OBJECT_OWNERSHIP", "REQUIRED_COLUMN_READ_MISSING", "REQUIRED_TABLE_MISSING", "SCHEMA_CREATE_ALLOWED"))
+
+    async def test_second_audit_rechecks_permissions_instead_of_using_positive_cache(self):
+        connection = ImageMetadataConnection()
+        self.assertTrue((await audit_thumbnail_reader(connection)).passed)
+        connection.tables[0]["relforcerowsecurity"] = False
+        self.assertIn("TABLE_RLS_REQUIRED", (await audit_thumbnail_reader(connection)).findings)
+        self.assertEqual(connection.calls, [IDENTITY_SQL, IMAGE_ROLES_METADATA_SQL] * 2)
 
 
 class FixtureConnection:

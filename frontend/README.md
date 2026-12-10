@@ -27,6 +27,9 @@ Expo 개발 서버가 열리면 다음 방법 중 하나로 실행합니다.
 
 ```bash
 npm run typecheck
+npm run test:http-client
+npm run test:public-read-adapter
+npm run test:public-read-ui
 npm run test:ad-validation
 npm run test:owner-state
 npm run test:pr19-regressions
@@ -48,6 +51,10 @@ EXPO_PUBLIC_API_BASE_URL=
 - 주소가 비어 있거나 서버에 연결하지 못해도 기존 Mock UI는 정상 동작합니다.
 - 개발 빌드의 점주 대시보드에만 `/health` 상태가 나타납니다.
 - `/health` 성공은 Backend 프로세스의 응답만 뜻하며 로그인, DB 권한, RLS, 업무 API 연결 성공을 뜻하지 않습니다.
+
+개발 빌드의 `공개 매장 조회 미리보기`는 기본적으로 Fixture를 사용합니다. `Backend development`를 사용자가 직접 선택하면 같은 DTO parser·Adapter와 HTTP client로 `GET /stores`, 상세, 메뉴 후보 API를 호출합니다. 이 모드는 개발 빌드에서만 사용할 수 있고, 실패해도 Fixture로 자동 전환하지 않습니다. 현재 기본 Backend 앱의 공개 Router와 외부 HTTPS가 비활성이므로 실제 연결 완료 상태가 아닙니다.
+
+발표 전 확인 항목과 안전한 Fixture 시연 순서는 [`docs/DEMO_READINESS.md`](docs/DEMO_READINESS.md)에 정리했습니다.
 
 ## 화면 구조
 

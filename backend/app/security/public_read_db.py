@@ -5,6 +5,7 @@ use fixed codes; database object names and raw exceptions are not public output.
 """
 
 from dataclasses import dataclass
+import json
 from uuid import UUID
 
 import asyncpg
@@ -79,6 +80,28 @@ WHERE n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
   AND c.relkind IN ('r','p','v','m','f') LIMIT 10001
 """
 
+# Image requests audit twice within one cumulative DB budget. Preserve the
+# separate identity gate, then collect bounded role/metadata rows in one trip.
+# Metadata is produced only for the exact, unprivileged image LOGIN/group pair.
+IMAGE_ROLES_METADATA_SQL = f"""
+WITH audited_roles AS MATERIALIZED ({ROLES_SQL}),
+role_gate AS MATERIALIZED (
+    SELECT count(*) = 2 AND COALESCE(bool_and(
+        rolname IN ($1, $2)
+        AND NOT (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication)
+        AND rolcanlogin = (rolname = $1)
+    ), false) AS allowed
+    FROM audited_roles
+)
+SELECT COALESCE((SELECT jsonb_agg(to_jsonb(r)) FROM audited_roles r), '[]'::jsonb) AS roles,
+       CASE WHEN (SELECT allowed FROM role_gate) THEN jsonb_build_object(
+           'schema_create_allowed', EXISTS (SELECT 1 FROM ({SCHEMAS_SQL}) s),
+           'owns_objects', ({OWNERSHIP_SQL}),
+           'columns', COALESCE((SELECT jsonb_agg(to_jsonb(c)) FROM ({COLUMNS_SQL}) c), '[]'::jsonb),
+           'tables', COALESCE((SELECT jsonb_agg(to_jsonb(t)) FROM ({TABLES_SQL}) t), '[]'::jsonb)
+       ) ELSE NULL END AS metadata
+"""
+
 
 @dataclass(frozen=True)
 class RoleAudit:
@@ -97,46 +120,75 @@ def matches_development_project(settings) -> bool:
              and settings.user.endswith("." + ref)))
 
 
-async def audit_public_reader(connection) -> RoleAudit:
+def thumbnail_columns():
+    columns = dict(ALLOWED_COLUMNS)
+    columns["stores"] = columns["stores"] | {"thumbnail_asset_id"}
+    columns["image_assets"] = frozenset({"id", "store_id"})
+    return columns
+
+async def audit_public_reader(connection, *, thumbnails=False):
+    return await _audit_reader(connection, READER, GROUP,
+                              thumbnail_columns() if thumbnails else ALLOWED_COLUMNS)
+
+async def audit_thumbnail_reader(connection):
+    return await _audit_reader(connection, "quokka_public_image_reader", "quokka_public_image_read", {
+        "stores": frozenset({"id", "thumbnail_asset_id"}),
+        "image_assets": frozenset({"id","store_id","object_key","content_type","byte_length","sha256"})},
+        image_metadata=True)
+
+async def _audit_reader(connection, reader, group, allowed_columns, *, image_metadata=False) -> RoleAudit:
     """Caller owns a verified-TLS, repeatable-read, read-only transaction."""
     identity = await connection.fetchrow(IDENTITY_SQL)
     findings = set()
-    if identity["current_role"] != READER or identity["session_role"] != READER:
+    if identity["current_role"] != reader or identity["session_role"] != reader:
         # Do not inspect application objects using an administrative identity.
         return RoleAudit(("RESTRICTED_LOGIN_REQUIRED",))
     if not identity["read_only"] or not identity["row_security"]:
         return RoleAudit(("READ_ONLY_RLS_CONTEXT_REQUIRED",))
-    roles = await connection.fetch(ROLES_SQL)
+    combined = None
+    if image_metadata:
+        combined = await connection.fetchrow(IMAGE_ROLES_METADATA_SQL, reader, group)
+        roles = json.loads(combined["roles"])
+    else:
+        roles = await connection.fetch(ROLES_SQL)
     if len(roles) > MAX_METADATA_ROWS:
         return RoleAudit(("METADATA_LIMIT_EXCEEDED",))
-    if {r["rolname"] for r in roles} != {READER, GROUP}:
+    if {r["rolname"] for r in roles} != {reader, group}:
         findings.add("UNEXPECTED_ROLE_MEMBERSHIP")
     for role in roles:
         if any(role[key] for key in ("rolsuper", "rolbypassrls", "rolcreaterole", "rolcreatedb", "rolreplication")):
             findings.add("PRIVILEGED_ROLE")
-        if role["rolcanlogin"] != (role["rolname"] == READER):
+        if role["rolcanlogin"] != (role["rolname"] == reader):
             findings.add("UNEXPECTED_LOGIN_ATTRIBUTE")
     if findings:
         return RoleAudit(tuple(sorted(findings)))
-    if await connection.fetch(SCHEMAS_SQL):
-        findings.add("SCHEMA_CREATE_ALLOWED")
-    if await connection.fetchval(OWNERSHIP_SQL):
-        findings.add("OBJECT_OWNERSHIP")
-    columns = await connection.fetch(COLUMNS_SQL)
-    tables = await connection.fetch(TABLES_SQL)
+    if image_metadata:
+        metadata = json.loads(combined["metadata"])
+        if metadata["schema_create_allowed"]:
+            findings.add("SCHEMA_CREATE_ALLOWED")
+        if metadata["owns_objects"]:
+            findings.add("OBJECT_OWNERSHIP")
+        columns, tables = metadata["columns"], metadata["tables"]
+    else:
+        if await connection.fetch(SCHEMAS_SQL):
+            findings.add("SCHEMA_CREATE_ALLOWED")
+        if await connection.fetchval(OWNERSHIP_SQL):
+            findings.add("OBJECT_OWNERSHIP")
+        columns = await connection.fetch(COLUMNS_SQL)
+        tables = await connection.fetch(TABLES_SQL)
     if len(columns) > MAX_METADATA_ROWS or len(tables) > MAX_METADATA_ROWS:
         return RoleAudit(("METADATA_LIMIT_EXCEEDED",))
     found = set()
     for column in columns:
         key = (column["schema_name"], column["table_name"], column["column_name"])
-        allowed = key[0] == "public" and key[2] in ALLOWED_COLUMNS.get(key[1], ())
+        allowed = key[0] == "public" and key[2] in allowed_columns.get(key[1], ())
         if column["can_read"]:
             found.add(key)
             if not allowed:
                 findings.add("UNEXPECTED_COLUMN_READ")
         if column["can_write"]:
             findings.add("COLUMN_WRITE_ALLOWED")
-    required = {("public", table, column) for table, columns in ALLOWED_COLUMNS.items() for column in columns}
+    required = {("public", table, column) for table, columns in allowed_columns.items() for column in columns}
     if not required <= found:
         findings.add("REQUIRED_COLUMN_READ_MISSING")
     expected_tables = set()
@@ -145,11 +197,11 @@ async def audit_public_reader(connection) -> RoleAudit:
             findings.add("TABLE_WRITE_ALLOWED")
         if table["table_select"]:
             findings.add("TABLE_WIDE_SELECT_ALLOWED")
-        if table["schema_name"] == "public" and table["table_name"] in ALLOWED_COLUMNS:
+        if table["schema_name"] == "public" and table["table_name"] in allowed_columns:
             expected_tables.add(table["table_name"])
             if table["relkind"] != "r" or not table["relrowsecurity"] or not table["relforcerowsecurity"]:
                 findings.add("TABLE_RLS_REQUIRED")
-    if expected_tables != set(ALLOWED_COLUMNS):
+    if expected_tables != set(allowed_columns):
         findings.add("REQUIRED_TABLE_MISSING")
     return RoleAudit(tuple(sorted(findings)))
 

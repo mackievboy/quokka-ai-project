@@ -72,7 +72,7 @@ StoreSummary
   id: UUID
   name: string(1..100)
   category: { code, name }
-  thumbnail_url: null
+  thumbnail_url: HTTPS URL | null
   is_open: boolean | null
   display_location: DisplayLocation | null
   distance_m: integer >= 0 | null
@@ -82,7 +82,7 @@ StoreSummary
 - `is_open=false`: 공개 영업 정보가 있지만 현재 영업 중은 아님.
 - `is_open=null`: 공개 정보로 상태를 판단할 수 없음 또는 회차 충돌 등 invalid state.
 - `distance_m=0`은 유효한 값이고 `null`은 계산 안 됨이다.
-- `thumbnail_url`은 이미지 publication 계약 전까지 null 외의 값을 허용하지 않는다.
+- `thumbnail_url`은 §15의 전환 조건을 만족하기 전까지 null을 유지한다. 활성화 후 URL에는 매장/자산 UUID만 포함하며 R2 key나 자격증명을 넣지 않는다.
 
 ### 4.3 위치와 회차
 
@@ -280,3 +280,17 @@ DB Schema·Migration·RLS는 사용자 담당이며, Infra는 배포·비밀값�
 - 공개·판매·품절은 서로 다른 상태다. 광고에 넣을 메뉴의 공개/판매 조건, 품절 포함 여부, 선택 개수 상한은 따로 합의한다.
 - 가격 null/0 의미, 사업자번호·대표자명 제외, category code를 표시 이름으로 변환하는 방향은 현재 공개 조회 의미와 맞는다. 매장 description을 광고 묘사로 자동 대체하거나 아직 없는 광고 요청 테이블을 확정하지 않는다.
 - 변경에 합의하면 Backend/Frontend/LLM 입력·오류·전환·테스트를 함께 검토하고, DB 변경이 필요할 경우 이미 적용한 SQL은 보존한 채 새 Migration으로 관리한다.
+
+## 15. 대표 이미지 중계 전환안 (2026-12-07)
+
+상태: 사용자 승인으로 구현한 **개발 후보**. Infra 요청에 따른 철회 가능한 Backend 중계이며 Frontend·Infra의 활성화 검토는 남아 있다. 기존 null 전용 소비자는 URL을 거부하므로 배포만으로 URL 반환을 켜지 않는다. 계약 원본은 이 절이며 API 문서와 Backend 안내는 이를 참조한다.
+
+- 생산자 Backend(jins091125), 소비자 Frontend(mackievboy), Gateway·R2 운영 검토 seolwoom. 목적은 R2 주소·임시 자격증명을 노출하지 않고 현재 공개 대표 이미지만 반환하는 것이다.
+- `GET /stores/{store_id}/thumbnails/{asset_id}`: 로그인 없이 요청하며 두 경로 값은 UUID다. query는 허용하지 않는다. 잘못된 UUID/query는 400 `INVALID_QUERY`다.
+- 매 요청에서 공개 적격·미삭제 매장, 동일 매장 자산, 저장 완료·공개 적격·미철회·미삭제 자산, 현재 대표 참조 일치를 검증한다. 적격 JPEG는 200 `image/jpeg`; 미존재·철회·교체·비공개·다른 매장 자산은 404 `IMAGE_NOT_FOUND`; DB·발급기·R2·무결성 장애는 503 `SERVICE_UNAVAILABLE`다. 비정상 upstream 404/401/403도 503으로 변환한다.
+- 세 응답 모두 `Cache-Control: no-store`다. 오류 JSON은 기존 `error: {code,message,fields:[]}` 형식이다. R2 URL·key·토큰·예외 원문은 반환하지 않는다. Range/조건부 요청도 공개 조건을 다시 확인하고 전체 200 또는 404/503을 반환하며 206/304는 지원하지 않는다.
+- 목록·상세 `thumbnail_url` 필드는 항상 존재한다. 기본값은 null이며, 활성화 후 현재 적격 자산이 있으면 검증된 HTTPS origin의 위 경로 URL이다. 적격 이미지가 없으면 null이다. 목록·상세 조회는 R2를 호출하지 않는다. URL 발급 뒤 철회/장애도 가능하므로 UI는 로딩 실패 시 기본 이미지를 표시해야 한다.
+- 공개 JSON의 기존 5초 예산은 유지한다. 별도 이미지 경로는 전체 15초, 누적 DB 5초·발급 2초·R2 5초(연결 최대 2초) 개발 예산을 적용한다. 무조건 재시도하지 않으며 실제 자격증명 만료를 확인한 경우만 같은 누적 예산에서 한 번 재발급한다.
+- 전환 순서: Frontend의 HTTPS/null/로딩 실패 처리 확인 → Migration·제한 역할과 전용 Backend factory 동시 전환 → Gateway 경로·모든 상태 캐시 우회 확인 → 가상 JPEG 검증 → `THUMBNAIL_URLS_ENABLED=true`와 검증된 공개 origin 적용. 플래그를 끄면 다시 null이지만 이미 발급된 이미지 URL은 매 요청 인가를 계속 수행한다.
+- 업로드·이미지 디코딩·대표 이미지 지정 쓰기 API, 전체 이미지 형식/해상도 정책은 이번 범위 밖이다. 저장 완료 전에 신뢰할 수 있는 생산자가 실제 JPEG와 길이·SHA-256·크기를 검증해야 한다. 이 구현의 JPEG 경계·메타데이터 일치 검사는 디코더를 대신하지 않는다.
+- 검증: Mock API/실패/취소/기본 null과 격리 PostgreSQL의 실제 제한 역할·RLS·복합 FK·철회 전환을 검사한다. 공유 VM 실제 R2와 Frontend 전환 검증은 별도다.

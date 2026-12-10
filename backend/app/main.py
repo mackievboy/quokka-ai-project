@@ -6,12 +6,15 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 from fastapi import FastAPI
 
+from .api.thumbnails import create_thumbnail_router, NoStoreImages
 from .api.public_read import create_public_read_router
+from .api.verification import VerificationNoStoreMiddleware, create_verification_router
 from .core.config import ConfigurationError, load_database_settings, load_log_level
 from .core.database import DatabaseConnectionError, close_database, open_database
 from .core.logging import configure_logging
 from .core.http_logging import HTTPAccessMiddleware
 from .services.public_read_source import PublicReadRuntime
+from .services.verification import VerificationRuntime
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +50,8 @@ def health() -> dict[str, str]:
 def create_app(
     *,
     public_read_runtime: PublicReadRuntime | Callable[[], PublicReadRuntime] | None = None,
+    verification_runtime: VerificationRuntime | Callable[[], VerificationRuntime] | None = None,
+    thumbnail_runtime=None,
     lifespan_handler: Callable[[FastAPI], AbstractAsyncContextManager] = lifespan,
 ) -> FastAPI:
     """Construct an isolated app without reading settings or opening connections."""
@@ -55,6 +60,12 @@ def create_app(
     application.get("/health")(health)
     if public_read_runtime is not None:
         application.include_router(create_public_read_router(public_read_runtime))
+    if verification_runtime is not None:
+        application.add_middleware(VerificationNoStoreMiddleware)
+        application.include_router(create_verification_router(verification_runtime))
+    if thumbnail_runtime is not None:
+        application.add_middleware(NoStoreImages)
+        application.include_router(create_thumbnail_router(thumbnail_runtime))
     return application
 
 
