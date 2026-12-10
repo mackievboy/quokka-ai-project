@@ -17,7 +17,7 @@ type Props = NativeStackScreenProps<RootStackParamList, 'OwnerLogin'>
 
 export function OwnerLoginScreen({ navigation, route }: Props) {
   const winter = useSeasonalTheme().season === 'christmas'
-  const { authError, authPhase, signIn } = useAppState()
+  const { authError, authPhase, authProviderKind, signIn } = useAppState()
   const intent = route.params?.intent ?? 'profile'
   const [phase, setPhase] = useState<'idle' | 'loading' | 'failed' | 'cancelled'>('idle')
   const loginRunRef = useRef<MockLoginRunController | null>(null)
@@ -47,7 +47,7 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
     setPhase('loading')
     const controller = new AbortController()
     loginAbortRef.current = controller
-    loginRunRef.current?.start(() => {
+    const execute = () => {
       void signIn('kakao', testAccount, controller.signal).then((success) => {
         if (controller.signal.aborted || loginAbortRef.current !== controller) return
         loginAbortRef.current = null
@@ -60,7 +60,9 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
       }).catch(() => {
         if (!controller.signal.aborted) setPhase('failed')
       })
-    }, 450)
+    }
+    if (authProviderKind === 'mock') loginRunRef.current?.start(execute, 450)
+    else execute()
   }
 
   const continueAsGuest = () => {
@@ -91,7 +93,7 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
       {(__DEV__ && process.env.EXPO_PUBLIC_SHOW_DEV_TOOLS === '1') ? <View style={styles.devActions}><Pressable disabled={phase === 'loading'} onPress={() => continueWithKakao('secondary')}><Text style={styles.devLink}>테스트 계정 B로 로그인</Text></Pressable><Pressable onPress={() => { cancelPendingLogin(); setPhase('failed') }}><Text style={styles.devLink}>실패 상태</Text></Pressable><Pressable onPress={() => { cancelPendingLogin(); setPhase('cancelled') }}><Text style={styles.devLink}>취소 상태</Text></Pressable></View> : null}
       <View style={styles.mockBox}>
         <Text style={styles.mockTitle}>계정 이용 안내</Text>
-        <Text style={styles.mock}>현재 예시 계정으로 이용할 수 있어요. 실제 소셜 인증 연결은 준비 중입니다.</Text>
+        <Text style={styles.mock}>{authProviderKind === 'mock' ? '현재 예시 계정으로 이용할 수 있어요. 실제 소셜 인증으로 자동 전환하지 않습니다.' : 'Supabase 카카오 OAuth 모드입니다. Redirect URI와 Development Build 설정이 필요합니다.'}</Text>
       </View>
       <Pressable accessibilityRole="button" onPress={continueAsGuest}><Text style={styles.customer}>로그인 없이 계속 둘러보기</Text></Pressable>
       </ScrollView>

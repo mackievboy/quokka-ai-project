@@ -19,6 +19,7 @@ export interface AuthProvider {
   restoreSession: () => Promise<AuthSession | null>
   signIn: (provider: SocialProvider, testAccount: TestAccount, signal?: AbortSignal) => Promise<AuthSession>
   signOut: () => Promise<void>
+  getAccessToken: (expectedUserId?: string) => Promise<string | null>
 }
 
 export class AuthProviderError extends Error {
@@ -35,6 +36,7 @@ export const MOCK_ACCOUNT_KEY = 'quokka:mock-account'
 
 export interface AuthRunCoordinator {
   begin: () => number
+  current: () => number
   accepts: (run: number) => boolean
   invalidate: () => void
 }
@@ -43,6 +45,7 @@ export function createAuthRunCoordinator(): AuthRunCoordinator {
   let generation = 0
   return {
     begin: () => ++generation,
+    current: () => generation,
     accepts: (run) => run === generation,
     invalidate: () => { generation += 1 },
   }
@@ -118,6 +121,7 @@ export function createMockAuthProvider(storage: AuthStorage): AuthProvider {
       committedSession = null
       await reconcile(() => storage.removeItem(MOCK_ACCOUNT_KEY))
     },
+    getAccessToken: async () => null,
   }
 }
 
@@ -132,5 +136,6 @@ export function createUnavailableSupabaseAuthProvider(): AuthProvider {
     restoreSession: async () => null,
     signIn: unavailable,
     signOut: async () => undefined,
+    getAccessToken: async () => null,
   }
 }

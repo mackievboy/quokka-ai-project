@@ -5,11 +5,11 @@ import {
   AuthProviderError,
   createAuthRunCoordinator,
   createMockAuthProvider,
-  createUnavailableSupabaseAuthProvider,
   type AuthSession,
   type SocialProvider,
   type TestAccount,
 } from './provider'
+import { createSupabaseAuthProvider } from './supabaseProvider'
 
 export type { SocialProvider } from './provider'
 
@@ -17,6 +17,7 @@ export type MockAccount = AuthSession
 export type AuthPhase = 'restoring' | 'anonymous' | 'signing-in' | 'authenticated' | 'expired' | 'error'
 
 interface AuthStateValue {
+  authProviderKind: 'mock' | 'supabase'
   account: MockAccount | null
   authReady: boolean
   authPhase: AuthPhase
@@ -24,11 +25,12 @@ interface AuthStateValue {
   signIn: (provider: SocialProvider, testAccount?: TestAccount, signal?: AbortSignal) => Promise<boolean>
   signOut: () => Promise<void>
   expireSession: () => Promise<void>
+  getAccessToken: () => Promise<string | null>
 }
 
 const AuthStateContext = createContext<AuthStateValue | null>(null)
 const configuredProvider = process.env.EXPO_PUBLIC_AUTH_MODE === 'supabase'
-  ? createUnavailableSupabaseAuthProvider()
+  ? createSupabaseAuthProvider()
   : createMockAuthProvider(AsyncStorage)
 
 export function AuthStateProvider({ children }: PropsWithChildren) {
@@ -59,7 +61,9 @@ export function AuthStateProvider({ children }: PropsWithChildren) {
     void restore()
   }, [])
 
+  const authGeneration = authRunsRef.current.current()
   const value = useMemo<AuthStateValue>(() => ({
+    authProviderKind: configuredProvider.kind,
     account,
     authReady,
     authPhase,
@@ -102,7 +106,12 @@ export function AuthStateProvider({ children }: PropsWithChildren) {
       setAuthError('세션이 만료되었습니다. 다시 로그인해 주세요.')
       await configuredProvider.signOut().catch(() => undefined)
     },
-  }), [account, authError, authPhase, authReady])
+    getAccessToken: async () => {
+      if (!account || authPhase !== 'authenticated' || !authRunsRef.current.accepts(authGeneration)) return null
+      const token = await configuredProvider.getAccessToken(account.id)
+      return authRunsRef.current.accepts(authGeneration) ? token : null
+    },
+  }), [account, authError, authPhase, authReady, authGeneration])
 
   return <AuthStateContext.Provider value={value}>{children}</AuthStateContext.Provider>
 }

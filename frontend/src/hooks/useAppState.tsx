@@ -11,6 +11,7 @@ import {
 import type { ValidationIssue } from '../features/advertising/validation'
 import { OwnerApplicationStateProvider, useOwnerApplicationState } from '../features/ownerApplication/OwnerApplicationState'
 import { createEmptyOwnerApplicationState } from '../features/ownerApplication/model'
+import { OwnerApiStateProvider, useOwnerApiState } from '../features/ownerApi/OwnerApiState'
 
 export type { MockAccount, SocialProvider } from '../features/auth/AuthState'
 export type { ValidationIssue } from '../features/advertising/validation'
@@ -170,7 +171,7 @@ export function AppStateProvider({ children }: PropsWithChildren) {
   return (
     <CoreAppStateProvider>
       <AuthStateProvider>
-        <OwnerApplicationStateProvider>{children}</OwnerApplicationStateProvider>
+        <OwnerApiStateProvider><OwnerApplicationStateProvider>{children}</OwnerApplicationStateProvider></OwnerApiStateProvider>
       </AuthStateProvider>
     </CoreAppStateProvider>
   )
@@ -184,6 +185,7 @@ export function useAppState() {
   const core = useCoreAppState()
   const auth = useAuthState()
   const owner = useOwnerApplicationState()
+  const ownerApi = useOwnerApiState()
   const ownerState = auth.account && owner.ownerApplicationState.accountId === auth.account.id
     ? owner.ownerApplicationState
     : createEmptyOwnerApplicationState(auth.account?.id ?? '')
@@ -196,9 +198,13 @@ export function useAppState() {
     account: auth.account,
     authPhase: auth.authPhase,
     authError: auth.authError,
+    authProviderKind: auth.authProviderKind,
     signIn: auth.signIn,
     signOut: auth.signOut,
     expireSession: auth.expireSession,
+    getAccessToken: auth.getAccessToken,
+    ...ownerApi,
+    hasOwnerAccess: ownerApi.ownerApiMode === 'backend' ? ownerApi.backendOwnerAccess : ownerState.status === 'approved',
     startupReady: core.coreReady && auth.authReady && owner.ownerReady && ownerStateMatchesAccount,
     ownerApplication: ownerState.application,
     ownerApplicationStatus: ownerState.status,
@@ -216,5 +222,5 @@ export function useAppState() {
     adminDecideOwnerApplication: owner.adminDecideOwnerApplication,
     setMockOwnerApplicationStatus: owner.setMockOwnerApplicationStatus,
     refreshAdminApplications: owner.refreshAdminApplications,
-  }), [auth, core, owner, ownerState, ownerStateMatchesAccount])
+  }), [auth, core, owner, ownerApi, ownerState, ownerStateMatchesAccount])
 }

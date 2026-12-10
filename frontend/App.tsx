@@ -6,12 +6,11 @@ import { StatusBar } from 'expo-status-bar'
 import * as Linking from 'expo-linking'
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context'
 import type { ComponentProps } from 'react'
-import { Pressable, View, StyleSheet } from 'react-native'
+import { Pressable, View, StyleSheet, Text } from 'react-native'
 import type { NativeStackHeaderProps } from '@react-navigation/native-stack'
 
 import { AppStateProvider, useAppState } from './src/hooks/useAppState'
 import { SeasonalThemeProvider, useSeasonalTheme } from './src/features/seasonal/SeasonalTheme'
-import { isOwnerApproved } from './src/features/ownerApplication/model'
 import type { CustomerTabParamList, OwnerTabParamList, RootStackParamList } from './src/navigation/types'
 import { AdminApplicationsScreen } from './src/pages/admin/AdminApplicationsScreen'
 import { AdminDashboardScreen } from './src/pages/admin/AdminDashboardScreen'
@@ -50,6 +49,7 @@ import { ScheduleManagementScreen } from './src/pages/owner/ScheduleManagementSc
 import { TruckManagementScreen } from './src/pages/owner/TruckManagementScreen'
 import { UIStateGalleryScreen } from './src/pages/owner/UIStateGalleryScreen'
 import { PublicLandingScreen } from './src/pages/landing/PublicLandingScreen'
+import { AppButton } from './src/components/AppButton'
 import { AppScreen } from './src/components/AppScreen'
 import { StatusView } from './src/components/StatusView'
 import { colors, premiumColors } from './src/styles/theme'
@@ -118,9 +118,10 @@ function CustomerTabNavigator() {
 
 function OwnerTabNavigator() {
   const { bottom } = useSafeAreaInsets()
-  const { ownerApplicationStatus } = useAppState()
+  const { hasOwnerAccess, ownerApiMode, backendOwnerStores, refreshBackendOwnerStores } = useAppState()
   const { season } = useSeasonalTheme()
-  if (!isOwnerApproved(ownerApplicationStatus)) return <OwnerAccessRequiredScreen />
+  if (!hasOwnerAccess) return <OwnerAccessRequiredScreen />
+  if (ownerApiMode === 'backend') return <AppScreen eyebrow="OWNER · BACKEND" title="관리 매장" subtitle="서버에서 확인한 관리 매장입니다.">{backendOwnerStores.map(store => <View key={store.id} style={{ paddingVertical: 12 }}><Text style={{ color: colors.brown, fontWeight: '700' }}>{store.name}</Text></View>)}<StatusView tone="locked" title="광고 접수 연결 준비 중" description="관리 메뉴·영업 회차 계약이 확정되기 전에는 실제 광고 접수 및 매장 수정 기능을 제공하지 않습니다." /><AppButton variant="ghost" label="관리 매장 새로고침" onPress={refreshBackendOwnerStores} /></AppScreen>
   return (
     <OwnerTabs.Navigator screenOptions={ownerTabScreenOptions(season === 'christmas', bottom)}>
       <OwnerTabs.Screen name="OwnerDashboard" component={OwnerDashboardScreen} options={{ title: '홈' }} />
@@ -131,22 +132,24 @@ function OwnerTabNavigator() {
   )
 }
 
-function ApprovedSchedule() { const { ownerApplicationStatus } = useAppState(); return isOwnerApproved(ownerApplicationStatus) ? <ScheduleManagementScreen /> : <OwnerAccessRequiredScreen /> }
-function ApprovedAdCreator() { const { ownerApplicationStatus } = useAppState(); return isOwnerApproved(ownerApplicationStatus) ? <AdCreatorScreen /> : <OwnerAccessRequiredScreen /> }
-function ApprovedAdReview(props: ComponentProps<typeof AdReviewScreen>) { const { ownerApplicationStatus } = useAppState(); return isOwnerApproved(ownerApplicationStatus) ? <AdReviewScreen {...props} /> : <OwnerAccessRequiredScreen /> }
-function ApprovedAdGenerating(props: ComponentProps<typeof AdGeneratingScreen>) { const { ownerApplicationStatus } = useAppState(); return isOwnerApproved(ownerApplicationStatus) ? <AdGeneratingScreen {...props} /> : <OwnerAccessRequiredScreen /> }
-function ApprovedAdResult(props: ComponentProps<typeof AdResultScreen>) { const { ownerApplicationStatus } = useAppState(); return isOwnerApproved(ownerApplicationStatus) ? <AdResultScreen {...props} /> : <OwnerAccessRequiredScreen /> }
-function ApprovedAdDetail(props: ComponentProps<typeof AdDetailScreen>) { const { ownerApplicationStatus } = useAppState(); return isOwnerApproved(ownerApplicationStatus) ? <AdDetailScreen {...props} /> : <OwnerAccessRequiredScreen /> }
-function ApprovedOwnerProfile(props: ComponentProps<typeof OwnerProfileSettingsScreen>) { const { ownerApplicationStatus } = useAppState(); return isOwnerApproved(ownerApplicationStatus) ? <OwnerProfileSettingsScreen {...props} /> : <OwnerAccessRequiredScreen /> }
+function ApprovedSchedule() { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'mock' ? <ScheduleManagementScreen /> : <OwnerAccessRequiredScreen /> }
+function ApprovedAdCreator() { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'mock' ? <AdCreatorScreen /> : <OwnerAccessRequiredScreen /> }
+function ApprovedAdReview(props: ComponentProps<typeof AdReviewScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'mock' ? <AdReviewScreen {...props} /> : <OwnerAccessRequiredScreen /> }
+function ApprovedAdGenerating(props: ComponentProps<typeof AdGeneratingScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'mock' ? <AdGeneratingScreen {...props} /> : <OwnerAccessRequiredScreen /> }
+function ApprovedAdResult(props: ComponentProps<typeof AdResultScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'mock' ? <AdResultScreen {...props} /> : <OwnerAccessRequiredScreen /> }
+function ApprovedAdDetail(props: ComponentProps<typeof AdDetailScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'mock' ? <AdDetailScreen {...props} /> : <OwnerAccessRequiredScreen /> }
+function ApprovedOwnerProfile(props: ComponentProps<typeof OwnerProfileSettingsScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'mock' ? <OwnerProfileSettingsScreen {...props} /> : <OwnerAccessRequiredScreen /> }
+
+function OwnerApplicationStatusRoute(props: ComponentProps<typeof OwnerApplicationStatusScreen>) { const { ownerApiMode } = useAppState(); return ownerApiMode === 'backend' ? <OwnerAccessRequiredScreen /> : <OwnerApplicationStatusScreen {...props} /> }
 
 function AdminDemoBlocked() {
   return <AppScreen eyebrow="ADMIN" title="관리자 접근"><StatusView tone="locked" title="관리자 권한이 없습니다" description="관리자 권한이 있는 계정으로 이용해 주세요." /></AppScreen>
 }
-function AdminDashboardRoute(props: ComponentProps<typeof AdminDashboardScreen>) { return __DEV__ ? <AdminDashboardScreen {...props} /> : <AdminDemoBlocked /> }
-function AdminApplicationsRoute(props: ComponentProps<typeof AdminApplicationsScreen>) { return __DEV__ ? <AdminApplicationsScreen {...props} /> : <AdminDemoBlocked /> }
-function AdminApplicationDetailRoute(props: ComponentProps<typeof AdminApplicationDetailScreen>) { return __DEV__ ? <AdminApplicationDetailScreen {...props} /> : <AdminDemoBlocked /> }
-function AdminAdReviewsRoute(props: ComponentProps<typeof AdminAdReviewsScreen>) { return __DEV__ ? <AdminAdReviewsScreen {...props} /> : <AdminDemoBlocked /> }
-function AdminAdReviewDetailRoute(props: ComponentProps<typeof AdminAdReviewDetailScreen>) { return __DEV__ ? <AdminAdReviewDetailScreen {...props} /> : <AdminDemoBlocked /> }
+function AdminDashboardRoute(props: ComponentProps<typeof AdminDashboardScreen>) { const { ownerApiMode } = useAppState(); return __DEV__ && ownerApiMode === 'mock' ? <AdminDashboardScreen {...props} /> : <AdminDemoBlocked /> }
+function AdminApplicationsRoute(props: ComponentProps<typeof AdminApplicationsScreen>) { const { ownerApiMode } = useAppState(); return __DEV__ && ownerApiMode === 'mock' ? <AdminApplicationsScreen {...props} /> : <AdminDemoBlocked /> }
+function AdminApplicationDetailRoute(props: ComponentProps<typeof AdminApplicationDetailScreen>) { const { ownerApiMode } = useAppState(); return __DEV__ && ownerApiMode === 'mock' ? <AdminApplicationDetailScreen {...props} /> : <AdminDemoBlocked /> }
+function AdminAdReviewsRoute(props: ComponentProps<typeof AdminAdReviewsScreen>) { const { ownerApiMode } = useAppState(); return __DEV__ && ownerApiMode === 'mock' ? <AdminAdReviewsScreen {...props} /> : <AdminDemoBlocked /> }
+function AdminAdReviewDetailRoute(props: ComponentProps<typeof AdminAdReviewDetailScreen>) { const { ownerApiMode } = useAppState(); return __DEV__ && ownerApiMode === 'mock' ? <AdminAdReviewDetailScreen {...props} /> : <AdminDemoBlocked /> }
 
 const linking = {
   prefixes: [Linking.createURL('/'), 'quokkafoodtruck://'],
@@ -178,7 +181,7 @@ export default function App() {
             <RootStack.Screen name="PublicLanding" component={PublicLandingScreen} options={{ title: '' }} />
             <RootStack.Screen name="OwnerLogin" component={OwnerLoginScreen} options={{ headerShown: false }} />
             <RootStack.Screen name="OwnerRegistration" component={OwnerRegistrationScreen} options={{ title: '' }} />
-            <RootStack.Screen name="OwnerApplicationStatus" component={OwnerApplicationStatusScreen} options={{ title: '' }} />
+            <RootStack.Screen name="OwnerApplicationStatus" component={OwnerApplicationStatusRoute} options={{ title: '' }} />
             <RootStack.Screen name="OwnerTabs" component={OwnerTabNavigator} options={{ headerShown: false }} />
             <RootStack.Screen name="OwnerSchedule" component={ApprovedSchedule} options={{ title: '' }} />
             <RootStack.Screen name="OwnerAdCreator" component={ApprovedAdCreator} options={{ title: '' }} />

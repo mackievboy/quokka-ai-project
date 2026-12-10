@@ -8,16 +8,21 @@ import { AppScreen } from '../../components/AppScreen'
 import { TrukuIllustration } from '../../components/TrukuIllustration'
 import type { RootStackParamList } from '../../navigation/types'
 import { colors, radius, spacing } from '../../styles/theme'
+import { readOwnerApiMode } from '../../features/ownerApi/runtime'
+import { StatusView } from '../../components/StatusView'
 
 type Props = NativeStackScreenProps<RootStackParamList, 'OwnerAdGenerating'>
 const stages = ['입력 정보 확인', '광고 문구 구성', '이미지 레이아웃 준비', '검수 예시 적용']
 export function AdGeneratingScreen({ navigation, route }: Props) {
+  const backendMode = readOwnerApiMode() === 'backend'
   const [stage, setStage] = useState(0)
   useEffect(() => {
+    if (backendMode) return
     if (stage >= stages.length) { const done = setTimeout(() => navigation.replace('OwnerAdResult', { draft: route.params.draft }), 500); return () => clearTimeout(done) }
     const timer = setTimeout(() => setStage((current) => current + 1), 650)
     return () => clearTimeout(timer)
-  }, [navigation, route.params.draft, stage])
+  }, [backendMode, navigation, route.params.draft, stage])
+  if (backendMode) return <AppScreen eyebrow="AD JOB" title="광고 접수 준비"><StatusView tone="locked" title="광고 접수에 필요한 정보가 더 필요합니다" description="관리 매장별 메뉴·영업 회차 조회 계약이 아직 없어 실제 작업을 접수하지 않았습니다. Mock 타이머 결과로 자동 전환하지 않습니다." /></AppScreen>
   return <AppScreen eyebrow="AD STUDIO" title="광고를 준비하고 있어요" subtitle="광고 초안을 준비합니다. 실제 AI 생성 연결은 준비 중입니다.">
     <View style={styles.visual}><TrukuIllustration mood="delicious" size={150} /><View style={styles.progress}><View style={[styles.progressFill, { width: `${Math.min(100, stage / stages.length * 100)}%` }]} /></View><Text accessibilityLiveRegion="polite" style={styles.percent}>{Math.min(100, Math.round(stage / stages.length * 100))}%</Text></View>
     <AppCard>{stages.map((item, index) => <View key={item} style={styles.stage}><Text style={[styles.dot, index < stage && styles.dotDone]}>{index < stage ? '✓' : index === stage ? '…' : '○'}</Text><Text style={[styles.stageText, index <= stage && styles.stageActive]}>{item}</Text></View>)}</AppCard>
