@@ -227,3 +227,19 @@ regions          1 ─── N business_sessions (region_code, nullable)
 과거 URL의 재사용을 막기 위해 자산 행의 물리 삭제를 차단하고 tombstone을 남기는 후보 제약을 포함한다. 영구 보관 정책 확정을 의미하지 않으며 개인정보 없는 식별자 기록의 보관·정리 방식은 별도 검토 대상이다. R2 원본 덮어쓰기 금지는 생산자/Infra 운영 경계이며 DB만으로 원격 객체를 불변으로 만들 수 없다. 잘못 바뀐 원격 바이트는 SHA-256 불일치로 중계를 거부한다.
 
 정책 원본은 Migration, 역할·적용/복구 검토는 [RLS 안내](../supabase/policies/public-read.md), 외부 의미는 [공개 조회 계약](../shared/contracts/public-read.md)이다. 업로드·점주 쓰기 권한은 추가하지 않는다.
+
+## 점주 관리 관계·광고 작업 저장 추가 후보 (2026-12-08)
+
+목적은 명시적으로 부여된 매장 권한과 접수 입력·상태 이력을 저장하는 것이다. 사용자 승인 범위의 개발 후보이며 공유 DB에는 미적용이다.
+Backend(jins091125)가 소유하고 Frontend(mackievboy)·Infra(seolwoom)가 소비·권한·적용 영향을 검토한다.
+기존 테이블·데이터를 바꾸지 않고 [새 Migration](../supabase/migrations/202612080001_owner_ad_jobs.sql)으로 확장한다.
+
+| 테이블 | 키·관계·제약 |
+|---|---|
+| store_memberships | PK(store_id,user_id), stores·auth.users FK RESTRICT, granted_at 필수·revoked_at nullable. 사용자별 활성 관계 인덱스 |
+| ad_jobs | UUID PK, store_id·created_by FK RESTRICT, unique(store_id,created_by,idempotency_key), unique(store_id,id). 불변 JSONB input_snapshot v1·32KiB 이하, request_hash, state/version, 생성·수정 timestamptz |
+| ad_job_events | PK(job_id,version), 복합 FK(store_id,job_id) RESTRICT, previous_state nullable, state·happened_at. 접수/전이와 원자적 추가 |
+
+작업 입력과 이력은 불변이며 version 비교 전이만 허용한다. 상태·스냅샷 의미의 단일 원본은 [계약 후보](../shared/contracts/owner-ad-jobs.md)다.
+회원·매장 삭제의 RESTRICT 및 삭제 차단은 현재 감사 보존 후보이며 보관 기간·탈퇴/개인정보 삭제 절차 확정을 뜻하지 않는다.
+RLS·정확한 컬럼 권한·좁은 이력 trigger·적용/복구 순서는 [정책 검토](../supabase/policies/owner-ad-jobs.md)에 있다.

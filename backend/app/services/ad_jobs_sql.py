@@ -1,0 +1,133 @@
+"""Parameter-bound admission and reads under membership RLS; immutable inputs."""
+import json
+from uuid import UUID, uuid4
+
+import asyncpg
+
+from app.core.owner_database import OwnerDatabase
+from app.schemas.ad_jobs import InputSnapshot, JobCreate, JobEvent, JobView, StoreView, idempotency_key
+from app.security.store_access import OwnerError
+
+JOB_COLUMNS = 'id,store_id,state,version,input_snapshot,created_at,updated_at'
+SNAPSHOT_SQL = """
+SELECT jsonb_build_object('id',s.id::text,'name',s.name,'category_code',s.category_code,'category_name',c.name) AS store,
+ (SELECT jsonb_agg(to_jsonb(m)) FROM (
+   SELECT id::text,name,price,currency,is_sold_out FROM public.menus
+   WHERE store_id=$1 AND id=ANY($2::uuid[]) AND is_selling ORDER BY array_position($2::uuid[],id)
+ ) m) AS menus,
+ (SELECT jsonb_build_object('id',b.id::text,'start_at',b.start_at,'end_at',b.end_at,
+   'region_code',b.region_code,'place_name',b.place_name,'latitude',b.latitude,'longitude',b.longitude)
+   FROM public.business_sessions b WHERE b.store_id=$1 AND b.id=$3 AND b.status='confirmed' AND NOT b.is_closed_all) AS session
+FROM public.stores s JOIN public.store_categories c ON c.code=s.category_code AND c.is_active WHERE s.id=$1
+"""
+
+
+def job_view(row):
+    snapshot = InputSnapshot.model_validate_json(row['input_snapshot'])
+    return JobView(id=str(row['id']),store_id=str(row['store_id']),state=row['state'],version=row['version'],
+        input_snapshot=snapshot,created_at=row['created_at'],updated_at=row['updated_at'])
+
+
+def page_limit(value):
+    if type(value) is not int or not 1<=value<=100:
+        raise OwnerError('INVALID_QUERY',('limit',))
+    return value
+
+
+class OwnerRepository:
+    def __init__(self, database: OwnerDatabase):
+        if database.worker:
+            raise ValueError('Owner repository requires the owner role.')
+        self.database = database
+
+    async def require_store(self, connection, store_id):
+        if await connection.fetchval('SELECT id FROM public.stores WHERE id=$1',store_id) is None:
+            raise OwnerError('STORE_NOT_FOUND')
+
+    async def list_stores(self, actor, *, limit=20, after=None):
+        page_limit(limit)
+        async with self.database.transaction(actor) as connection:
+            rows = await connection.fetch('SELECT id,name,category_code FROM public.stores '
+                'WHERE ($1::uuid IS NULL OR id>$1) ORDER BY id LIMIT $2',after,limit+1)
+            return [StoreView(id=str(r['id']),name=r['name'],category_code=r['category_code']) for r in rows[:limit]], (
+                str(rows[limit-1]['id']) if len(rows)>limit else None)
+
+    async def submit(self, actor, store_id, key, values: JobCreate):
+        idempotency_key(key)
+        fingerprint = values.fingerprint()
+        async with self.database.transaction(actor,write=True) as connection:
+            await self.require_store(connection,store_id)
+            async def existing():
+                return await connection.fetchrow(f'SELECT {JOB_COLUMNS},request_hash FROM public.ad_jobs '
+                    'WHERE store_id=$1 AND created_by=$2 AND idempotency_key=$3',store_id,actor,key)
+            row = await existing()
+            if row is not None:
+                if row['request_hash'] != fingerprint:
+                    raise OwnerError('IDEMPOTENCY_CONFLICT')
+                return job_view(row), True
+            source = await connection.fetchrow(SNAPSHOT_SQL,store_id,[UUID(v) for v in values.menu_ids],UUID(values.session_id))
+            if source is None or source['menus'] is None or source['session'] is None:
+                raise OwnerError('INVALID_SELECTION',('menu_ids','session_id'))
+            menus = json.loads(source['menus'])
+            if len(menus)!=len(values.menu_ids):
+                raise OwnerError('INVALID_SELECTION',('menu_ids',))
+            payload = dict(schema_version=1,store=json.loads(source['store']),menus=menus,
+                session=json.loads(source['session']),featured_menu_id=values.featured_menu_id,
+                mood=values.mood,promotion=values.promotion)
+            snapshot = InputSnapshot.model_validate_json(json.dumps(payload,allow_nan=False))
+            encoded = snapshot.model_dump_json()
+            row = await connection.fetchrow(f'INSERT INTO public.ad_jobs '
+                '(id,store_id,created_by,idempotency_key,request_hash,input_snapshot) VALUES($1,$2,$3,$4,$5,$6::jsonb) '
+                f'ON CONFLICT(store_id,created_by,idempotency_key) DO NOTHING RETURNING {JOB_COLUMNS}',
+                uuid4(),store_id,actor,key,fingerprint,encoded)
+            if row is not None:
+                return job_view(row), False
+            # READ COMMITTED sees the unique-constraint winner after its commit.
+            row = await existing()
+            if row is None:
+                raise OwnerError('STORE_NOT_FOUND')
+            if row['request_hash'] != fingerprint:
+                raise OwnerError('IDEMPOTENCY_CONFLICT')
+            return job_view(row), True
+
+    async def get_job(self, actor, store_id, job_id):
+        async with self.database.transaction(actor) as connection:
+            await self.require_store(connection,store_id)
+            row = await connection.fetchrow(f'SELECT {JOB_COLUMNS} FROM public.ad_jobs WHERE store_id=$1 AND id=$2',store_id,job_id)
+            if row is None:
+                raise OwnerError('JOB_NOT_FOUND')
+            return job_view(row)
+
+    async def events(self, actor, store_id, job_id, *, limit=20, after_version=None):
+        page_limit(limit)
+        if after_version is not None and (type(after_version) is not int or after_version<0):
+            raise OwnerError('INVALID_QUERY',('after_version',))
+        async with self.database.transaction(actor) as connection:
+            await self.require_store(connection,store_id)
+            if not await connection.fetchval('SELECT id FROM public.ad_jobs WHERE store_id=$1 AND id=$2',store_id,job_id):
+                raise OwnerError('JOB_NOT_FOUND')
+            rows = await connection.fetch('SELECT version,previous_state,state,happened_at FROM public.ad_job_events '
+                'WHERE store_id=$1 AND job_id=$2 AND version>$3 ORDER BY version LIMIT $4',
+                store_id,job_id,-1 if after_version is None else after_version,limit+1)
+            return [JobEvent(**dict(r)) for r in rows[:limit]], (rows[limit-1]['version'] if len(rows)>limit else None)
+
+
+class JobWorkerRepository:
+    """Trusted internal CAS only. Not exposed through an owner HTTP route."""
+    def __init__(self, database: OwnerDatabase):
+        if not database.worker:
+            raise ValueError('A separate worker role is required.')
+        self.database = database
+
+    async def advance(self, job_id, expected_version, state):
+        if type(expected_version) is not int or not 0<=expected_version<2147483647 or state not in {'processing','failed','needs_reconciliation'}:
+            raise OwnerError('TRANSITION_REJECTED')
+        async with self.database.transaction(write=True) as connection:
+            try:
+                row = await connection.fetchrow(f'UPDATE public.ad_jobs SET state=$2,version=version+1 '
+                    f'WHERE id=$1 AND version=$3 RETURNING {JOB_COLUMNS}',job_id,state,expected_version)
+            except asyncpg.RaiseError:
+                raise OwnerError('TRANSITION_REJECTED') from None
+            if row is None:
+                raise OwnerError('VERSION_CONFLICT')
+            return job_view(row)
