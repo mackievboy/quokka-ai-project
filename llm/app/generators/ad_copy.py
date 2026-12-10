@@ -30,7 +30,7 @@ from openai.lib._parsing._responses import type_to_text_format_param
 from pydantic import ValidationError
 
 from app import schemas
-from app.schemas import KST, AdContent, AdRequest, ImagePrompt, MenuItem, TodayBusiness
+from app.schemas import CarouselCaptionContent, KST, AdContent, AdRequest, ImagePrompt, MenuItem, TodayBusiness
 
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 
@@ -196,6 +196,7 @@ READ_TIMEOUT_SECONDS = 60.0
 MAX_RETRIES = 0
 
 _AD_CONTENT_FORMAT = type_to_text_format_param(AdContent)
+_CAROUSEL_CAPTION_FORMAT = type_to_text_format_param(CarouselCaptionContent)
 
 # OpenAI 응답에서 메시지에 넣어도 되는 짧은 코드 모양 (예: server_error, max_output_tokens).
 # 그 밖의 글은 원문이 섞일 수 있어 넣지 않는다.
@@ -223,7 +224,7 @@ def _safe_location(loc: tuple[object, ...]) -> str:
 
 
 class OpenAIAdClient:
-    """OpenAI Responses API로 AdContent 모양의 JSON 글을 받아 온다.
+    """OpenAI Responses API로 광고 또는 캐러셀 캡션 Schema에 맞는 JSON을 받아 온다.
 
     환경변수 OPENAI_API_KEY, OPENAI_MODEL을 쓴다 (llm/.env, Git에 올리지 않음).
     모델 이름은 팀 모델이 정해지지 않아 코드에 고정하지 않는다.
@@ -243,12 +244,18 @@ class OpenAIAdClient:
         )
 
     def complete(self, prompts: Prompts) -> ClientReply:
+        return self._complete(prompts, _AD_CONTENT_FORMAT)
+
+    def complete_carousel(self, prompts: Prompts) -> ClientReply:
+        return self._complete(prompts, _CAROUSEL_CAPTION_FORMAT)
+
+    def _complete(self, prompts: Prompts, output_format: dict) -> ClientReply:
         try:
             response = self._client.responses.create(
                 model=self._model,
                 instructions=prompts.system,
                 input=prompts.user,
-                text={"format": _AD_CONTENT_FORMAT},
+                text={"format": output_format},
                 # OpenAI 쪽에 응답을 저장하지 않는다 (사장님 입력이 담겨 있음).
                 store=False,
             )
