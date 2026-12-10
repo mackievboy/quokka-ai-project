@@ -1,0 +1,12 @@
+services:
+  backend:
+    env_file:
+      - path: ${QUOKKA_R2_BACKEND_CONFIG:?Set QUOKKA_R2_BACKEND_CONFIG}/r2-issuer.env
+        format: raw
+    volumes:
+      - type: bind
+        source: ${QUOKKA_R2_BACKEND_CONFIG}/r2-issuer-ca.crt
+        target: /run/secrets/r2-issuer-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
