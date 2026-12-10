@@ -13,6 +13,7 @@ const {
 } = require('../src/api/publicRead.ts')
 const { createPublicReadPreviewModeRequester } = require('../src/features/publicReadPreview/dataSource.ts')
 const { isOfficialPublicReadBackendEnabled, readOfficialPublicReadMode } = require('../src/features/publicRead/runtime.ts')
+const { hasMappablePublicLocation } = require('../src/features/publicRead/mapLocation.ts')
 const { createPublicReadPreviewRequester } = require('../src/features/publicReadPreview/mockPublicRead.ts')
 const {
   appendUniquePublicStores,
@@ -30,6 +31,12 @@ const {
 const STORE_ID = '10000000-0000-4000-8000-000000000001'
 
 async function main() {
+  const locationStore = (displayLocation) => ({ id: '10000000-0000-4000-8000-000000000001', displayLocation })
+  assert.equal(hasMappablePublicLocation(locationStore(null)), false)
+  assert.equal(hasMappablePublicLocation(locationStore({ latitude: null, longitude: 127 })), false)
+  assert.equal(hasMappablePublicLocation(locationStore({ latitude: 37.5, longitude: null })), false)
+  assert.equal(hasMappablePublicLocation(locationStore({ latitude: 37.5, longitude: 127 })), true)
+  assert.equal(hasMappablePublicLocation(locationStore({ latitude: 0, longitude: 0 })), true)
   const originalMode = process.env.EXPO_PUBLIC_PUBLIC_READ_MODE
   delete process.env.EXPO_PUBLIC_PUBLIC_READ_MODE
   assert.equal(readOfficialPublicReadMode(), 'fixture')

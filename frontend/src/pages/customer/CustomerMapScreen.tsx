@@ -20,6 +20,7 @@ import { PremiumPublicTruckCard } from '../../components/customer/PremiumPublicT
 import { PublicReadStatus } from '../../components/publicRead/PublicReadStatus'
 import { isOfficialPublicReadBackendEnabled } from '../../features/publicRead/runtime'
 import { usePublicStoreList } from '../../features/publicRead/usePublicRead'
+import { hasMappablePublicLocation, type MappablePublicStore } from '../../features/publicRead/mapLocation'
 
 type LocationState = 'idle' | 'granted' | 'denied' | 'gps-off'
 
@@ -41,10 +42,10 @@ export function CustomerMapScreen() {
   const publicStores = usePublicStoreList(backendMode, { limit: 50 })
   const mapProvider = resolveMapProvider(process.env.EXPO_PUBLIC_MAP_MODE, false)
   const selectedTruck = useMemo(() => foodTrucks.find((truck) => truck.id === selectedId) ?? foodTrucks[0], [selectedId])
-  const mappableStores = useMemo(() => publicStores.items.filter((store) => store.displayLocation?.latitude !== null && store.displayLocation?.longitude !== null), [publicStores.items])
+  const mappableStores = useMemo(() => publicStores.items.filter(hasMappablePublicLocation), [publicStores.items])
   const publicBounds = useMemo(() => {
-    const latitudes = mappableStores.map((store) => store.displayLocation!.latitude!)
-    const longitudes = mappableStores.map((store) => store.displayLocation!.longitude!)
+    const latitudes = mappableStores.map((store) => store.displayLocation.latitude)
+    const longitudes = mappableStores.map((store) => store.displayLocation.longitude)
     return {
       minLatitude: Math.min(...latitudes), maxLatitude: Math.max(...latitudes),
       minLongitude: Math.min(...longitudes), maxLongitude: Math.max(...longitudes),
@@ -56,11 +57,11 @@ export function CustomerMapScreen() {
     if (backendMode && firstStore && !publicStores.items.some((store) => store.id === selectedId)) setSelectedId(firstStore.id)
   }, [backendMode, publicStores.items, selectedId])
 
-  const publicPinPosition = (store: (typeof mappableStores)[number]) => {
+  const publicPinPosition = (store: MappablePublicStore) => {
     const latitudeSpan = publicBounds.maxLatitude - publicBounds.minLatitude
     const longitudeSpan = publicBounds.maxLongitude - publicBounds.minLongitude
-    const vertical = latitudeSpan === 0 ? 0.5 : (publicBounds.maxLatitude - store.displayLocation!.latitude!) / latitudeSpan
-    const horizontal = longitudeSpan === 0 ? 0.5 : (store.displayLocation!.longitude! - publicBounds.minLongitude) / longitudeSpan
+    const vertical = latitudeSpan === 0 ? 0.5 : (publicBounds.maxLatitude - store.displayLocation.latitude) / latitudeSpan
+    const horizontal = longitudeSpan === 0 ? 0.5 : (store.displayLocation.longitude - publicBounds.minLongitude) / longitudeSpan
     return { top: `${24 + vertical * 34}%`, left: `${14 + horizontal * 70}%` }
   }
 
@@ -88,7 +89,7 @@ export function CustomerMapScreen() {
         {(backendMode ? mappableStores : foodTrucks).map((truck, index) => {
           const selected = backendMode ? truck.id === selectedPublicStore?.id : truck.id === selectedTruck?.id
           return (
-            <Pressable accessibilityRole="button" accessibilityLabel={`${truck.name} 지도 핀 선택`} key={truck.id} style={[styles.pin, backendMode ? publicPinPosition(truck as (typeof mappableStores)[number]) : pinPositions[index], selected && styles.pinSelected]} onPress={() => setSelectedId(truck.id)}>
+            <Pressable accessibilityRole="button" accessibilityLabel={`${truck.name} 지도 핀 선택`} key={truck.id} style={[styles.pin, backendMode ? publicPinPosition(truck as MappablePublicStore) : pinPositions[index], selected && styles.pinSelected]} onPress={() => setSelectedId(truck.id)}>
               <MaterialCommunityIcons name="truck-outline" size={selected ? 21 : 18} color={premiumColors.white} />
             </Pressable>
           )
