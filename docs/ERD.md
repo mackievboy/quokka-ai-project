@@ -243,3 +243,17 @@ Backend(jins091125)가 소유하고 Frontend(mackievboy)·Infra(seolwoom)가 소
 작업 입력과 이력은 불변이며 version 비교 전이만 허용한다. 상태·스냅샷 의미의 단일 원본은 [계약 후보](../shared/contracts/owner-ad-jobs.md)다.
 회원·매장 삭제의 RESTRICT 및 삭제 차단은 현재 감사 보존 후보이며 보관 기간·탈퇴/개인정보 삭제 절차 확정을 뜻하지 않는다.
 RLS·정확한 컬럼 권한·좁은 이력 trigger·적용/복구 순서는 [정책 검토](../supabase/policies/owner-ad-jobs.md)에 있다.
+
+## 광고 실행 저장 후속 후보 (2026-12-10)
+
+목적은 #66 접수 데이터의 수정 없이 실행권·원격 대조·검증된 저장·버전을 별도로 영속 관리하는 것이다. 생산자는 Backend executor, 소비자는 후속 Backend 상태/결과 어댑터와 Frontend이며 Image·LLM·Infra·보안 리뷰 대상이다. 운영 ERD 확정과 구분한다.
+
+| `ad_execution` 테이블 | 키와 역할 |
+|---|---|
+| control | boolean singleton PK, 관리자 지정 max_active/max_pending. 초기값 없음 |
+| heads | job_id PK, 복합 FK(store_id,job_id), current_revision·nullable confirmed_revision |
+| runs | PK(job_id,revision), unique(store_id,job_id,revision), unique(job_id,request_key), source/snapshot SHA-256·시간/시도 예산·deadline·취소 요청 |
+| attempts | PK(job_id,revision,channel,attempt), unique dispatch_id 및 채널별 retry_key, run 복합 FK, lease/phase/state·manifest·GET 검증 receipt |
+| events | identity PK, dispatch FK, 이전/현재 상태·phase·timestamptz, attempt 변경과 원자적 append |
+
+신규 Migration은 `202612100001_ad_execution_candidate.sql`이며 #66 다음 순서다. 현재 ad_jobs를 backfill하거나 상태를 바꾸지 않는다. source_asset_id는 인가된 원본 registry 연결을 요구하는 내부 참조이고 실제 사진 registry의 FK가 구현됐다는 의미가 아니다. 상태·버전·입력 의미는 [계약 후보](../shared/contracts/ad-execution-candidate.md), 적용/복구·권한은 [정책 안내](../supabase/policies/ad-execution-candidate.md)를 따른다. 실제 공유 DB 적용은 별도 승인 단계다.

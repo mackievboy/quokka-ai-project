@@ -331,3 +331,9 @@ SQL source는 전역 조건·정렬·keyset 후 limit+1을 조회하고 선택 �
 신규 `/owner/stores`와 매장별 `ad-jobs` 접수·개별 조회·이력 경로의 단일 규격은 [점주 작업 계약 후보 v1](../shared/contracts/owner-ad-jobs.md)이다.
 기본 앱은 자동 활성화하지 않으며 기존 공개 JSON·대표 이미지 경로는 유지한다.
 현재 범위는 접수 저장이며 실제 AI 실행·결과 저장·완료 응답은 후속 계약이 필요하다. 설정·검증·제한은 [Backend 안내](../backend/docs/owner-ad-jobs.md)를 따른다.
+
+## 광고 실행·결과 대조 후속 후보 (2026-12-10)
+
+사용자 요청에 따라 #66 위에 내부 실행·저장 후보를 구현하고 Draft PR에서 협의한다. [단일 계약 후보](../shared/contracts/ad-execution-candidate.md)는 Backend 생산, Image·LLM·Infra 및 후속 Frontend 소비 경계를 설명한다. 접수 API의 state/version이나 기존 공개 JSON은 변경하지 않는다. 실행 상태는 아직 HTTP로 노출하지 않는다.
+
+revision·채널·attempt·dispatch 연결, 원격 대조·재시도·취소 의도와 종결 증빙, R2 GET 검증 완료는 내부 사용 사례다. owner 결과/수정/재시도/취소 HTTP·조회 허용 필드·원본 사진 등록 API는 별도 리뷰 후 연결해야 한다. 현재 구현을 광고 생성 API 활성화로 안내하지 않는다.

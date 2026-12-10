@@ -213,3 +213,16 @@ RLS는 행 접근을 제한하지만 column 공개를 자동 제한하지 않는
 - 기존 공개/이미지 역할은 신규 관계·작업·이력을 읽지 못한다. 실제 제한 로그인·RLS·철회·취소·재시작은 격리 로컬 DB 검증 대상이며 공유 환경 적용·VM 검증은 별도다.
 
 운영 활성화 전 관리 권한 부여/회수, 요청·비용 한도, 작업 실행·결과 대조·성공 저장, 보관·회원 탈퇴/개인정보 삭제와 FK RESTRICT 해소 절차를 협의한다.
+
+## 광고 executor·R2 쓰기 보안 후보 (2026-12-10)
+
+변경 목적은 중복 생성·지연 결과·응답 유실·저장 위조를 내부 실행 경계에서 차단하는 것이다. 영향은 Backend 실행 코드·신규 ad_execution schema이며 기존 owner/public/worker 권한을 확대하지 않는다. Backend·Infra/보안과 Image·LLM·Frontend가 [공통 후보](../shared/contracts/ad-execution-candidate.md)를 리뷰한다.
+
+- 별도 비우회 executor LOGIN을 시스템 전용으로 사용한다. #66 작업/현재 membership/삭제 여부만 읽고 source·admission·membership을 수정할 수 없다. 새 테이블 FORCE RLS·정확한 컬럼 grants·권한 drift 감사를 적용한다. 이벤트 append만 고정 definer trigger를 사용한다.
+- enqueue/retry/cancel/status는 신뢰하는 서버 내부 명령이며 owner API로 노출하지 않는다. 실제 원본 registry 인가·업로드·서비스 인증·운영 worker Secret 공급은 미연결이다. 잘못된 매장/사용자 자산 입력을 내부 명령에 직접 연결하지 않는다.
+- lease 만료·취소 요청·timeout은 원격 종료 증명이 아니다. unknown 상태와 슬롯을 보존하고 같은 dispatch를 조회한다. 모델 재호출은 종결 실패·retry_safe·현재 버전·예산을 확인한 명시적 재시도만 허용한다.
+- R2 쓰기는 Backend가 담당하는 후보다. 별도의 키 범위 PUT+GET 자격증명 공급은 Infra와 협의한다. 기존 읽기 issuer를 쓰기 경로로 확장하지 않는다. 불변 비공개 키·조건부 PUT·인증 GET의 실제 MIME/길이/SHA-256 확인을 완료 조건으로 사용한다.
+- object_key·자산 manifest는 서버가 구성한다. URL·임의 파일 경로를 읽지 않는다. HTTPS·인증서 확인, byte/deadline 제한·redirect/proxy/cookie 차단·비밀 HTTP 로그 억제를 적용한다. SVG/JSON은 비공개 보존만 하고 브라우저에 실행하지 않는다.
+- confirmed_revision은 저장 결과의 내부 확정이며 공개 적격·점주 승인·SNS 게시·랜딩 배포가 아니다. 원격 IAM scope, 이미지 실제 디코딩, 저장 증빙의 운영 관측·삭제/탈퇴·비용/점주별 한도는 활성화 전 남은 검토다.
+
+격리 localhost TLS·실제 제한 LOGIN/RLS 검증과 Mock Producer/R2 검증을 구분해 [Backend 안내](../backend/docs/ad-execution-candidate.md) 및 PR에 결과를 기록한다. 공유 Supabase·GCP·유료 생성·운영 게시 검증을 뜻하지 않는다.
