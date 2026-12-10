@@ -1,0 +1,271 @@
+"""Durable prepare -> one sending intent -> read-only reconciliation candidate."""
+import asyncio
+from contextlib import asynccontextmanager
+import json
+import math
+from uuid import UUID, uuid4
+
+import asyncpg
+
+from app.schemas.ad_jobs import InputSnapshot
+from app.security.store_access import CONTEXT_SQL, METADATA_SQL
+from app.services.sns_publication import (
+    PreparedPublication, PublicationError, SendClaim, fingerprint, identifier, require,
+)
+
+APPROVAL_COLUMNS = {'id', 'account_id', 'store_id', 'job_id', 'revision', 'sns_attempt',
+    'asset_id', 'asset_sha256', 'source_png_sha256', 'input_snapshot_sha256',
+    'approved_by', 'approved_at', 'valid_until', 'revoked_at'}
+REQUEST_COLUMNS = {'id', 'account_id', 'container_id', 'plan_hash', 'plan', 'expires_at',
+    'state', 'send_token', 'media_id', 'reason', 'created_at', 'updated_at'}
+ITEM_COLUMNS = {'request_id', 'original_index', 'included_order', 'excluded_reason',
+    'approval_id', 'account_id', 'store_id', 'job_id', 'revision', 'sns_attempt',
+    'asset_id', 'asset_sha256', 'source_png_sha256', 'input_snapshot_sha256'}
+SELECTS = {
+    ('sns_publish', 'approvals'): APPROVAL_COLUMNS,
+    ('sns_publish', 'requests'): REQUEST_COLUMNS,
+    ('sns_publish', 'items'): ITEM_COLUMNS,
+    ('sns_publish', 'events'): {'id', 'request_id', 'previous_state', 'state', 'happened_at'},
+    ('public', 'stores'): {'id', 'name', 'category_code', 'deleted_at'},
+    ('public', 'store_categories'): {'code', 'name', 'is_active'},
+    ('public', 'menus'): {'id', 'store_id', 'name', 'price', 'currency', 'is_sold_out', 'is_selling', 'deleted_at'},
+    ('public', 'business_sessions'): {'id', 'store_id', 'start_at', 'end_at', 'early_end_at', 'status', 'is_closed_all',
+                                    'region_code', 'place_name', 'latitude', 'longitude', 'deleted_at'},
+    ('public', 'store_memberships'): {'store_id', 'user_id', 'revoked_at'},
+    ('public', 'ad_jobs'): {'id', 'store_id', 'input_snapshot'},
+}
+INSERTS = {'requests': {'id', 'account_id', 'container_id', 'plan_hash', 'plan', 'expires_at'},
+           'items': ITEM_COLUMNS}
+UPDATES = {'requests': {'state', 'send_token', 'media_id', 'reason'}}
+
+
+async def audit_publisher(connection):
+    identity = await connection.fetchrow(CONTEXT_SQL)
+    group, login = 'quokka_sns_publisher', 'quokka_sns_publisher_login'
+    roles = json.loads(identity['roles'])
+    require(identity['current_role'] == login and identity['session_role'] == login
+            and identity['row_security'] and not identity['read_only']
+            and len(roles) == 2 and {r['rolname'] for r in roles} == {group, login}
+            and all(not any(r[k] for k in ('rolsuper', 'rolbypassrls', 'rolcreaterole',
+                                          'rolcreatedb', 'rolreplication'))
+                    and r['rolcanlogin'] == (r['rolname'] == login) for r in roles),
+            'PUBLICATION_DATABASE_UNAVAILABLE')
+    metadata = await connection.fetchrow(METADATA_SQL)
+    columns, tables = json.loads(metadata['columns']), json.loads(metadata['tables'])
+    require(not metadata['schema_create'] and not metadata['owns_objects']
+            and len(columns) <= 10000 and len(tables) <= 10000,
+            'PUBLICATION_DATABASE_UNAVAILABLE')
+    found = set()
+    for column in columns:
+        key, name = (column['schema_name'], column['table_name']), column['column_name']
+        selected = name in SELECTS.get(key, ())
+        inserted = key[0] == 'sns_publish' and name in INSERTS.get(key[1], ())
+        updated = key[0] == 'sns_publish' and name in UPDATES.get(key[1], ())
+        require((column['can_select'], column['can_insert'], column['can_update'], column['can_reference'])
+                == (selected, inserted, updated, False), 'PUBLICATION_DATABASE_UNAVAILABLE')
+        if selected:
+            found.add((*key, name))
+    require(found == {(*key, name) for key, names in SELECTS.items() for name in names},
+            'PUBLICATION_DATABASE_UNAVAILABLE')
+    for table in tables:
+        key = table['schema_name'], table['table_name']
+        require(not table['can_write'] and table['table_select'] == (key[0] == 'sns_publish' and key in SELECTS),
+                'PUBLICATION_DATABASE_UNAVAILABLE')
+        if key in SELECTS:
+            require(table['relkind'] == 'r' and table['relrowsecurity'] and table['relforcerowsecurity'],
+                    'PUBLICATION_DATABASE_UNAVAILABLE')
+    functions = await connection.fetch("SELECT p.proname,p.prosecdef,p.proconfig,r.rolname "
+        "FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_roles r ON r.oid=p.proowner "
+        "WHERE n.nspname='sns_publish' AND has_function_privilege(session_user,p.oid,'EXECUTE')")
+    require(len(functions) == 1 and functions[0]['proname'] == 'lock_sources'
+            and functions[0]['prosecdef'] and functions[0]['proconfig'] == ['search_path=pg_catalog']
+            and functions[0]['rolname'] == 'postgres', 'PUBLICATION_DATABASE_UNAVAILABLE')
+
+
+def saved(row):
+    require(row is not None, 'PUBLICATION_NOT_FOUND')
+    result = dict(row)
+    result['plan'] = json.loads(result['plan']) if isinstance(result['plan'], str) else result['plan']
+    plan = PreparedPublication.from_data(result['plan'])
+    require(plan.sha256 == result['plan_hash'] and plan.request_id == result['id']
+            and plan.account_id == result['account_id'] and plan.container_id == result['container_id']
+            and plan.expires_at == result['expires_at'], 'INVALID_SAVED_PUBLICATION')
+    return result
+
+
+class PublicationRepository:
+    """Internal system role only. Never pass an owner/service_role pool here."""
+    def __init__(self, pool, *, db_timeout=5):
+        require(type(db_timeout) in (int, float) and math.isfinite(db_timeout) and 0 < db_timeout <= 10,
+                'INVALID_PUBLICATION_CONFIGURATION')
+        self.pool, self.db_timeout = pool, db_timeout
+
+    @asynccontextmanager
+    async def transaction(self):
+        try:
+            async with asyncio.timeout(self.db_timeout):
+                async with self.pool.acquire(timeout=self.db_timeout) as connection:
+                    async with connection.transaction():
+                        await connection.execute('SET TRANSACTION READ WRITE')
+                        await audit_publisher(connection)
+                        yield connection
+        except PublicationError:
+            raise
+        except asyncpg.UniqueViolationError:
+            raise PublicationError('DUPLICATE_PUBLICATION') from None
+        except Exception:
+            raise PublicationError('PUBLICATION_DATABASE_UNAVAILABLE') from None
+
+    async def _sources(self, c, plan):
+        now = await c.fetchval('SELECT clock_timestamp()')
+        if plan.expires_at <= now:
+            return 'EXPIRED'
+        # lock_sources has locked only this bounded approval/source set.
+        sources = {}
+        for item in sorted(plan.items, key=lambda v: v.approval_id.int):
+            approval = await c.fetchrow('SELECT * FROM sns_publish.approvals WHERE id=$1', item.approval_id)
+            if approval is None or approval['account_id'] != plan.account_id:
+                return 'NOT_AUTHORIZED'
+            expected = item.data()
+            actual = {key: str(approval['id'] if key == 'approval_id' else approval[key])
+                      if key.endswith('_id') else approval[key] for key in expected}
+            if actual != expected:
+                return 'INPUT_CHANGED'
+            sources[item.approval_id] = approval
+        for index in plan.included_indexes:
+            item = plan.items[index]
+            a = sources[item.approval_id]
+            if a['revoked_at'] is not None or a['approved_at'] > now:
+                return 'APPROVAL_REVOKED'
+            if a['valid_until'] <= now or plan.expires_at > a['valid_until']:
+                return 'EXPIRED'
+            store = await c.fetchrow('SELECT id,name,category_code,deleted_at FROM public.stores WHERE id=$1', item.store_id)
+            member = await c.fetchrow('SELECT revoked_at FROM public.store_memberships '
+                                     'WHERE store_id=$1 AND user_id=$2', item.store_id, a['approved_by'])
+            job = await c.fetchrow('SELECT input_snapshot FROM public.ad_jobs WHERE id=$1 AND store_id=$2',
+                                  item.job_id, item.store_id)
+            if store is None or store['deleted_at'] is not None or member is None or member['revoked_at'] is not None or job is None:
+                return 'NOT_AUTHORIZED'
+            raw = json.loads(job['input_snapshot']) if isinstance(job['input_snapshot'], str) else job['input_snapshot']
+            if fingerprint(raw) != item.input_snapshot_sha256:
+                return 'INPUT_CHANGED'
+            snapshot = InputSnapshot.model_validate_json(json.dumps(raw, allow_nan=False))
+            category = await c.fetchrow('SELECT name,is_active FROM public.store_categories WHERE code=$1',
+                                        store['category_code'])
+            if (snapshot.store.id != str(item.store_id) or snapshot.store.name != store['name']
+                    or snapshot.store.category_code != store['category_code'] or category is None
+                    or not category['is_active'] or category['name'] != snapshot.store.category_name):
+                return 'INPUT_CHANGED'
+            session = await c.fetchrow('SELECT id,store_id,start_at,end_at,early_end_at,status,is_closed_all,region_code,'
+                'place_name,latitude,longitude,deleted_at FROM public.business_sessions WHERE id=$1',
+                UUID(snapshot.session.id))
+            if (session is None or session['store_id'] != item.store_id or session['deleted_at'] is not None
+                    or session['status'] != 'confirmed' or session['is_closed_all']
+                    or any(getattr(snapshot.session, key) != session[key]
+                           for key in ('start_at', 'end_at', 'region_code', 'place_name', 'latitude', 'longitude'))):
+                return 'INPUT_CHANGED'
+            menus = await c.fetch('SELECT id,store_id,name,price,currency,is_sold_out,is_selling,deleted_at '
+                'FROM public.menus WHERE id=ANY($1::uuid[]) ORDER BY id',
+                [UUID(m.id) for m in snapshot.menus])
+            by_id = {str(m['id']): m for m in menus}
+            if len(menus) != len(snapshot.menus) or any(
+                    by_id[m.id]['store_id'] != item.store_id or by_id[m.id]['deleted_at'] is not None
+                    or not by_id[m.id]['is_selling'] or by_id[m.id]['is_sold_out']
+                    or any(getattr(m, key) != by_id[m.id][key] for key in ('name', 'price', 'currency', 'is_sold_out'))
+                    for m in snapshot.menus):
+                return 'INPUT_CHANGED'
+            effective_end = session['early_end_at'] or snapshot.session.end_at
+            if effective_end <= now or plan.expires_at > effective_end:
+                return 'EXPIRED'
+            newer = await c.fetchval('SELECT EXISTS(SELECT 1 FROM sns_publish.approvals '
+                'WHERE account_id=$1 AND job_id=$2 AND (revision,sns_attempt)>($3,$4))',
+                plan.account_id, item.job_id, item.revision, item.sns_attempt)
+            if newer:
+                return 'STALE_APPROVAL'
+        return None
+
+    async def save(self, plan):
+        require(type(plan) is PreparedPublication)
+        plan.__post_init__()
+        async with self.transaction() as c:
+            await c.execute("SELECT pg_advisory_xact_lock(hashtextextended('sns_publish:' || $1,0))", plan.account_id)
+            row = await c.fetchrow('SELECT * FROM sns_publish.requests WHERE id=$1', plan.request_id)
+            if row:
+                require(row['plan_hash'] == plan.sha256, 'IDEMPOTENCY_CONFLICT')
+                return saved(row)
+            await c.execute('SELECT sns_publish.lock_sources($1::uuid[])', [i.approval_id for i in plan.items])
+            reason = await self._sources(c, plan)
+            require(reason is None, reason)
+            await c.execute('INSERT INTO sns_publish.requests(id,account_id,container_id,plan_hash,plan,expires_at) '
+                            'VALUES($1,$2,$3,$4,$5::jsonb,$6)', plan.request_id, plan.account_id,
+                            plan.container_id, plan.sha256, canonical_text(plan), plan.expires_at)
+            excluded = {v.index: v.reason for v in plan.excluded_images}
+            for index, item in enumerate(plan.items):
+                order = plan.included_indexes.index(index) if index in plan.included_indexes else None
+                await c.execute('INSERT INTO sns_publish.items(request_id,original_index,included_order,excluded_reason,'
+                    'approval_id,account_id,store_id,job_id,revision,sns_attempt,asset_id,asset_sha256,source_png_sha256,input_snapshot_sha256) '
+                    'VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)',
+                    plan.request_id, index, order, excluded.get(index), item.approval_id, plan.account_id,
+                    item.store_id, item.job_id, item.revision, item.sns_attempt, item.asset_id,
+                    item.asset_sha256, item.source_png_sha256, item.input_snapshot_sha256)
+            return saved(await c.fetchrow('SELECT * FROM sns_publish.requests WHERE id=$1', plan.request_id))
+
+    async def get(self, request_id):
+        require(isinstance(request_id, UUID))
+        async with self.transaction() as c:
+            return saved(await c.fetchrow('SELECT * FROM sns_publish.requests WHERE id=$1', request_id))
+
+    async def claim(self, request_id):
+        require(isinstance(request_id, UUID))
+        async with self.transaction() as c:
+            row = saved(await c.fetchrow('SELECT * FROM sns_publish.requests WHERE id=$1 FOR UPDATE', request_id))
+            if row['state'] != 'prepared':
+                return None  # sending/unknown are NOT automatically reclaimed after restart.
+            plan = PreparedPublication.from_data(row['plan'])
+            await c.execute('SELECT sns_publish.lock_sources($1::uuid[])', [i.approval_id for i in plan.items])
+            items = await c.fetch('SELECT original_index,included_order,excluded_reason,approval_id '
+                                 'FROM sns_publish.items WHERE request_id=$1 ORDER BY original_index', request_id)
+            omitted = {v.index: v.reason for v in plan.excluded_images}
+            require(len(items) == len(plan.items) and all(
+                (r['original_index'], r['approval_id'], r['included_order'], r['excluded_reason']) ==
+                (i, plan.items[i].approval_id,
+                 plan.included_indexes.index(i) if i in plan.included_indexes else None, omitted.get(i))
+                for i, r in enumerate(items)), 'INVALID_SAVED_PUBLICATION')
+            reason = await self._sources(c, plan)
+            if reason is not None:
+                await c.execute("UPDATE sns_publish.requests SET state='blocked',reason=$2 WHERE id=$1", request_id, reason)
+                return None
+            token = uuid4()
+            await c.execute("UPDATE sns_publish.requests SET state='sending',send_token=$2 WHERE id=$1", request_id, token)
+            return SendClaim(plan, token)
+
+    async def uncertain(self, claim):
+        async with self.transaction() as c:
+            await c.execute("UPDATE sns_publish.requests SET state='unknown' "
+                "WHERE id=$1 AND send_token=$2 AND state='sending'", claim.plan.request_id, claim.token)
+
+    async def complete(self, claim, media_id):
+        identifier(media_id)
+        async with self.transaction() as c:
+            row = saved(await c.fetchrow('SELECT * FROM sns_publish.requests WHERE id=$1 FOR UPDATE', claim.plan.request_id))
+            require(row['send_token'] == claim.token and row['plan_hash'] == claim.plan.sha256, 'PUBLICATION_CLAIM_CONFLICT')
+            if row['state'] == 'published':
+                require(row['media_id'] == media_id, 'PUBLICATION_RESULT_CONFLICT')
+                return
+            require(row['state'] in ('sending', 'unknown', 'published_id_unknown'), 'PUBLICATION_CLAIM_CONFLICT')
+            await c.execute("UPDATE sns_publish.requests SET state='published',media_id=$2 WHERE id=$1",
+                            claim.plan.request_id, media_id)
+
+    async def reconcile(self, request_id, plan_hash, status):
+        async with self.transaction() as c:
+            row = saved(await c.fetchrow('SELECT * FROM sns_publish.requests WHERE id=$1 FOR UPDATE', request_id))
+            require(row['plan_hash'] == plan_hash, 'PUBLICATION_CLAIM_CONFLICT')
+            if row['state'] not in ('sending', 'unknown'):
+                return
+            state = 'published_id_unknown' if status == 'PUBLISHED' else 'unknown'
+            await c.execute('UPDATE sns_publish.requests SET state=$2 WHERE id=$1', request_id, state)
+
+
+def canonical_text(plan):
+    from app.services.sns_publication import canonical
+    return canonical(plan.data()).decode('utf-8')

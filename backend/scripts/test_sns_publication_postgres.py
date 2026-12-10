@@ -1,0 +1,277 @@
+"""Fresh localhost TLS only; synthetic approvals and fake publication, never Meta."""
+import asyncio
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+import json
+import ssl
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
+
+import asyncpg
+
+import test_public_read_postgres as launcher
+import test_owner_ad_jobs_postgres as owner_checks
+from app.core.owner_database import OwnerDatabase
+from app.schemas.ad_jobs import JobCreate
+from app.services.ad_jobs_sql import OwnerRepository
+from app.services.sns_publication import (
+    ExcludedImage, PreparedPublication, PublicationError, PublicationItem, PublicationService,
+    PublishReceipt, RemotePublication, fingerprint,
+)
+from app.services.sns_publication_sql import PublicationRepository, audit_publisher
+
+ACCOUNT = '17840000000000001'
+
+
+async def rejects(call, code):
+    try:
+        await call
+    except PublicationError as error:
+        assert error.code == code, (error.code, code)
+        return
+    raise AssertionError('Expected publication rejection')
+
+
+class FakePublisher:
+    def __init__(self, observer):
+        self.observer, self.calls, self.lookups = observer, [], []
+        self.lose_reply = False
+        self.status = 'FINISHED'
+
+    async def publish(self, plan):
+        # A DIFFERENT connection sees the committed plan and sending intent.
+        row = await self.observer.fetchrow('SELECT state,send_token,plan,plan_hash '
+                                         'FROM sns_publish.requests WHERE id=$1', plan.request_id)
+        assert row['state'] == 'sending' and row['send_token'] is not None
+        assert row['plan_hash'] == plan.sha256 and json.loads(row['plan']) == plan.data()
+        assert await self.observer.fetchval('SELECT count(*) FROM sns_publish.items WHERE request_id=$1',
+                                           plan.request_id) == len(plan.items)
+        self.calls.append((plan.request_id, plan.account_id, plan.container_id))
+        if self.lose_reply:
+            raise TimeoutError('synthetic private provider text')
+        return PublishReceipt('99887766')
+
+    async def lookup(self, plan):
+        self.lookups.append((plan.account_id, plan.container_id))
+        return RemotePublication(self.status)
+
+
+async def run(port, password, certificate):
+    await owner_checks.run(port, password, certificate)
+    options = dict(host='127.0.0.1', port=port, database='postgres', password=password,
+                   ssl=ssl.create_default_context(cafile=str(certificate)))
+    admin = await asyncpg.connect(user='postgres', **options)
+    pools = []
+    try:
+        migration = (launcher.ROOT/'supabase/migrations/202612100004_sns_publication_candidate.sql').read_text(encoding='utf-8')
+        try:
+            await admin.execute(migration.replace('COMMIT;', 'SELECT 1/0; COMMIT;'))
+        except asyncpg.DivisionByZeroError:
+            await admin.execute('ROLLBACK')
+        else:
+            raise AssertionError('Migration rollback was not exercised')
+        assert await admin.fetchval("SELECT to_regnamespace('sns_publish')") is None
+        assert not await admin.fetchval("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='quokka_sns_publisher')")
+        await admin.execute(migration)
+        await admin.execute("ALTER ROLE quokka_sns_publisher_login PASSWORD '"+password+"'")
+        pool = await asyncpg.create_pool(user='quokka_sns_publisher_login', min_size=0, max_size=4, **options)
+        owner_pool = await asyncpg.create_pool(user='quokka_owner_api_login', min_size=0, max_size=2, **options)
+        pools.extend((pool, owner_pool))
+        repo = PublicationRepository(pool)
+        owner = OwnerRepository(OwnerDatabase(owner_pool))
+        store, menu, session = uuid4(), uuid4(), uuid4()
+        now = datetime.now(timezone.utc)
+        await admin.execute("INSERT INTO public.stores(id,name,category_code) VALUES($1,'Synthetic SNS truck','fixture-food')", store)
+        await admin.execute('INSERT INTO public.store_memberships(store_id,user_id) VALUES($1,$2)', store, owner_checks.A)
+        await admin.execute("INSERT INTO public.menus(id,store_id,name,price,is_selling) VALUES($1,$2,'Synthetic meal',5000,true)", menu, store)
+        await admin.execute("INSERT INTO public.business_sessions(id,store_id,start_at,end_at,status,place_name) "
+                            "VALUES($1,$2,$3,$4,'confirmed','Synthetic square')",
+                            session, store, now-timedelta(minutes=1), now+timedelta(hours=2))
+        values = JobCreate(menu_ids=[str(menu)], featured_menu_id=str(menu), session_id=str(session))
+
+        async def source():
+            job, _ = await owner.submit(owner_checks.A, store, 'sns-fixture-'+str(uuid4()), values)
+            from uuid import UUID
+            job_id = UUID(job.id)
+            snapshot = json.loads(await admin.fetchval('SELECT input_snapshot FROM public.ad_jobs WHERE id=$1', job_id))
+            item = PublicationItem(uuid4(), store, job_id, 1, 1, uuid4(), 'a'*64, 'b'*64, fingerprint(snapshot))
+            await admin.execute('INSERT INTO sns_publish.approvals(id,account_id,store_id,job_id,revision,sns_attempt,'
+                'asset_id,asset_sha256,source_png_sha256,input_snapshot_sha256,approved_by,valid_until) '
+                'VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',
+                item.approval_id, ACCOUNT, store, job_id, item.revision, item.sns_attempt, item.asset_id,
+                item.asset_sha256, item.source_png_sha256, item.input_snapshot_sha256, owner_checks.A, now+timedelta(hours=1))
+            return item
+
+        async def prepared(count=3):
+            items = tuple([await source() for _ in range(count)])
+            return PreparedPublication(uuid4(), ACCOUNT, str(uuid4().int)[:32], 'Synthetic final caption',
+                items, tuple(i for i in range(count) if i != 1),
+                (ExcludedImage(1, 'container_error'),) if count > 1 else (),
+                datetime.now(timezone.utc)+timedelta(minutes=5))
+
+        fake = FakePublisher(admin)
+        service = PublicationService(repo, fake, timeout_seconds=2)
+        plan = await prepared()
+        first, second = await asyncio.gather(service.prepare(plan), service.prepare(plan))
+        assert first['id'] == second['id'] and first['plan']['caption'] == plan.caption
+        assert await admin.fetchval('SELECT count(*) FROM sns_publish.events WHERE request_id=$1', plan.request_id) == 1
+        await rejects(service.prepare(replace(plan, caption='Different final text')), 'IDEMPOTENCY_CONFLICT')
+        await service.send(plan.request_id)
+        assert (await repo.get(plan.request_id))['state'] == 'published'
+        assert await admin.fetchval('SELECT array_agg(included_order ORDER BY original_index) '
+                                   'FROM sns_publish.items WHERE request_id=$1', plan.request_id) == [0, None, 1]
+        assert [r['state'] for r in await admin.fetch('SELECT state FROM sns_publish.events WHERE request_id=$1 ORDER BY id',
+                                                     plan.request_id)] == ['prepared', 'sending', 'published']
+        await service.send(plan.request_id)
+        await service.prepare(plan)
+        assert len([v for v in fake.calls if v[0] == plan.request_id]) == 1
+        before = await admin.fetchval('SELECT count(*) FROM sns_publish.requests')
+        await rejects(service.prepare(replace(plan, request_id=uuid4(), container_id='776655')), 'DUPLICATE_PUBLICATION')
+        assert await admin.fetchval('SELECT count(*) FROM sns_publish.requests') == before
+        assert not await admin.fetchval('SELECT EXISTS(SELECT 1 FROM sns_publish.events e '
+            'LEFT JOIN sns_publish.requests r ON r.id=e.request_id WHERE r.id IS NULL)')
+        print('PASS: prepare commit precedes fake publish, exact order/caption, concurrent replay, no orphan rows or duplicate source', flush=True)
+
+        # New request, same remote container, different approved source: still rejected.
+        collision = replace(await prepared(1), container_id=plan.container_id)
+        await rejects(service.prepare(collision), 'DUPLICATE_PUBLICATION')
+        concurrent = await prepared(1)
+        await service.prepare(concurrent)
+        await asyncio.gather(service.send(concurrent.request_id), service.send(concurrent.request_id))
+        assert len([v for v in fake.calls if v[0] == concurrent.request_id]) == 1
+        fallback = await prepared(2)
+        await service.prepare(fallback)
+        assert fallback.single_image_fallback
+        await service.send(fallback.request_id)
+
+        lost = await prepared(1)
+        await service.prepare(lost)
+        fake.lose_reply = True
+        await rejects(service.send(lost.request_id), 'PUBLICATION_RESULT_UNKNOWN')
+        fake.lose_reply = False
+        assert (await repo.get(lost.request_id))['state'] == 'unknown'
+        await service.send(lost.request_id)
+        assert len([v for v in fake.calls if v[0] == lost.request_id]) == 1
+        assert (await service.reconcile(lost.request_id))['state'] == 'unknown'
+        fake.status = 'PUBLISHED'
+        observed = await service.reconcile(lost.request_id)
+        assert observed['state'] == 'published_id_unknown' and observed['media_id'] is None
+        assert fake.lookups[-1] == (lost.account_id, lost.container_id)
+        await service.send(lost.request_id)
+        assert len([v for v in fake.calls if v[0] == lost.request_id]) == 1
+
+        crashed = await prepared(1)
+        await service.prepare(crashed)
+        claim = await repo.claim(crashed.request_id)  # Simulate process loss after intent commit.
+        assert claim is not None
+        await pool.close()
+        pool = await asyncpg.create_pool(user='quokka_sns_publisher_login', min_size=0, max_size=3, **options)
+        pools.append(pool)
+        repo = PublicationRepository(pool)
+        service = PublicationService(repo, fake, timeout_seconds=2)
+        assert (await service.send(crashed.request_id))['state'] == 'sending'
+        assert not [v for v in fake.calls if v[0] == crashed.request_id]
+        assert (await service.reconcile(crashed.request_id))['state'] == 'published_id_unknown'
+        print('PASS: concurrent sending once, single fallback, lost reply/restart never republishes, same-container lookup without invented media ID', flush=True)
+
+        completion = await prepared(1)
+        await service.prepare(completion)
+        with patch.object(repo, 'complete', AsyncMock(side_effect=PublicationError('SYNTHETIC_DB_LOSS'))):
+            await rejects(service.send(completion.request_id), 'PUBLICATION_RESULT_UNKNOWN')
+        assert (await repo.get(completion.request_id))['state'] == 'unknown'
+        await service.send(completion.request_id)
+        assert len([v for v in fake.calls if v[0] == completion.request_id]) == 1
+
+        async def blocked(change, restore, reason):
+            value = await prepared(1)
+            await service.prepare(value)
+            await change(value)
+            before = len(fake.calls)
+            result = await service.send(value.request_id)
+            assert (result['state'], result['reason']) == ('blocked', reason), (result['state'], result['reason'])
+            assert len(fake.calls) == before
+            if restore:
+                await restore(value)
+
+        await blocked(lambda p: admin.execute('UPDATE sns_publish.approvals SET revoked_at=clock_timestamp() WHERE id=$1',
+                                              p.items[0].approval_id), None, 'APPROVAL_REVOKED')
+        await blocked(lambda p: admin.execute('UPDATE public.store_memberships SET revoked_at=clock_timestamp() WHERE store_id=$1', store),
+                      lambda p: admin.execute('UPDATE public.store_memberships SET revoked_at=NULL WHERE store_id=$1', store), 'NOT_AUTHORIZED')
+        await blocked(lambda p: admin.execute("UPDATE public.menus SET price=6000 WHERE id=$1", menu),
+                      lambda p: admin.execute("UPDATE public.menus SET price=5000 WHERE id=$1", menu), 'INPUT_CHANGED')
+        await blocked(lambda p: admin.execute("UPDATE public.business_sessions SET status='cancelled' WHERE id=$1", session),
+                      lambda p: admin.execute("UPDATE public.business_sessions SET status='confirmed' WHERE id=$1", session), 'INPUT_CHANGED')
+        await blocked(lambda p: admin.execute('UPDATE public.business_sessions SET early_end_at=clock_timestamp()+interval \'1 minute\' WHERE id=$1', session),
+                      lambda p: admin.execute('UPDATE public.business_sessions SET early_end_at=NULL WHERE id=$1', session), 'EXPIRED')
+        async def supersede(p):
+            await admin.execute('INSERT INTO sns_publish.approvals SELECT $2,account_id,store_id,job_id,2,sns_attempt,'
+                'asset_id,asset_sha256,source_png_sha256,input_snapshot_sha256,approved_by,clock_timestamp(),valid_until,NULL '
+                'FROM sns_publish.approvals WHERE id=$1', p.items[0].approval_id, uuid4())
+        await blocked(supersede, None, 'STALE_APPROVAL')
+        expiring = replace(await prepared(1), expires_at=datetime.now(timezone.utc)+timedelta(seconds=1))
+        await service.prepare(expiring)
+        await asyncio.sleep(1.1)
+        assert (await service.send(expiring.request_id))['reason'] == 'EXPIRED'
+        print('PASS: approval/membership revocation, changed menu/session, early close, superseded revision, expiry block before network', flush=True)
+
+        # A source edit that already holds a row lock must settle before claim;
+        # claim must see the committed new price and never call the publisher.
+        racing = await prepared(1)
+        await service.prepare(racing)
+        observer = await asyncpg.connect(user='postgres', **options)
+        pending = None
+        try:
+            async with admin.transaction():
+                await admin.execute('UPDATE public.menus SET price=6000 WHERE id=$1', menu)
+                pending = asyncio.create_task(service.send(racing.request_id))
+                async with asyncio.timeout(3):
+                    while not await observer.fetchval("SELECT EXISTS(SELECT 1 FROM pg_stat_activity "
+                            "WHERE usename='quokka_sns_publisher_login' AND wait_event_type='Lock' "
+                            "AND query LIKE '%sns_publish.lock_sources%')"):
+                        await asyncio.sleep(.01)
+                assert not pending.done()
+            result = await pending
+            assert (result['state'], result['reason']) == ('blocked', 'INPUT_CHANGED')
+            assert not any(v[0] == racing.request_id for v in fake.calls)
+        finally:
+            if pending is not None and not pending.done():
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+            await observer.close()
+            await admin.execute('UPDATE public.menus SET price=5000 WHERE id=$1', menu)
+        print('PASS: concurrent source edit serializes before sending commit and blocks stale publication', flush=True)
+
+        async with pool.acquire() as c:
+            async with c.transaction():
+                await c.execute('SET TRANSACTION READ WRITE')
+                await audit_publisher(c)
+                await owner_checks.denied(c, 'UPDATE sns_publish.requests SET plan=\'{}\' WHERE id=$1', plan.request_id)
+                await owner_checks.denied(c, 'UPDATE sns_publish.approvals SET revoked_at=clock_timestamp() WHERE id=$1', plan.items[0].approval_id)
+                await owner_checks.denied(c, 'DELETE FROM sns_publish.requests WHERE id=$1', plan.request_id)
+                await owner_checks.denied(c, 'SET ROLE quokka_owner_api_login')
+                for ids in (None, [], [plan.items[0].approval_id]*2):
+                    await owner_checks.denied(c, 'SELECT sns_publish.lock_sources($1::uuid[])', ids,
+                                              error_type=asyncpg.RaiseError)
+        await admin.execute('GRANT INSERT(id) ON sns_publish.approvals TO quokka_sns_publisher')
+        await rejects(repo.get(plan.request_id), 'PUBLICATION_DATABASE_UNAVAILABLE')
+        await admin.execute('REVOKE INSERT(id) ON sns_publish.approvals FROM quokka_sns_publisher')
+        for role in ('quokka_owner_api_login', 'quokka_public_reader', 'anon', 'authenticated', 'service_role'):
+            async with admin.transaction():
+                await admin.execute('SET LOCAL ROLE '+role)
+                await owner_checks.denied(admin, 'SELECT plan FROM sns_publish.requests')
+        # Existing exact owner/read/worker capability audits must remain valid.
+        async with owner_pool.acquire() as c:
+            async with c.transaction(readonly=True):
+                await owner_checks.audit_owner_connection(c)
+        assert await admin.fetchval('SELECT bool_and(relrowsecurity AND relforcerowsecurity) FROM pg_class c '
+            "JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='sns_publish' AND c.relkind='r'")
+        print('PASS: restricted role/TLS/RLS, owner/public isolation, no self-approval or immutable edits, privilege drift fails closed, existing owner grants unchanged', flush=True)
+    finally:
+        for pool in pools:
+            await pool.close()
+        await admin.close()
+
+
+if __name__ == '__main__':
+    launcher.run_database_checks = run
+    raise SystemExit(launcher.main())
