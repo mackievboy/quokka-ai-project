@@ -26,6 +26,8 @@ class Producer(Protocol):
 
 class ExecutionWorker:
     def __init__(self, repository, producer: Producer, storage, *, clock=None):
+        if getattr(producer, 'mode', None) == 'archive':
+            raise ExecutionError('ARCHIVE_EXECUTION_DISABLED')
         self.repository, self.producer, self.storage = repository, producer, storage
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 

@@ -9,7 +9,7 @@
 - 검증된 rendered manifest를 먼저 DB에 저장한 뒤 Backend가 비공개 R2 조건부 PUT 및 인증 GET을 수행. 응답 유실은 같은 키로 확인하며 이전 바이트를 덮어쓰지 않는다.
 - Brief 저장 → Image 작업 한 번 접수 → 채널별 회수 → SNS 최종 이미지로 Post 한 번 생성/저장. 모든 현재 채널 저장과 검수 통과 문구·SNS 출처 대조 후에만 확정 참조 전환. 수정 실패·부분 성공·늦은 결과·취소 시 이전 확정본과 자산 보존.
 
-기본 앱·HTTP API·lifespan에 자동 등록하지 않는다. #66의 접수 상태는 그대로다. 실제 Producer(LLM/Image 호출·서비스 인증·원본 registry)와 쓰기 자격증명 callback은 아직 연결하지 않았다. pipeline은 그 경계를 주입받는 실행 로직이다. 이미지 디코딩·프롬프트·Workflow·SNS 게시·랜딩 배포를 Backend에서 중복 구현하지 않는다.
+기본 앱·HTTP API·lifespan에 자동 등록하지 않는다. #66의 접수 상태는 그대로다. [LLM/Image HTTP Producer](service-adapters.md)는 별도 내부 어댑터로 구현했다. 검증 패키지·영속 source resolver·서비스 인증/endpoint·쓰기 자격증명 callback·실제 worker 활성화는 여전히 서버에서 준비해야 한다. 원본 registry와 점주 실행 HTTP가 연결됐다는 뜻은 아니다. 이미지 디코딩·프롬프트·Workflow·SNS 게시·랜딩 배포를 Backend에서 중복 구현하지 않는다.
 
 ## 내부 조립 예시
 
@@ -79,4 +79,4 @@ revision 간 조건부 Brief 재사용 및 Image 생성 Post 전용 파생본은
 - source_asset_id/sha는 준비된 서버 자산 연결 경계다. 원본 업로드·실제 자산 인가 registry가 구현됐다고 주장하지 않는다.
 - lease 만료·취소·timeout은 원격 종료 증빙이 아니다. unknown 슬롯은 대조 전 해제하지 않는다. 장애 시 전체 처리량이 멈출 수 있는 보수적 후보이며 운영 정책 리뷰 대상이다.
 - 길이 preflight는 보수적 코드포인트 상한이며 #54의 정확한 화면 글자/emoji 규칙·전체 메뉴 의미는 후속 합의다. 모든 검수 이슈는 우선 held다.
-- 이번 후보는 실행/저장 안전성에 집중한다. actual /brief·Image·/post 어댑터, 썸네일 공개 전환, 전체 광고 목록·수정/재시도 HTTP, SNS·랜딩, 비용 정산은 후속이다.
+- /brief·Image·/post HTTP 어댑터와 기존 Producer 경계 연결은 [별도 구현](service-adapters.md)을 참조한다. 승인된 검증 패키지·source resolver·실제 환경 연결, 썸네일 공개 전환, 전체 광고 목록·수정/재시도 HTTP, SNS·랜딩, 비용 정산은 후속이다.
