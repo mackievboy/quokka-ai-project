@@ -20,7 +20,7 @@ from app.generators.caption import (
     carousel_caption_builder,
 )
 from app.publishing.instagram import (
-    IMAGE_REJECTION_SUBCODES,
+    IMAGE_REJECTIONS,
     CarouselImageFailure,
     CarouselPreparationError,
     ContainerNotReadyError,
@@ -105,7 +105,9 @@ def status(code: str) -> tuple[int, dict]:
     return (200, {"status_code": code, "id": "1"})
 
 
-def meta_error(http: int = 400, code: int = 36003, subcode: int = 2207009) -> tuple[int, dict]:
+def meta_error(
+    http: int = 400, code: int = 36003, subcode: int = 2207009, *, transient: bool = False
+) -> tuple[int, dict]:
     return (
         http,
         {
@@ -114,11 +116,16 @@ def meta_error(http: int = 400, code: int = 36003, subcode: int = 2207009) -> tu
                 "type": "OAuthException",
                 "code": code,
                 "error_subcode": subcode,
-                "is_transient": False,
+                "is_transient": transient,
                 "fbtrace_id": "TRACE1",
             }
         },
     )
+
+
+def by_included(included: tuple[int, ...]) -> str:
+    """캐러셀 가짜 게시글 함수: 사진을 뺀 뒤 남은 사진 위치로 글을 만든다 (4단계 caption.carousel_caption_builder 자리)."""
+    return "글 " + ",".join(map(str, included))
 
 
 # ---- 설정 ----
@@ -212,7 +219,7 @@ def test_캐러셀_게시_순서와_내용() -> None:
         ok_id("999"),
     )
     urls = ["https://img.example.com/1.jpg", "https://img.example.com/2.jpg"]
-    result = meta.client().post_carousel(urls, "건대 오늘의 트럭")
+    result = meta.client().post_carousel(urls, by_included)
 
     assert result == PublishResult(media_id="999", container_id="300", included_indexes=(0, 1))
     assert meta.calls() == [
@@ -226,7 +233,7 @@ def test_캐러셀_게시_순서와_내용() -> None:
     ]
     assert meta.form(0) == {"image_url": urls[0], "is_carousel_item": "true"}  # 사진에는 게시글 없음
     assert meta.form(1) == {"image_url": urls[1], "is_carousel_item": "true"}
-    assert meta.form(4) == {"media_type": "CAROUSEL", "children": "201,202", "caption": "건대 오늘의 트럭"}
+    assert meta.form(4) == {"media_type": "CAROUSEL", "children": "201,202", "caption": "글 0,1"}
     assert meta.form(6) == {"creation_id": "300"}
     assert meta.sleeps == []
 
@@ -240,7 +247,7 @@ def test_캐러셀은_처리_중인_사진만_다시_확인하고_한_번에_기
         ok_id("999"),
     )
     urls = [f"https://img.example.com/{i}.jpg" for i in range(3)]
-    meta.client().post_carousel(urls, "글")
+    meta.client().post_carousel(urls, by_included)
     gets = [p for m, p in meta.calls() if m == "GET"]
     assert gets[:5] == [f"/{i}?fields=status_code" for i in ("201", "202", "203", "202", "203")]
     assert meta.sleeps == [60]  # 사진 수와 상관없이 한 번만 기다림
@@ -250,7 +257,7 @@ def test_전체_마감_시간이_지나면_기다리지_않고_멈춘다() -> No
     meta = FakeMeta(ok_id("201"), ok_id("202"), *[status("IN_PROGRESS")] * 4)
     urls = ["https://img.example.com/1.jpg", "https://img.example.com/2.jpg"]
     with pytest.raises(ContainerNotReadyError) as info:
-        meta.client(poll_interval=60, max_wait=300, total_timeout=100).post_carousel(urls, "글")
+        meta.client(poll_interval=60, max_wait=300, total_timeout=100).post_carousel(urls, by_included)
     assert info.value.timed_out
     assert meta.sleeps == [60]  # 60초 뒤 확인, 그다음 120초는 마감 100초를 넘기므로 멈춤
     assert all("media_publish" not in p for _, p in meta.calls())
@@ -269,7 +276,7 @@ def test_마감_뒤에는_어떤_요청도_보내지_않는다() -> None:
     meta = FakeMeta(ok_id("201"), ok_id("202"), ok_id("203"), *[status("FINISHED")] * 3, ok_id("300"), tick=1)
     urls = [f"https://img.example.com/{i}.jpg" for i in range(3)]
     with pytest.raises(DeadlineExceededError) as info:
-        meta.client(total_timeout=2.5).post_carousel(urls, "글")
+        meta.client(total_timeout=2.5).post_carousel(urls, by_included)
     assert info.value.step == "상태 확인" and info.value.container_id == "201"
     assert meta.calls() == [("POST", f"/{USER}/media")] * 3  # 3초째 상태 확인부터 보내지 않음
     assert all(t < 2.5 for t in meta.sent_at)
@@ -279,7 +286,7 @@ def test_모두_FINISHED여도_마감이_지나면_묶음을_만들지_않는다
     meta = FakeMeta(ok_id("201"), ok_id("202"), status("FINISHED"), status("FINISHED"), tick=1)
     urls = ["https://img.example.com/1.jpg", "https://img.example.com/2.jpg"]
     with pytest.raises(DeadlineExceededError) as info:
-        meta.client(total_timeout=4).post_carousel(urls, "글")
+        meta.client(total_timeout=4).post_carousel(urls, by_included)
     assert info.value.step == "캐러셀 묶기"
     assert len(meta.requests) == 4  # 사진 2장 만들기 + 확인 2번, 묶음 POST 없음
 
@@ -304,8 +311,17 @@ def test_마감이_없으면_기본_타임아웃을_쓴다() -> None:
 def test_캐러셀_사진_수가_맞지_않으면_요청하지_않는다(count: int) -> None:
     meta = FakeMeta()
     with pytest.raises(ValueError):
-        meta.client().post_carousel(["https://img.example.com/a.jpg"] * count, "글")
+        meta.client().post_carousel(["https://img.example.com/a.jpg"] * count, by_included)
     assert meta.requests == []
+
+
+def test_캐러셀에_문자열_글을_넘기면_요청_전에_거부한다() -> None:
+    """문자열은 사진이 빠졌을 때 남은 사진에 맞춰 다시 만들 수 없어 캐러셀 게시글로 받지 않는다."""
+    meta = FakeMeta(ok_id("201"), ok_id("202"), status("FINISHED"), status("FINISHED"))
+    urls = ["https://img.example.com/1.jpg", "https://img.example.com/2.jpg"]
+    with pytest.raises(TypeError):
+        meta.client().post_carousel(urls, "건대 오늘의 트럭")  # type: ignore[arg-type]
+    assert len(meta.requests) == 0
 
 
 # ---- 오류 ----
@@ -512,18 +528,22 @@ def publish_count(meta: FakeMeta) -> int:
     return [p for _, p in meta.calls()].count(f"/{USER}/media_publish")
 
 
-@pytest.mark.parametrize(
+# Meta 문서의 "이 사진 때문" 거절 (HTTP 400 + code·subcode 짝)
+IMAGE_REJECTION_CASES = pytest.mark.parametrize(
     "code,subcode",
     [(9004, 2207052), (36000, 2207004), (36001, 2207005), (36003, 2207009), (100, 2207023)],
     ids=["주소에서 못 받음", "너무 큼", "형식", "비율", "종류 모름"],
 )
+
+
+@IMAGE_REJECTION_CASES
 def test_이미지_문제로_거절된_사진만_빼고_게시한다(code: int, subcode: int) -> None:
     meta = FakeMeta(
         ok_id("201"), meta_error(400, code, subcode), ok_id("203"),
         status("FINISHED"), status("FINISHED"),
         ok_id("300"), status("FINISHED"), ok_id("999"),
     )
-    result = meta.client().post_carousel(URLS, "글")
+    result = meta.client().post_carousel(URLS, by_included)
 
     assert result == PublishResult(
         media_id="999",
@@ -531,11 +551,21 @@ def test_이미지_문제로_거절된_사진만_빼고_게시한다(code: int, 
         included_indexes=(0, 2),
         excluded_images=(CarouselImageFailure(1, "image_rejected", http_status=400, meta_code=code, meta_subcode=subcode),),
     )
-    assert meta.form(5)["children"] == "201,203"
+    assert meta.form(5) == {"media_type": "CAROUSEL", "children": "201,203", "caption": "글 0,2"}
 
 
 def test_사진_탓으로_보는_거절_코드_목록() -> None:
-    assert IMAGE_REJECTION_SUBCODES == {2207052, 2207004, 2207005, 2207009, 2207023}
+    assert IMAGE_REJECTIONS == {(9004, 2207052), (36000, 2207004), (36001, 2207005), (36003, 2207009), (100, 2207023)}
+
+
+@IMAGE_REJECTION_CASES
+def test_일시_장애_표시가_있으면_사진_탓으로_보지_않고_멈춘다(code: int, subcode: int) -> None:
+    meta = FakeMeta(ok_id("201"), meta_error(400, code, subcode, transient=True))
+    with pytest.raises(InstagramApiError) as info:
+        meta.client().post_carousel(URLS, by_included)
+    assert info.value.step == "컨테이너 만들기"
+    assert (info.value.code, info.value.subcode, info.value.is_transient) == (code, subcode, True)
+    assert len(meta.requests) == 2  # 세 번째 사진·상태 확인·묶음·게시 요청 없음
 
 
 @pytest.mark.parametrize(
@@ -550,15 +580,19 @@ def test_사진_탓으로_보는_거절_코드_목록() -> None:
         meta_error(500, -1, 2207001),
         meta_error(400, -2, 2207003),
         meta_error(400, 1, 99),
+        meta_error(400, 9004, 2207004),
+        meta_error(400, 1, 2207052),
+        meta_error(403, 9004, 2207052),
         (200, {"ok": True}),
     ],
     ids=["토큰 만료", "권한 없음", "호출 한도", "활동 제한", "게시 한도", "계정 제한", "Meta 서버 오류",
-         "내려받기 시간 초과", "처음 보는 코드", "컨테이너 ID 없음"],
+         "내려받기 시간 초과", "처음 보는 코드", "코드·하위 코드 짝이 다름", "다른 코드에 사진 하위 코드",
+         "HTTP 400이 아님", "컨테이너 ID 없음"],
 )
 def test_사진_탓이_아닌_거절은_남은_사진을_보내지_않고_원래_오류를_낸다(reply: tuple[int, dict]) -> None:
     meta = FakeMeta(ok_id("201"), reply)
     with pytest.raises(InstagramApiError) as info:
-        meta.client().post_carousel(URLS, "글")
+        meta.client().post_carousel(URLS, by_included)
     assert info.value.step == "컨테이너 만들기"
     assert len(meta.requests) == 2  # 세 번째 사진·상태 확인·게시 요청 없음
 
@@ -566,7 +600,7 @@ def test_사진_탓이_아닌_거절은_남은_사진을_보내지_않고_원래
 def test_사진_만들기_중_네트워크_끊김은_사진_탓이_아니다() -> None:
     meta = FakeMeta(ok_id("201"), httpx2.ReadTimeout("timeout"))
     with pytest.raises(InstagramNetworkError) as info:
-        meta.client().post_carousel(URLS, "글")
+        meta.client().post_carousel(URLS, by_included)
     assert info.value.step == "컨테이너 만들기"
     assert len(meta.requests) == 2
 
@@ -579,7 +613,7 @@ def test_사진_만들기_중_네트워크_끊김은_사진_탓이_아니다() -
 def test_상태_확인_실패는_사진을_빼지_않고_멈춘다(reply: object) -> None:
     meta = FakeMeta(ok_id("201"), ok_id("202"), ok_id("203"), status("FINISHED"), reply)
     with pytest.raises((InstagramNetworkError, InstagramApiError)) as info:
-        meta.client().post_carousel(URLS, "글")
+        meta.client().post_carousel(URLS, by_included)
     assert info.value.step == "상태 확인"
     assert len(meta.requests) == 5 and publish_count(meta) == 0
 
@@ -590,17 +624,17 @@ def test_상태가_ERROR인_사진만_뺀다() -> None:
         status("FINISHED"), status("ERROR"), status("FINISHED"),
         ok_id("300"), status("FINISHED"), ok_id("999"),
     )
-    result = meta.client().post_carousel(URLS, "글")
+    result = meta.client().post_carousel(URLS, by_included)
     assert result.included_indexes == (0, 2)
     assert result.excluded_images == (CarouselImageFailure(1, "container_error"),)
-    assert meta.form(6)["children"] == "201,203"
+    assert meta.form(6) == {"media_type": "CAROUSEL", "children": "201,203", "caption": "글 0,2"}
 
 
 @pytest.mark.parametrize("code", ["EXPIRED", "PUBLISHED", "SOMETHING_NEW"])
 def test_사진_컨테이너에서_나올_수_없는_상태면_게시하지_않는다(code: str) -> None:
     meta = FakeMeta(ok_id("201"), ok_id("202"), status("FINISHED"), status(code))
     with pytest.raises(ContainerNotReadyError) as info:
-        meta.client().post_carousel(URLS[:2], "글")
+        meta.client().post_carousel(URLS[:2], by_included)
     assert (info.value.container_id, info.value.status_code, info.value.timed_out) == ("202", code, False)
     assert len(meta.requests) == 4
 
@@ -612,8 +646,8 @@ def test_늦게_끝난_사진도_받은_순서대로_묶는다() -> None:
         status("FINISHED"),
         ok_id("300"), status("FINISHED"), ok_id("999"),
     )
-    result = meta.client().post_carousel(URLS[:2], "글")
-    assert meta.form(5)["children"] == "201,202"
+    result = meta.client().post_carousel(URLS[:2], by_included)
+    assert meta.form(5) == {"media_type": "CAROUSEL", "children": "201,202", "caption": "글 0,1"}
     assert result.included_indexes == (0, 1)
 
 
@@ -624,16 +658,17 @@ def test_다른_사진은_끝났는데_한_장만_오래_걸리면_그_사진만
         status("IN_PROGRESS"),  # 60초 뒤 202만 다시 확인
         ok_id("300"), status("FINISHED"), ok_id("999"),
     )
-    result = meta.client(poll_interval=60, max_wait=100).post_carousel(URLS, "글")
+    result = meta.client(poll_interval=60, max_wait=100).post_carousel(URLS, by_included)
     assert result.included_indexes == (0, 2)
     assert result.excluded_images == (CarouselImageFailure(1, "container_wait_timeout"),)
     assert meta.sleeps == [60]
+    assert meta.form(7)["caption"] == "글 0,2"
 
 
 def test_준비된_사진_없이_오래_걸리면_사진을_빼지_않고_시간_초과로_멈춘다() -> None:
     meta = FakeMeta(ok_id("201"), ok_id("202"), *[status("IN_PROGRESS")] * 4)
     with pytest.raises(ContainerNotReadyError) as info:
-        meta.client(poll_interval=60, max_wait=100).post_carousel(URLS[:2], "글")
+        meta.client(poll_interval=60, max_wait=100).post_carousel(URLS[:2], by_included)
     assert info.value.timed_out and info.value.container_id == "201"
     assert len(meta.requests) == 6 and publish_count(meta) == 0
 
@@ -641,7 +676,7 @@ def test_준비된_사진_없이_오래_걸리면_사진을_빼지_않고_시간
 def test_전체_마감이면_준비된_사진이_있어도_빼지_않고_멈춘다() -> None:
     meta = FakeMeta(ok_id("201"), ok_id("202"), status("FINISHED"), status("IN_PROGRESS"), status("IN_PROGRESS"))
     with pytest.raises(ContainerNotReadyError) as info:
-        meta.client(poll_interval=60, max_wait=300, total_timeout=100).post_carousel(URLS[:2], "글")
+        meta.client(poll_interval=60, max_wait=300, total_timeout=100).post_carousel(URLS[:2], by_included)
     assert info.value.timed_out and info.value.container_id == "202"
     assert len(meta.requests) == 5 and publish_count(meta) == 0
 
@@ -652,7 +687,7 @@ def test_한_장만_남으면_그_사진으로_단일_게시한다() -> None:
         status("FINISHED"),
         ok_id("400"), status("FINISHED"), ok_id("999"),
     )
-    result = meta.client().post_carousel(URLS[:2], "지역 본문")
+    result = meta.client().post_carousel(URLS[:2], by_included)
 
     assert result == PublishResult(
         media_id="999",
@@ -663,14 +698,14 @@ def test_한_장만_남으면_그_사진으로_단일_게시한다() -> None:
         ),
         single_image_fallback=True,
     )
-    assert meta.form(3) == {"image_url": URLS[0], "caption": "지역 본문"}  # 캐러셀 사진이 아닌 단일 컨테이너
+    assert meta.form(3) == {"image_url": URLS[0], "caption": "글 0"}  # 캐러셀 사진이 아닌 단일 컨테이너
     assert meta.form(5) == {"creation_id": "400"}
 
 
 def test_모든_사진이_이미지_문제면_게시하지_않고_뺀_이유를_준다() -> None:
     meta = FakeMeta(meta_error(400, 36003, 2207009), meta_error(400, 9004, 2207052))
     with pytest.raises(CarouselPreparationError) as info:
-        meta.client().post_carousel(URLS[:2], "글")
+        meta.client().post_carousel(URLS[:2], by_included)
     assert [(f.index, f.reason, f.meta_subcode) for f in info.value.failures] == [
         (0, "image_rejected", 2207009),
         (1, "image_rejected", 2207052),
@@ -686,7 +721,7 @@ def test_일부를_뺀_뒤_게시_결과가_불명이면_포함과_제외를_함
         (503, {"error": {"code": 2}}),
     )
     with pytest.raises(PublishUncertainError) as info:
-        meta.client().post_carousel(URLS, "글")
+        meta.client().post_carousel(URLS, by_included)
     err = info.value
     assert err.container_id == "300"
     assert err.included_indexes == (0, 2)
@@ -703,7 +738,7 @@ def test_단일_전환_뒤_게시_결과가_불명이어도_전환_여부를_넘
         httpx2.ReadTimeout("timeout"),
     )
     with pytest.raises(PublishUncertainError) as info:
-        meta.client().post_carousel(URLS[:2], "글")
+        meta.client().post_carousel(URLS[:2], by_included)
     err = info.value
     assert (err.container_id, err.included_indexes, err.single_image_fallback) == ("400", (0,), True)
     assert [f.index for f in err.excluded_images] == [1]
@@ -714,7 +749,7 @@ def test_단일_전환도_같은_전체_마감을_지킨다() -> None:
     """요청마다 1초, 마감 3.5초: 단일 컨테이너는 3초에 만들었지만 4초째 상태 확인·게시는 보내지 않는다."""
     meta = FakeMeta(ok_id("201"), meta_error(400, 9004, 2207052), status("FINISHED"), ok_id("400"), tick=1)
     with pytest.raises(DeadlineExceededError) as info:
-        meta.client(total_timeout=3.5).post_carousel(URLS[:2], "글")
+        meta.client(total_timeout=3.5).post_carousel(URLS[:2], by_included)
     assert (info.value.step, info.value.container_id) == ("상태 확인", "400")
     assert publish_count(meta) == 0
     assert all(t < 3.5 for t in meta.sent_at)
@@ -762,30 +797,36 @@ def test_게시글_함수는_사진을_뺀_뒤_남은_사진_위치로_한_번_�
 
 
 def test_빠진_사진의_가게는_Meta로_보내는_게시글에도_없다() -> None:
+    """3장 → 2장: 보낸 글이 남은 사진 (0, 2)로 글 함수를 부른 결과와 같고, 빠진 가게는 없다."""
+    build = carousel_caption_builder([store_post(i) for i in range(3)], "마포구")
     meta = FakeMeta(
         ok_id("201"), ok_id("202"), ok_id("203"),
         status("FINISHED"), status("ERROR"), status("FINISHED"),
         ok_id("300"), status("FINISHED"), ok_id("999"),
     )
-    meta.client().post_carousel(URLS, carousel_caption_builder([store_post(i) for i in range(3)], "마포구"))
+    result = meta.client().post_carousel(URLS, build)
+    assert result.included_indexes == (0, 2)
     sent = meta.form(6)["caption"]
+    assert sent == build((0, 2))
     assert "가게0" in sent and "가게2" in sent
     assert "가게1" not in sent and "짧은 글1" not in sent
 
 
 def test_한_장만_남으면_그_가게_1곳_글로_보낸다() -> None:
+    """2장 → 1장: 보낸 글이 남은 사진 (1,)로 글 함수를 부른 결과(그 가게 1곳 글)와 같고, 빠진 가게는 없다."""
     posts = [store_post(0), store_post(1)]
+    build = carousel_caption_builder(posts, "마포구")
     meta = FakeMeta(
         meta_error(400, 9004, 2207052), ok_id("202"),
         status("FINISHED"),
         ok_id("400"), status("FINISHED"), ok_id("999"),
     )
-    result = meta.client().post_carousel(URLS[:2], carousel_caption_builder(posts, "마포구"))
+    result = meta.client().post_carousel(URLS[:2], build)
     assert result.single_image_fallback and result.included_indexes == (1,)
-    assert meta.form(3) == {
-        "image_url": URLS[1],
-        "caption": build_single_caption("가게1 게시글", posts[1].store, posts[1].hashtags),
-    }
+    sent = meta.form(3)
+    assert sent == {"image_url": URLS[1], "caption": build((1,))}
+    assert sent["caption"] == build_single_caption("가게1 게시글", posts[1].store, posts[1].hashtags)
+    assert "가게0" not in sent["caption"]
 
 
 def test_한_장만_남았는데_그_가게_글이_한도를_넘으면_게시_요청을_보내지_않는다() -> None:

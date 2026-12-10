@@ -1,8 +1,11 @@
 """Instagram 게시 클라이언트 (서비스 공식 비즈니스 계정).
 
 1단계: Meta Graph API로 사진 1장 게시와 캐러셀 게시를 실제로 수행한다.
+       캐러셀 게시글은 4단계부터 글 함수로만 받는다. 1단계(#67)에서 문자열로 받던 방식이 여기서 바뀌었다
+       (app/에는 아직 post_carousel을 부르는 곳이 없다).
 2단계: 남은 게시 한도 조회(get_publishing_limit).
-4단계: 캐러셀 게시글을 사진을 뺀 뒤 최종 포함 사진에 맞춰 만들 수 있게 게시글 함수(CaptionBuilder)를 받는다.
+4단계: 캐러셀 게시글은 '최종 포함 사진 위치 → 게시글' 함수(CaptionBuilder)로만 받는다. 사진을 뺀 뒤 남은 사진에
+       맞춰 글을 만들어 빠진 사진의 가게 글이 남지 않는다. 문자열을 넘기면 요청을 보내기 전에 TypeError로 거부한다.
 5단계: 캐러셀에서 사진 탓으로 준비되지 않은 이미지만 빼고 다시 묶으며, 게시 결과 불명은 상태 조회로 대조한다.
 
 흐름 (Meta 문서 2026-12-09 확인, Graph API v27.0)
@@ -30,7 +33,8 @@
 
 캐러셀에서 이미지를 빼는 기준 (5단계, Meta 오류 코드·IG Container 문서 2026-12-10 확인)
 - 빼는 것은 그 사진 때문이라고 볼 수 있는 경우만이다.
-  · 사진 컨테이너 만들기를 Meta가 이미지 문제로 거절(4xx): IMAGE_REJECTION_SUBCODES
+  · 사진 컨테이너 만들기를 Meta가 이미지 문제로 거절: HTTP 400이고 (code, subcode) 짝이 문서와 같을 때
+    (IMAGE_REJECTIONS). 일시 장애 표시(is_transient=true)가 붙은 거절은 다시 하면 될 수도 있어 빼지 않는다.
   · 사진 컨테이너 상태가 ERROR
   · 다른 사진은 FINISHED인데 이 사진만 max_wait가 지나도록 IN_PROGRESS
 - 그 밖의 실패는 사진 탓이 아니다: 토큰·권한·호출 한도·게시 한도·계정 제한·Meta 일시 장애·네트워크·
@@ -38,6 +42,7 @@
   이때는 남은 요청을 보내지 않고 원래 오류를 그대로 낸다. 게시 요청 전이라 올라간 것은 없다.
 - 묶는 순서는 받은 순서 그대로다. Meta 처리 속도에 따라 바뀌지 않는다.
 - 한 장만 남으면 그 사진으로 단일 게시 컨테이너를 새로 만든다(캐러셀 사진 컨테이너는 혼자 게시할 수 없다).
+- 게시글은 사진을 뺀 뒤 최종 포함 사진 위치로 글 함수를 불러 만든다(4단계). 빠진 사진의 가게 글은 남지 않는다.
 """
 
 import os
@@ -69,18 +74,20 @@ READ_TIMEOUT_SECONDS = 60.0
 CAROUSEL_MIN = 2
 CAROUSEL_MAX = 10
 
-# 캐러셀 게시글을 최종 포함 이미지 위치(받은 순서)로 만드는 함수. 4단계 caption.carousel_caption_builder가 만든다.
+# 캐러셀 게시글 함수: 최종 포함 이미지 위치(받은 순서) → 게시글. 4단계 caption.carousel_caption_builder가 만든다.
+# 캐러셀 게시글은 이 함수로만 받는다. 문자열은 남은 사진에 맞춰 다시 만들 수 없어 요청 전에 TypeError로 거부한다.
 CaptionBuilder = Callable[[tuple[int, ...]], str]
 
-# 사진 컨테이너 만들기에서 "이 사진 때문"이라고 Meta가 알려 주는 거절 (오류 하위 코드, HTTP 400).
-# 여기 없는 거절(토큰·권한·한도·계정 제한·일시 장애·처음 보는 코드)은 사진 탓으로 보지 않는다.
-IMAGE_REJECTION_SUBCODES = frozenset(
+# 사진 컨테이너 만들기에서 "이 사진 때문"이라고 Meta가 알려 주는 거절: HTTP 400 + 문서의 (code, subcode) 짝.
+# 짝이 문서와 다르거나, 일시 장애 표시(is_transient=true)가 붙었거나, 여기 없는 거절(토큰·권한·한도·
+# 계정 제한·일시 장애·처음 보는 코드)은 사진 탓으로 보지 않는다.
+IMAGE_REJECTIONS = frozenset(
     {
-        2207052,  # code 9004: 주소에서 미디어를 받지 못함 (주소가 틀렸거나 공개되지 않음)
-        2207004,  # code 36000: 이미지가 너무 큼 (8MiB)
-        2207005,  # code 36001: 지원하지 않는 이미지 형식
-        2207009,  # code 36003: 가로:세로 비율이 4:5 ~ 1.91:1 밖
-        2207023,  # code 100: 미디어 종류를 알 수 없음
+        (9004, 2207052),  # 주소에서 미디어를 받지 못함 (주소가 틀렸거나 공개되지 않음)
+        (36000, 2207004),  # 이미지가 너무 큼 (8MiB)
+        (36001, 2207005),  # 지원하지 않는 이미지 형식
+        (36003, 2207009),  # 가로:세로 비율이 4:5 ~ 1.91:1 밖
+        (100, 2207023),  # 미디어 종류를 알 수 없음
     }
 )
 
@@ -358,24 +365,31 @@ class InstagramClient:
         self.wait_until_ready(container_id, deadline=deadline)
         return self.publish(container_id, deadline=deadline)
 
-    def post_carousel(self, image_urls: Sequence[str], caption: "str | CaptionBuilder") -> PublishResult:
-        """사진 2~10장을 묶어 게시한다. 사진 탓으로 준비되지 않은 사진은 빼고 결과에 적는다(모듈 설명의 5단계 기준)."""
+    def post_carousel(self, image_urls: Sequence[str], caption: CaptionBuilder) -> PublishResult:
+        """사진 2~10장을 묶어 게시한다. 사진 탓으로 준비되지 않은 사진은 빼고 결과에 적는다(모듈 설명의 5단계 기준).
+
+        caption은 글 함수만 받는다(caption.carousel_caption_builder). 사진을 뺀 뒤 최종 포함 사진 위치로 불러 글을 만든다.
+        문자열은 요청을 보내기 전에 TypeError로 거부한다. 1단계(#67)의 문자열 방식에서 바뀌었고, app/에는 아직 부르는 곳이 없다.
+        """
         return self.post_carousel_with_partial_failures(image_urls, caption)
 
     def post_carousel_with_partial_failures(
-        self, image_urls: Sequence[str], caption: "str | CaptionBuilder"
+        self, image_urls: Sequence[str], caption: CaptionBuilder
     ) -> PublishResult:
         """사진 탓으로 실패한 이미지를 빼고 다시 묶고, 1장만 남으면 단일 게시로 바꾼다.
 
-        - caption: 게시글 그대로, 또는 '최종 포함 이미지 위치 → 게시글' 함수(4단계 caption.carousel_caption_builder).
-          함수면 사진을 뺀 뒤에 불러서, 빠진 사진의 가게가 글에 남지 않는다. 함수가 오류를 내면 묶음·게시 요청을
-          보내지 않는다(올라간 것 없음).
+        - caption: '최종 포함 이미지 위치 → 게시글' 함수(4단계 caption.carousel_caption_builder)만 받는다.
+          사진을 뺀 뒤에 불러서, 빠진 사진의 가게가 글에 남지 않는다. 함수가 오류를 내면 묶음·게시 요청을
+          보내지 않는다(올라간 것 없음). 문자열은 남은 사진에 맞춰 다시 만들 수 없으므로 요청을 보내기 전에
+          TypeError로 거부한다.
         - 사진 탓이 아닌 실패는 남은 요청을 보내지 않고 원래 오류를 그대로 낸다(올라간 것 없음).
         - 모든 사진이 사진 탓으로 빠지면 CarouselPreparationError (failures에 위치별 이유).
         - 게시 요청이 불명확하면 PublishUncertainError에 포함·제외 이미지를 담아 낸다. 다시 게시하지 않는다.
         """
         if not CAROUSEL_MIN <= len(image_urls) <= CAROUSEL_MAX:
             raise ValueError(f"캐러셀 사진은 {CAROUSEL_MIN}~{CAROUSEL_MAX}장이어야 합니다 (받은 수: {len(image_urls)})")
+        if not callable(caption):
+            raise TypeError("캐러셀 게시글은 글 함수로 넘겨야 합니다 (caption.carousel_caption_builder)")
         deadline = self._clock() + self._total_timeout
         failures: list[CarouselImageFailure] = []
         pending: dict[str, tuple[int, str]] = {}
@@ -430,7 +444,7 @@ class InstagramClient:
         prepared.sort(key=lambda item: item[0])  # 처리가 끝난 순서가 아니라 받은 순서대로 묶는다
         included = tuple(index for index, _, _ in prepared)
         single = len(prepared) == 1
-        text = caption(included) if callable(caption) else caption  # 최종 포함 사진에 맞춘 게시글
+        text = caption(included)  # 최종 포함 사진에 맞춘 게시글
         if single:
             # 캐러셀 사진 컨테이너는 혼자 게시할 수 없고 게시글도 붙일 수 없어, 그 사진으로 새로 만든다
             _, url, _ = prepared[0]
@@ -669,5 +683,11 @@ def _int_or_none(value: object) -> int | None:
 
 
 def _is_image_rejection(error: InstagramApiError) -> bool:
-    """Meta가 이 사진 때문이라고 알려 준 거절(4xx + IMAGE_REJECTION_SUBCODES)인지."""
-    return 400 <= error.http_status < 500 and error.subcode in IMAGE_REJECTION_SUBCODES
+    """Meta가 이 사진 때문이라고 알려 준 거절인지.
+
+    일시 장애 표시(is_transient=true)가 붙으면 다시 하면 될 수도 있으므로 사진 탓으로 보지 않는다.
+    그 밖에는 HTTP 400이고 (code, subcode) 짝이 문서와 같을 때(IMAGE_REJECTIONS)만 사진 탓이다.
+    """
+    if error.is_transient:
+        return False
+    return error.http_status == 400 and (error.code, error.subcode) in IMAGE_REJECTIONS
