@@ -255,5 +255,10 @@ RLS·정확한 컬럼 권한·좁은 이력 trigger·적용/복구 순서는 [�
 | runs | PK(job_id,revision), unique(store_id,job_id,revision), unique(job_id,request_key), source/snapshot SHA-256·시간/시도 예산·deadline·취소 요청 |
 | attempts | PK(job_id,revision,channel,attempt), unique dispatch_id 및 채널별 retry_key, run 복합 FK, lease/phase/state·manifest·GET 검증 receipt |
 | events | identity PK, dispatch FK, 이전/현재 상태·phase·timestamptz, attempt 변경과 원자적 append |
+| engines | PK(version,package_sha256), 관리자만 변경하는 approved. 실제 기본 엔진 자동 등록 없음 |
+| workflows | PK(job_id,revision), run 복합 FK, unique Image job ID·parent/revision·엔진 FK, 공통 Brief/Image/Post stage/lease, 불변 준비 입력·content/issues, Post 원본 SNS dispatch FK/SHA |
+| workflow_events | identity PK, workflow FK, stage/state/operation ID·UTC 시각, 공통 단계 변경과 원자적 append |
 
 신규 Migration은 `202612100001_ad_execution_candidate.sql`이며 #66 다음 순서다. 현재 ad_jobs를 backfill하거나 상태를 바꾸지 않는다. source_asset_id는 인가된 원본 registry 연결을 요구하는 내부 참조이고 실제 사진 registry의 FK가 구현됐다는 의미가 아니다. 상태·버전·입력 의미는 [계약 후보](../shared/contracts/ad-execution-candidate.md), 적용/복구·권한은 [정책 안내](../supabase/policies/ad-execution-candidate.md)를 따른다. 실제 공유 DB 적용은 별도 승인 단계다.
+
+리뷰 후 `202612100002_ad_revision_workflow.sql`을 다음 순서로 추가했다. 기존 Migration은 유지하며 engines/workflows/workflow_events 및 executor의 접수 version 읽기만 추가한다. 예전 run의 workflow 자동 생성·모델 재접수는 하지 않는다. 저장된 Brief/Post와 엔진/원본 연결은 trigger로 불변이다. 확정 참조는 현재 두 채널 저장, 검수 통과 Post 및 저장된 SNS 출처 SHA/dispatch 대조를 모두 요구한다.

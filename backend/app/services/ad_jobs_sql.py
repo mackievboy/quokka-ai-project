@@ -35,10 +35,11 @@ def page_limit(value):
 
 
 class OwnerRepository:
-    def __init__(self, database: OwnerDatabase):
+    def __init__(self, database: OwnerDatabase, *, ad_input_preflight=None):
         if database.worker:
             raise ValueError('Owner repository requires the owner role.')
         self.database = database
+        self.ad_input_preflight = ad_input_preflight
 
     async def require_store(self, connection, store_id):
         if await connection.fetchval('SELECT id FROM public.stores WHERE id=$1',store_id) is None:
@@ -75,6 +76,16 @@ class OwnerRepository:
                 session=json.loads(source['session']),featured_menu_id=values.featured_menu_id,
                 mood=values.mood,promotion=values.promotion)
             snapshot = InputSnapshot.model_validate_json(json.dumps(payload,allow_nan=False))
+            if self.ad_input_preflight is not None:
+                from app.services.ad_execution import ExecutionError
+                try:
+                    self.ad_input_preflight(snapshot.model_dump(mode='json'))
+                except ExecutionError as error:
+                    fields=set()
+                    for field in error.fields:
+                        fields.add('mood' if field=='today.mood' else 'promotion' if field=='today.promotion'
+                                   else 'session_id' if field.startswith('today.') else 'menu_ids')
+                    raise OwnerError('INVALID_SELECTION',sorted(fields)) from None
             encoded = snapshot.model_dump_json()
             row = await connection.fetchrow(f'INSERT INTO public.ad_jobs '
                 '(id,store_id,created_by,idempotency_key,request_hash,input_snapshot) VALUES($1,$2,$3,$4,$5,$6::jsonb) '

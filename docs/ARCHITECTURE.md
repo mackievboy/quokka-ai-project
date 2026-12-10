@@ -33,4 +33,6 @@
 
 입력/원본 인가·동결 → 내부 enqueue → 별도 executor claim/짧은 DB transaction → 주입된 Producer의 외부 생성/조회 → rendered manifest 영속화 → Backend R2 PUT/GET 검증 → 현재 채널과 revision 참조 확정 순서다. 외부 대기 중 DB 연결·잠금을 보유하지 않는다. 원격 불명은 자동 재실행하지 않고 같은 dispatch로 대조한다. 이력은 삭제하지 않으며 기본 앱에서 자동 실행하지 않는다.
 
+PR #69 리뷰 후 공통 revision workflow를 추가했다. `Brief 한 번 → DB 보존 → Image job 한 번 접수 → SNS/landing 개별 결과 회수 → 저장된 SNS 최종 이미지로 Post 한 번 → DB 보존`을 별도 실행권으로 관리한다. 채널별 최초 실행은 같은 Image job 조회이고 실패 채널 재시도만 원격 retry를 호출한다. 랜딩 재시도는 문구를 바꾸지 않는다. Post 예산을 별도 예약하며 두 채널 저장과 검수 통과 문구·SNS 출처를 함께 확정 조건으로 사용한다. LLM 응답 유실은 조회 가능한 원격 작업이 없어 unknown으로 남기며 Image 대조와 구분한다.
+
 실제 LLM `/brief → Image → /post` 서비스 어댑터·원본 registry·서비스 인증·쓰기 issuer·worker scheduler는 후속 연결이다. 기존 공개 API·접수 API·다른 pipeline·인프라 배포는 변경하지 않는다. 생산자는 Backend, 소비자는 Image·LLM·후속 Frontend이며 Infra/보안과 함께 [단일 후보 계약](../shared/contracts/ad-execution-candidate.md)에서 동시성·비용·deadline·취소/대조·R2 쓰기 주체를 검토한다. 적용·전환·복구·검증은 후보 문서와 PR을 따른다.

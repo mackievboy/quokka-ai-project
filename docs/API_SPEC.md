@@ -337,3 +337,7 @@ SQL source는 전역 조건·정렬·keyset 후 limit+1을 조회하고 선택 �
 사용자 요청에 따라 #66 위에 내부 실행·저장 후보를 구현하고 Draft PR에서 협의한다. [단일 계약 후보](../shared/contracts/ad-execution-candidate.md)는 Backend 생산, Image·LLM·Infra 및 후속 Frontend 소비 경계를 설명한다. 접수 API의 state/version이나 기존 공개 JSON은 변경하지 않는다. 실행 상태는 아직 HTTP로 노출하지 않는다.
 
 revision·채널·attempt·dispatch 연결, 원격 대조·재시도·취소 의도와 종결 증빙, R2 GET 검증 완료는 내부 사용 사례다. owner 결과/수정/재시도/취소 HTTP·조회 허용 필드·원본 사진 등록 API는 별도 리뷰 후 연결해야 한다. 현재 구현을 광고 생성 API 활성화로 안내하지 않는다.
+
+PR #69 리뷰 반영: `owner_status`는 현재 매장 membership과 repeatable-read snapshot을 검증하는 내부 투영이다. 접수 state/version, 실행 current/confirmed revision, 공통 단계·채널별 attempt/state, 취소 의도·안전한 사유·허용 retry/cancel, 이전 확정 문구를 분리한다. 내부 dispatch/lease·해시·R2 키·Brief/image_read는 반환하지 않는다. 이 투영을 사용하는 owner HTTP와 이미지 참조/다운로드, edit·409 재조회 및 polling/backoff·앱 복귀 정책은 여전히 후속 협의다.
+
+광고 입력 preflight hook은 INSERT 전 적용할 수 있고 실행 enqueue에서도 강제한다. 현재 #66 기본 factory에 자동 연결하지 않는다. 선택 메뉴를 광고 catalog로 쓰는 의미·정확한 grapheme/emoji 기준·전체 메뉴/묘사 스냅샷은 LLM·Frontend와 합의 후 실제 광고 HTTP에 적용한다. 입력을 잘라내거나 없는 장소를 채우지 않는다.

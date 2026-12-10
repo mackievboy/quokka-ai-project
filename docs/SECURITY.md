@@ -220,9 +220,11 @@ RLS는 행 접근을 제한하지만 column 공개를 자동 제한하지 않는
 
 - 별도 비우회 executor LOGIN을 시스템 전용으로 사용한다. #66 작업/현재 membership/삭제 여부만 읽고 source·admission·membership을 수정할 수 없다. 새 테이블 FORCE RLS·정확한 컬럼 grants·권한 drift 감사를 적용한다. 이벤트 append만 고정 definer trigger를 사용한다.
 - enqueue/retry/cancel/status는 신뢰하는 서버 내부 명령이며 owner API로 노출하지 않는다. 실제 원본 registry 인가·업로드·서비스 인증·운영 worker Secret 공급은 미연결이다. 잘못된 매장/사용자 자산 입력을 내부 명령에 직접 연결하지 않는다.
-- lease 만료·취소 요청·timeout은 원격 종료 증명이 아니다. unknown 상태와 슬롯을 보존하고 같은 dispatch를 조회한다. 모델 재호출은 종결 실패·retry_safe·현재 버전·예산을 확인한 명시적 재시도만 허용한다.
+- lease 만료·취소 요청·timeout은 원격 종료 증명이 아니다. unknown 상태와 슬롯을 보존하고 Image는 같은 작업/dispatch를 조회한다. 채널 재실행은 종결 실패·retry_safe·현재 버전·예산을 확인한 명시적 재시도만 허용한다. 동기 LLM Brief/Post에는 원격 조회가 없으므로 unknown을 자동 재호출하거나 가상 lookup으로 해소하지 않는다.
 - R2 쓰기는 Backend가 담당하는 후보다. 별도의 키 범위 PUT+GET 자격증명 공급은 Infra와 협의한다. 기존 읽기 issuer를 쓰기 경로로 확장하지 않는다. 불변 비공개 키·조건부 PUT·인증 GET의 실제 MIME/길이/SHA-256 확인을 완료 조건으로 사용한다.
 - object_key·자산 manifest는 서버가 구성한다. URL·임의 파일 경로를 읽지 않는다. HTTPS·인증서 확인, byte/deadline 제한·redirect/proxy/cookie 차단·비밀 HTTP 로그 억제를 적용한다. SVG/JSON은 비공개 보존만 하고 브라우저에 실행하지 않는다.
 - confirmed_revision은 저장 결과의 내부 확정이며 공개 적격·점주 승인·SNS 게시·랜딩 배포가 아니다. 원격 IAM scope, 이미지 실제 디코딩, 저장 증빙의 운영 관측·삭제/탈퇴·비용/점주별 한도는 활성화 전 남은 검토다.
 
 격리 localhost TLS·실제 제한 LOGIN/RLS 검증과 Mock Producer/R2 검증을 구분해 [Backend 안내](../backend/docs/ad-execution-candidate.md) 및 PR에 결과를 기록한다. 공유 Supabase·GCP·유료 생성·운영 게시 검증을 뜻하지 않는다.
+
+리뷰 후 revision 공통 실행권·불변 Brief/Post와 SNS 출처, 승인 엔진 package pin·유료 호출 직전 현재 권한/승인 재검사, 관측 UTC/증빙 ID와 전체 Image/채널/attempt 바인딩을 추가했다. 검수 이슈 및 image fact_check는 우선 held이며 경고 예외는 단독 확정하지 않는다. 새 definer는 workflow 이벤트의 고정 append만 수행한다. 점주 내부 투영도 현재 membership을 검사하고 비밀/실행 내부 필드를 제외한다. 원본 사진 registry·실제 서비스 인증·LLM wire 검증 및 취소 종결 영수증은 후속 연결·리뷰 대상이다.

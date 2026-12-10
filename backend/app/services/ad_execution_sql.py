@@ -7,11 +7,12 @@ from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 from app.security.store_access import CONTEXT_SQL, METADATA_SQL
-from app.services.ad_execution import (Artifact, Binding, Budgets, ExecutionError, Lease,
-    Observation, digest, observation_json, parse_observation, snapshot_hash)
+from app.services.ad_execution import (Artifact, Binding, Budgets, EnginePin, ExecutionError, Lease,
+    Observation, RevisionBinding, StageLease, StageResult, WorkflowPlan, digest, observation_json,
+    parse_observation, prepare_input, snapshot_hash)
 
 SELECTS = {
- ('public','ad_jobs'): {'id','store_id','created_by','input_snapshot','state'},
+ ('public','ad_jobs'): {'id','store_id','created_by','input_snapshot','state','version'},
  ('public','store_memberships'): {'store_id','user_id','revoked_at'},
  ('public','stores'): {'id','deleted_at'},
  ('ad_execution','control'): {'id','max_active','max_pending'},
@@ -21,14 +22,24 @@ SELECTS = {
  ('ad_execution','attempts'): {'job_id','revision','store_id','channel','attempt','dispatch_id','state','phase',
     'retry_safe','retry_key','lease_token','lease_until','observation','storage_receipt','created_at','updated_at'},
  ('ad_execution','events'): {'id','dispatch_id','previous_state','state','phase','happened_at'},
+ ('ad_execution','engines'): {'version','package_sha256','approved'},
+ ('ad_execution','workflows'): {'job_id','revision','store_id','image_job_id','image_parent_job_id','image_revision',
+    'engine_version','engine_package_sha256','brief_seconds','image_submit_seconds','post_seconds','prepared_input',
+    'stage','state','operation_id','lease_token','lease_until','image_submitted','brief_response','post_response',
+    'post_source_dispatch_id','post_image_sha256','updated_at'},
+ ('ad_execution','workflow_events'): {'id','job_id','revision','stage','state','operation_id','happened_at'},
 }
 INSERTS = {'heads': {'job_id','store_id','current_revision'},
  'runs': {'job_id','revision','store_id','request_key','request_hash','snapshot_sha256','source_asset_id',
     'source_sha256','total_seconds','generation_seconds','storage_seconds','max_attempts'},
- 'attempts': {'job_id','revision','store_id','channel','attempt','dispatch_id','state','retry_key'}}
+ 'attempts': {'job_id','revision','store_id','channel','attempt','dispatch_id','state','retry_key'},
+ 'workflows': {'job_id','revision','store_id','image_job_id','image_parent_job_id','image_revision',
+    'engine_version','engine_package_sha256','brief_seconds','image_submit_seconds','post_seconds','prepared_input','operation_id'}}
 UPDATES = {'control': {'id'}, 'heads': {'current_revision','confirmed_revision'},
  'runs': {'deadline','cancel_requested'}, 'attempts': {'state','phase','retry_safe','lease_token',
-    'lease_until','observation','storage_receipt','updated_at'}}
+    'lease_until','observation','storage_receipt','updated_at'},
+ 'workflows': {'stage','state','operation_id','lease_token','lease_until','image_submitted','brief_response','post_response',
+    'post_source_dispatch_id','post_image_sha256','updated_at'}}
 
 AUTHORIZED = """EXISTS(SELECT 1 FROM public.ad_jobs j
  JOIN public.store_memberships m ON m.store_id=j.store_id AND m.user_id=j.created_by
@@ -39,8 +50,14 @@ CURRENT = """a.revision=h.current_revision AND NOT EXISTS(
  AND newer.channel=a.channel AND newer.attempt>a.attempt)"""
 CONTEXT = """SELECT a.*,r.snapshot_sha256,r.source_asset_id,r.source_sha256,
  r.generation_seconds,r.storage_seconds,r.deadline AS execution_deadline,r.cancel_requested,
- h.current_revision FROM ad_execution.attempts a
+ h.current_revision,w.image_job_id,w.image_revision,w.engine_version,w.engine_package_sha256,
+ w.state AS workflow_state FROM ad_execution.attempts a
  JOIN ad_execution.runs r USING(job_id,revision,store_id)
+ JOIN ad_execution.workflows w USING(job_id,revision,store_id)
+ JOIN ad_execution.heads h USING(job_id,store_id) """
+WORKFLOW_CONTEXT = """SELECT w.*,r.snapshot_sha256,r.source_asset_id,r.source_sha256,
+ r.total_seconds,r.deadline AS execution_deadline,r.cancel_requested,h.current_revision
+ FROM ad_execution.workflows w JOIN ad_execution.runs r USING(job_id,revision,store_id)
  JOIN ad_execution.heads h USING(job_id,store_id) """
 
 
@@ -79,7 +96,13 @@ async def audit_executor(connection):
 
 def binding(row):
     return Binding(*(row[key] for key in ('store_id','job_id','revision','channel','attempt','dispatch_id',
-                                         'snapshot_sha256','source_asset_id','source_sha256')))
+                                         'snapshot_sha256','source_asset_id','source_sha256','image_job_id','image_revision')),
+                   EnginePin(row['engine_version'],row['engine_package_sha256']))
+
+
+def revision_binding(row):
+    return RevisionBinding(*(row[k] for k in ('store_id','job_id','revision','snapshot_sha256','source_asset_id',
+        'source_sha256','image_job_id','image_revision')),EnginePin(row['engine_version'],row['engine_package_sha256']))
 
 
 def lease(row):
@@ -95,11 +118,11 @@ class ExecutionRepository:
         self.pool, self.db_timeout = pool, db_timeout
 
     @asynccontextmanager
-    async def transaction(self):
+    async def transaction(self,*,isolation='read_committed'):
         try:
             async with asyncio.timeout(self.db_timeout):
                 async with self.pool.acquire(timeout=self.db_timeout) as connection:
-                    async with connection.transaction(isolation='read_committed'):
+                    async with connection.transaction(isolation=isolation):
                         await connection.execute('SET TRANSACTION READ WRITE')
                         await audit_executor(connection)
                         yield connection
@@ -114,15 +137,17 @@ class ExecutionRepository:
             raise ExecutionError('EXECUTOR_NOT_CONFIGURED')
         return row
 
-    async def enqueue(self, store_id, job_id, source_asset_id, source_sha256, budgets, request_key, *, expected_revision=0):
+    async def enqueue(self, store_id, job_id, source_asset_id, source_sha256, budgets, request_key, *, plan, expected_revision=0):
         """Trusted backend command after original-asset authorization; no HTTP route."""
         if any(not isinstance(v, UUID) for v in (store_id,job_id,source_asset_id,request_key)) or type(budgets) is not Budgets:
             raise ExecutionError('INVALID_EXECUTION_INPUT')
         if type(expected_revision) is not int or not 0<=expected_revision<2147483647:
             raise ExecutionError('INVALID_EXECUTION_INPUT')
         digest(source_sha256)
+        if type(plan) is not WorkflowPlan or plan.brief_seconds+plan.image_submit_seconds+plan.post_seconds+budgets.storage_seconds>=budgets.total_seconds:
+            raise ExecutionError('INVALID_STAGE_BUDGETS')
         fingerprint = snapshot_hash(dict(source_asset_id=str(source_asset_id),source_sha256=source_sha256,
-            budgets=asdict(budgets),expected_revision=expected_revision))
+            budgets=asdict(budgets),plan=asdict(plan),expected_revision=expected_revision))
         async with self.transaction() as c:
             control = await self._control(c)
             job = await c.fetchrow('SELECT j.input_snapshot FROM public.ad_jobs j '
@@ -136,6 +161,10 @@ class ExecutionRepository:
                 if existing['request_hash'] != fingerprint:
                     raise ExecutionError('IDEMPOTENCY_CONFLICT')
                 return existing['revision']
+            if not await c.fetchval('SELECT approved FROM ad_execution.engines WHERE version=$1 AND package_sha256=$2',
+                                   plan.engine.version,plan.engine.package_sha256):
+                raise ExecutionError('ENGINE_NOT_APPROVED')
+            prepared=prepare_input(json.loads(job['input_snapshot']))
             pending = await c.fetchval("SELECT count(*) FROM ad_execution.attempts WHERE state IN ('queued','running','unknown')")
             if pending+2>control['max_pending']:
                 raise ExecutionError('QUEUE_FULL')
@@ -143,6 +172,13 @@ class ExecutionRepository:
             if (head['current_revision'] if head else 0) != expected_revision:
                 raise ExecutionError('REVISION_CONFLICT')
             revision = expected_revision+1
+            parent=None
+            image_revision=1
+            if head:
+                old=await c.fetchrow('SELECT image_job_id,image_revision,engine_version,engine_package_sha256 FROM ad_execution.workflows WHERE job_id=$1 AND revision=$2',job_id,expected_revision)
+                if old is None or (old['engine_version'],old['engine_package_sha256'])!=(plan.engine.version,plan.engine.package_sha256):
+                    raise ExecutionError('PINNED_ENGINE_CONFLICT')
+                parent=old['image_job_id']; image_revision=old['image_revision']+1
             if head:
                 await c.execute('UPDATE ad_execution.heads SET current_revision=$2 WHERE job_id=$1',job_id,revision)
                 await c.execute("UPDATE ad_execution.attempts SET state='held',updated_at=clock_timestamp() WHERE job_id=$1 AND state='queued'",job_id)
@@ -156,30 +192,150 @@ class ExecutionRepository:
             for channel in ('sns','landing'):
                 await c.execute('INSERT INTO ad_execution.attempts(job_id,revision,store_id,channel,attempt,dispatch_id,state) '
                     "VALUES($1,$2,$3,$4,1,$5,'queued')",job_id,revision,store_id,channel,uuid4())
+            await c.execute('INSERT INTO ad_execution.workflows(job_id,revision,store_id,image_job_id,image_parent_job_id,image_revision,'
+                'engine_version,engine_package_sha256,brief_seconds,image_submit_seconds,post_seconds,prepared_input,operation_id) '
+                'VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13)',job_id,revision,store_id,uuid4(),parent,image_revision,
+                plan.engine.version,plan.engine.package_sha256,plan.brief_seconds,plan.image_submit_seconds,plan.post_seconds,json.dumps(prepared),uuid4())
             return revision
+
+    async def _sweep(self,c):
+        await c.execute("UPDATE ad_execution.attempts SET state='unknown',lease_token=NULL,updated_at=clock_timestamp() "
+            "WHERE state='running' AND lease_until<=clock_timestamp()")
+        await c.execute("UPDATE ad_execution.workflows SET state='unknown',lease_token=NULL,updated_at=clock_timestamp() "
+            "WHERE state='running' AND lease_until<=clock_timestamp()")
+        await c.execute("UPDATE ad_execution.workflows w SET state='held',updated_at=clock_timestamp() "
+            'FROM ad_execution.runs r,ad_execution.heads h WHERE r.job_id=w.job_id AND r.revision=w.revision '
+            "AND h.job_id=w.job_id AND w.state='queued' AND (w.revision<>h.current_revision OR r.cancel_requested "
+            'OR (r.deadline IS NOT NULL AND r.deadline<=clock_timestamp()) '
+            'OR NOT EXISTS(SELECT 1 FROM public.ad_jobs j JOIN public.store_memberships m ON m.store_id=j.store_id AND m.user_id=j.created_by '
+            'JOIN public.stores s ON s.id=j.store_id WHERE j.id=w.job_id AND m.revoked_at IS NULL AND s.deleted_at IS NULL) '
+            'OR NOT EXISTS(SELECT 1 FROM ad_execution.engines e WHERE e.version=w.engine_version AND e.package_sha256=w.engine_package_sha256 AND e.approved))')
+        await c.execute("UPDATE ad_execution.attempts a SET state='held',updated_at=clock_timestamp() FROM ad_execution.workflows w "
+            "WHERE a.job_id=w.job_id AND a.revision=w.revision AND a.state='queued' AND w.state='held'")
+
+    async def _active(self,c):
+        return await c.fetchval("SELECT (SELECT count(*) FROM ad_execution.attempts WHERE state IN ('running','unknown'))+"
+            "(SELECT count(*) FROM ad_execution.workflows WHERE state IN ('running','unknown'))")
+
+    async def _stage_lease(self,c,row):
+        post_image=None
+        if row['stage']=='post':
+            source=await c.fetchrow(CONTEXT+' WHERE a.dispatch_id=$1',row['post_source_dispatch_id'])
+            result=parse_observation(source['observation'])
+            asset=next(a for a in result.artifacts if a.name=='sns_final')
+            post_image=(binding(source),asset)
+        return StageLease(revision_binding(row),row['stage'],row['operation_id'],row['lease_token'],row['lease_until'],
+            json.loads(row['prepared_input']),json.loads(row['brief_response']) if row['brief_response'] else None,
+            post_image,row['image_parent_job_id'])
+
+    async def claim_stage(self):
+        async with self.transaction() as c:
+            control=await self._control(c)
+            await self._sweep(c)
+            if await self._active(c)>=control['max_active']: return None
+            # No new paid call for an expired/cancelled/superseded workflow or revoked engine.
+            row=await c.fetchrow(WORKFLOW_CONTEXT+" WHERE w.state='queued' AND w.revision=h.current_revision "
+                'AND NOT r.cancel_requested AND (r.deadline IS NULL OR r.deadline>clock_timestamp()) '
+                'AND EXISTS(SELECT 1 FROM public.ad_jobs j JOIN public.store_memberships m ON m.store_id=j.store_id AND m.user_id=j.created_by '
+                'JOIN public.stores s ON s.id=j.store_id WHERE j.id=w.job_id AND m.revoked_at IS NULL AND s.deleted_at IS NULL) '
+                'AND EXISTS(SELECT 1 FROM ad_execution.engines e WHERE e.version=w.engine_version AND e.package_sha256=w.engine_package_sha256 AND e.approved) '
+                "AND (w.stage<>'post' OR EXISTS(SELECT 1 FROM ad_execution.attempts a WHERE a.job_id=w.job_id AND a.revision=w.revision "
+                "AND a.channel='sns' AND a.state='stored')) ORDER BY w.updated_at,w.job_id LIMIT 1 FOR UPDATE OF w SKIP LOCKED")
+            if row is None: return None
+            await c.execute('UPDATE ad_execution.runs SET deadline=COALESCE(deadline,clock_timestamp()+total_seconds*interval \'1 second\') WHERE job_id=$1 AND revision=$2',row['job_id'],row['revision'])
+            seconds=row[{'brief':'brief_seconds','image':'image_submit_seconds','post':'post_seconds'}[row['stage']]]
+            if row['stage']=='post':
+                source=await c.fetchrow(CONTEXT+" WHERE a.job_id=$1 AND a.revision=$2 AND a.channel='sns' AND a.state='stored' ORDER BY a.attempt DESC LIMIT 1",row['job_id'],row['revision'])
+                result=parse_observation(source['observation'])
+                images=[a for a in result.artifacts if a.name=='sns_final']
+                if len(images)!=1:
+                    raise ExecutionError('POST_IMAGE_NOT_AVAILABLE')
+                await c.execute('UPDATE ad_execution.workflows SET post_source_dispatch_id=$3,post_image_sha256=$4 WHERE job_id=$1 AND revision=$2',row['job_id'],row['revision'],source['dispatch_id'],images[0].sha256)
+            await c.execute("UPDATE ad_execution.workflows w SET state='running',lease_token=$3,lease_until=LEAST(r.deadline,"
+                "clock_timestamp()+$4*interval '1 second'),updated_at=clock_timestamp() FROM ad_execution.runs r "
+                'WHERE w.job_id=$1 AND w.revision=$2 AND r.job_id=w.job_id AND r.revision=w.revision',row['job_id'],row['revision'],uuid4(),seconds)
+            return await self._stage_lease(c,await c.fetchrow(WORKFLOW_CONTEXT+' WHERE w.job_id=$1 AND w.revision=$2',row['job_id'],row['revision']))
+
+    async def _locked_stage(self,c,value):
+        row=await c.fetchrow(WORKFLOW_CONTEXT+' WHERE w.job_id=$1 AND w.revision=$2 AND w.operation_id=$3 AND w.lease_token=$4 '
+            "AND w.state='running' AND w.lease_until>clock_timestamp() FOR UPDATE OF w",value.binding.job_id,value.binding.revision,value.operation_id,value.token)
+        if row is None or revision_binding(row)!=value.binding or row['stage']!=value.stage:
+            raise ExecutionError('STALE_STAGE_LEASE')
+        return row
+
+    async def stage_uncertain(self,value):
+        async with self.transaction() as c:
+            await self._locked_stage(c,value)
+            await c.execute("UPDATE ad_execution.workflows SET state='unknown',lease_token=NULL,updated_at=clock_timestamp() WHERE job_id=$1 AND revision=$2",value.binding.job_id,value.binding.revision)
+
+    async def authorize_stage(self,value):
+        """Recheck immediately before a paid call; never retain DB locks across HTTP."""
+        async with self.transaction() as c:
+            row=await self._locked_stage(c,value)
+            allowed=await c.fetchval('SELECT EXISTS(SELECT 1 FROM public.ad_jobs j '
+                'JOIN public.store_memberships m ON m.store_id=j.store_id AND m.user_id=j.created_by '
+                'JOIN public.stores s ON s.id=j.store_id WHERE j.id=$1 AND m.revoked_at IS NULL AND s.deleted_at IS NULL) '
+                'AND EXISTS(SELECT 1 FROM ad_execution.engines e WHERE e.version=$2 AND e.package_sha256=$3 AND e.approved)',
+                value.binding.job_id,value.binding.engine.version,value.binding.engine.package_sha256)
+            allowed=allowed and not row['cancel_requested'] and row['current_revision']==value.binding.revision
+            if not allowed:
+                await c.execute("UPDATE ad_execution.workflows SET state='held',lease_token=NULL,updated_at=clock_timestamp() WHERE job_id=$1 AND revision=$2",value.binding.job_id,value.binding.revision)
+            return bool(allowed)
+
+    async def finish_stage(self,value,result):
+        if type(result) is not StageResult or (result.binding,result.stage,result.operation_id)!=(value.binding,value.stage,value.operation_id):
+            raise ExecutionError('MISBOUND_STAGE_RESULT')
+        response,held=result.validated_response()
+        async with self.transaction() as c:
+            await self._control(c)
+            row=await self._locked_stage(c,value)
+            superseded=row['current_revision']!=value.binding.revision or row['cancel_requested']
+            state='held' if held or superseded else 'queued'
+            stage={'brief':'image','image':'post','post':'post'}[value.stage]
+            if value.stage=='post' and not held and not superseded: state='succeeded'
+            # Fixed column selection from a local enum, never external SQL text.
+            field={'brief':'brief_response','post':'post_response','image':None}[value.stage]
+            extra=(f',{field}=$6::jsonb' if field else ',image_submitted=true')
+            args=[value.binding.job_id,value.binding.revision,stage,state,uuid4()]
+            if field: args.append(json.dumps(response,ensure_ascii=False,allow_nan=False))
+            await c.execute('UPDATE ad_execution.workflows SET stage=$3,state=$4,operation_id=$5,lease_token=NULL,updated_at=clock_timestamp()'+extra+
+                ' WHERE job_id=$1 AND revision=$2',*args)
+            await self._promote(c,value.binding.job_id,value.binding.revision)
+
+    async def reconcile_image_stage(self,job_id,revision):
+        """Only Image has remote lookup. Unknown LLM stages cannot be re-claimed."""
+        async with self.transaction() as c:
+            await self._control(c); await self._sweep(c)
+            row=await c.fetchrow(WORKFLOW_CONTEXT+" WHERE w.job_id=$1 AND w.revision=$2 AND w.stage='image' AND w.state='unknown' FOR UPDATE OF w",job_id,revision)
+            if row is None: raise ExecutionError('STAGE_NOT_RECONCILABLE')
+            await c.execute("UPDATE ad_execution.workflows SET state='running',lease_token=$3,lease_until=clock_timestamp()+image_submit_seconds*interval '1 second' WHERE job_id=$1 AND revision=$2",job_id,revision,uuid4())
+            return await self._stage_lease(c,await c.fetchrow(WORKFLOW_CONTEXT+' WHERE w.job_id=$1 AND w.revision=$2',job_id,revision))
 
     async def claim(self):
         async with self.transaction() as c:
             control = await self._control(c)
             # Unknown remote work still occupies capacity; expiry is not proof of shutdown.
-            await c.execute("UPDATE ad_execution.attempts SET state='unknown',lease_token=NULL,updated_at=clock_timestamp() "
-                "WHERE state='running' AND lease_until<=clock_timestamp()")
+            await self._sweep(c)
             await c.execute("UPDATE ad_execution.attempts a SET state='held',updated_at=clock_timestamp() FROM ad_execution.runs r "
                 "WHERE a.job_id=r.job_id AND a.revision=r.revision AND a.state='queued' AND "
                 "((r.deadline IS NOT NULL AND r.deadline<=clock_timestamp()) OR NOT "+AUTHORIZED+')')
-            active = await c.fetchval("SELECT count(*) FROM ad_execution.attempts WHERE state IN ('running','unknown')")
+            active = await self._active(c)
             if active>=control['max_active']:
                 return None
             row = await c.fetchrow(CONTEXT+' WHERE '+CURRENT+' AND '+AUTHORIZED+
-                " AND a.state='queued' AND NOT r.cancel_requested AND (r.deadline IS NULL OR r.deadline>clock_timestamp()) "
+                " AND a.state='queued' AND NOT r.cancel_requested AND w.image_submitted AND w.state<>'held' "
+                "AND r.deadline-CASE WHEN w.post_response IS NULL THEN w.post_seconds ELSE 0 END*interval '1 second'>clock_timestamp() "
+                'AND (a.attempt=1 OR EXISTS(SELECT 1 FROM ad_execution.engines e WHERE e.version=w.engine_version AND e.package_sha256=w.engine_package_sha256 AND e.approved)) '
                 'ORDER BY a.created_at,a.dispatch_id LIMIT 1 FOR UPDATE OF a SKIP LOCKED')
             if row is None:
                 return None
             await c.execute('UPDATE ad_execution.runs SET deadline=COALESCE(deadline,clock_timestamp()+total_seconds*interval \'1 second\') '
                 'WHERE job_id=$1 AND revision=$2',row['job_id'],row['revision'])
             await c.execute("UPDATE ad_execution.attempts a SET state='running',lease_token=$2,lease_until="
-                "LEAST(r.deadline,clock_timestamp()+(r.generation_seconds+r.storage_seconds)*interval '1 second'),updated_at=clock_timestamp() "
-                'FROM ad_execution.runs r WHERE a.dispatch_id=$1 AND r.job_id=a.job_id AND r.revision=a.revision',row['dispatch_id'],uuid4())
+                "LEAST(r.deadline-CASE WHEN w.post_response IS NULL THEN w.post_seconds ELSE 0 END*interval '1 second',"
+                "clock_timestamp()+(r.generation_seconds+r.storage_seconds)*interval '1 second'),updated_at=clock_timestamp() "
+                'FROM ad_execution.runs r JOIN ad_execution.workflows w USING(job_id,revision,store_id) '
+                'WHERE a.dispatch_id=$1 AND r.job_id=a.job_id AND r.revision=a.revision',row['dispatch_id'],uuid4())
             return lease(await c.fetchrow(CONTEXT+' WHERE a.dispatch_id=$1',row['dispatch_id']))
 
     async def reconcile_claim(self, dispatch_id):
@@ -231,6 +387,15 @@ class ExecutionRepository:
             authorized = await c.fetchval('SELECT '+AUTHORIZED+' FROM ad_execution.attempts a WHERE a.dispatch_id=$1',value.binding.dispatch_id)
             return authorized and not row['cancel_requested'] and row['current_revision']==value.binding.revision
 
+    async def may_retry_dispatch(self,value):
+        async with self.transaction() as c:
+            row=await self._locked(c,value,current=False)
+            allowed=await c.fetchval('SELECT '+AUTHORIZED+' AND EXISTS(SELECT 1 FROM ad_execution.engines e '
+                'WHERE e.version=$2 AND e.package_sha256=$3 AND e.approved) FROM ad_execution.attempts a WHERE a.dispatch_id=$1',
+                value.binding.dispatch_id,value.binding.engine.version,value.binding.engine.package_sha256)
+            return bool(allowed and not row['cancel_requested'] and row['current_revision']==value.binding.revision
+                        and row['workflow_state'] not in ('held','unknown'))
+
     async def hold(self, value):
         async with self.transaction() as c:
             await self._locked(c,value,current=False)
@@ -261,13 +426,21 @@ class ExecutionRepository:
                 raise ExecutionError('UNVERIFIED_STORAGE')
             await c.execute("UPDATE ad_execution.attempts SET state='stored',storage_receipt=$2::jsonb,lease_token=NULL,"
                 'updated_at=clock_timestamp() WHERE dispatch_id=$1',value.binding.dispatch_id,json.dumps(receipts))
+            await self._promote(c,value.binding.job_id,value.binding.revision)
+
+    async def _promote(self,c,job_id,revision):
             await c.execute('UPDATE ad_execution.heads h SET confirmed_revision=$2 WHERE h.job_id=$1 AND h.current_revision=$2 '
                 'AND NOT EXISTS(SELECT 1 FROM ad_execution.runs r WHERE r.job_id=h.job_id AND r.revision=$2 AND r.cancel_requested) '
+                "AND EXISTS(SELECT 1 FROM ad_execution.workflows w JOIN ad_execution.attempts sns ON sns.dispatch_id=w.post_source_dispatch_id "
+                "WHERE w.job_id=h.job_id AND w.revision=$2 AND w.stage='post' AND w.state='succeeded' "
+                "AND w.post_response IS NOT NULL AND sns.state='stored' AND sns.channel='sns' "
+                "AND EXISTS(SELECT 1 FROM jsonb_array_elements(sns.observation->'artifacts') asset "
+                "WHERE asset->>'name'='sns_final' AND asset->>'sha256'=w.post_image_sha256)) "
                 'AND NOT EXISTS(SELECT 1 FROM ad_execution.attempts a WHERE a.job_id=h.job_id AND a.revision=$2 '
                 "AND a.attempt=(SELECT max(b.attempt) FROM ad_execution.attempts b WHERE b.job_id=a.job_id AND b.revision=a.revision AND b.channel=a.channel) AND a.state<>'stored') "
                 'AND EXISTS(SELECT 1 FROM public.ad_jobs j JOIN public.store_memberships m ON m.store_id=j.store_id AND m.user_id=j.created_by '
                 'JOIN public.stores s ON s.id=j.store_id WHERE j.id=h.job_id AND m.revoked_at IS NULL AND s.deleted_at IS NULL)',
-                value.binding.job_id,value.binding.revision)
+                job_id,revision)
 
     async def retry(self, job_id, revision, channel, previous_attempt, request_key):
         if channel not in ('sns','landing') or not isinstance(request_key, UUID) or type(previous_attempt) is not int:
@@ -285,6 +458,7 @@ class ExecutionRepository:
                 return replay['attempt']
             run = await c.fetchrow('SELECT max_attempts,deadline,cancel_requested,deadline>clock_timestamp() AS in_time FROM ad_execution.runs WHERE job_id=$1 AND revision=$2',job_id,revision)
             if (row['attempt']!=previous_attempt or row['state']!='failed' or not row['retry_safe']
+                    or row['workflow_state'] in ('held','unknown')
                     or previous_attempt>=run['max_attempts'] or run['cancel_requested'] or not run['in_time']):
                 raise ExecutionError('RETRY_NOT_CONFIRMED_SAFE')
             if await c.fetchval("SELECT count(*) FROM ad_execution.attempts WHERE state IN ('queued','running','unknown')")>=control['max_pending']:
@@ -306,3 +480,52 @@ class ExecutionRepository:
             head = await c.fetchrow('SELECT job_id,store_id,current_revision,confirmed_revision FROM ad_execution.heads WHERE job_id=$1',job_id)
             rows = await c.fetch(CONTEXT+' WHERE a.job_id=$1 ORDER BY a.revision,a.channel,a.attempt',job_id)
             return dict(head) if head else None, [dict(r) for r in rows]
+
+    async def workflow_status(self,job_id,revision):
+        async with self.transaction() as c:
+            row=await c.fetchrow(WORKFLOW_CONTEXT+' WHERE w.job_id=$1 AND w.revision=$2',job_id,revision)
+            return dict(row) if row else None
+
+    async def owner_status(self,actor,store_id,job_id):
+        """Future owner DTO projection only; no new HTTP route or polling policy."""
+        if any(not isinstance(v,UUID) for v in (actor,store_id,job_id)):
+            raise ExecutionError('JOB_NOT_AUTHORIZED')
+        async with self.transaction(isolation='repeatable_read') as c:
+            permitted=await c.fetchrow('SELECT j.state,j.version FROM public.ad_jobs j JOIN public.store_memberships m '
+                'ON m.store_id=j.store_id JOIN public.stores s ON s.id=j.store_id '
+                'WHERE j.id=$1 AND j.store_id=$2 AND m.user_id=$3 AND m.revoked_at IS NULL AND s.deleted_at IS NULL',job_id,store_id,actor)
+            if permitted is None: raise ExecutionError('JOB_NOT_AUTHORIZED')
+            head=await c.fetchrow('SELECT current_revision,confirmed_revision FROM ad_execution.heads WHERE job_id=$1',job_id)
+            if head is None: return None
+            current=await c.fetchrow(WORKFLOW_CONTEXT+' WHERE w.job_id=$1 AND w.revision=$2',job_id,head['current_revision'])
+            rows=await c.fetch(CONTEXT+' WHERE a.job_id=$1 AND '+CURRENT+' ORDER BY a.channel',job_id)
+            run=await c.fetchrow('SELECT max_attempts,deadline>clock_timestamp() AS in_time FROM ad_execution.runs WHERE job_id=$1 AND revision=$2',job_id,head['current_revision'])
+            channels=[]
+            for row in rows:
+                can_retry=(row['state']=='failed' and row['retry_safe'] and row['attempt']<run['max_attempts']
+                    and run['in_time'] and not current['cancel_requested'] and current['state'] not in ('held','unknown'))
+                channels.append(dict(channel=row['channel'],state=row['state'],attempt=row['attempt'],
+                    reason_code='RESULT_CONFIRMATION_PENDING' if row['state']=='unknown'
+                        else 'CHANNEL_FAILED' if row['state']=='failed' else 'REVIEW_REQUIRED' if row['state']=='held' else None,
+                    allowed_actions=['retry'] if can_retry else []))
+            confirmed=None
+            if head['confirmed_revision'] is not None:
+                saved=await c.fetchrow('SELECT post_response FROM ad_execution.workflows WHERE job_id=$1 AND revision=$2',job_id,head['confirmed_revision'])
+                if saved and saved['post_response']:
+                    content=json.loads(saved['post_response'])['content']
+                    confirmed=dict(revision=head['confirmed_revision'],**{key:content[key]
+                        for key in ('instagram_caption','landing_intro','hashtags')})
+            reason=('RESULT_CONFIRMATION_PENDING' if current['state']=='unknown'
+                    else 'REVIEW_REQUIRED' if current['state']=='held' else None)
+            states={item['state'] for item in channels}
+            execution_state=('stored' if head['confirmed_revision']==head['current_revision']
+                else 'unknown' if current['state']=='unknown' or 'unknown' in states
+                else 'held' if current['state']=='held'
+                else 'partial' if 'stored' in states and states & {'failed','held','cancelled'}
+                else 'cancelled' if states=={'cancelled'} else 'processing')
+            if execution_state=='unknown': reason='RESULT_CONFIRMATION_PENDING'
+            return dict(current_revision=head['current_revision'],confirmed_revision=head['confirmed_revision'],
+                admission_state=permitted['state'],admission_version=permitted['version'],
+                stage=current['stage'],state=execution_state,workflow_state=current['state'],cancel_requested=current['cancel_requested'],
+                reason_code=reason,channels=channels,confirmed_result=confirmed,
+                allowed_actions=['cancel'] if current['state'] in ('queued','running','unknown') and not current['cancel_requested'] else [])

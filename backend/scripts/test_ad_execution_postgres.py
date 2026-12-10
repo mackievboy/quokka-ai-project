@@ -1,4 +1,4 @@
-"""Fresh localhost TLS DB only, synthetic producers and MockTransport R2 only."""
+"""Localhost TLS only: revision-wide LLM/Image stages, Mock R2, real restricted SQL."""
 import asyncio
 from dataclasses import replace
 from datetime import datetime,timedelta,timezone
@@ -13,37 +13,66 @@ import test_owner_ad_jobs_postgres as owner_checks
 
 from app.core.owner_database import OwnerDatabase
 from app.services.ad_jobs_sql import OwnerRepository
-from app.services.ad_execution import Artifact,Budgets,ExecutionError,Observation
-from app.services.ad_execution_sql import ExecutionRepository,audit_executor
+from app.services.ad_execution import (Artifact,Budgets,EnginePin,ExecutionError,Observation,
+    StageResult,WorkflowPlan,prepare_input)
+from app.services.ad_execution_sql import ExecutionRepository
 from app.services.pipeline import ExecutionWorker
 from app.services.storage import R2PrivateStore,WriteCredentials
+from test_ad_execution import BRIEF_RESPONSE,POST_RESPONSE
 
 launcher=owner_checks.launcher
 BODY=b'synthetic-advertisement-asset'
 SHA=hashlib.sha256(BODY).hexdigest()
-BUDGET=Budgets(120,30,20,2)
+BUDGET=Budgets(300,30,20,2)
+PLAN=WorkflowPlan(EnginePin('X-024',SHA),15,10,20)
 
 
 async def rejects(operation,code):
-    try: await operation
+    try:
+        await operation
     except ExecutionError as error:
         assert error.code==code,(error.code,code)
-    else: raise AssertionError('Expected execution rejection did not occur')
+    else:
+        raise AssertionError('Expected execution rejection did not occur: '+code)
 
 
 class Producer:
     def __init__(self):
-        self.rendered=[]; self.lookups=[]; self.outcomes={}; self.fail_after_render=False
+        self.calls=[]; self.outcomes={}; self.loss=None; self.post_issues=False
+    def stage_result(self,value,response):
+        return StageResult(value.binding,value.stage,value.operation_id,response)
+    async def brief(self,value,remaining):
+        self.calls.append(('brief',value.binding.job_id,value.binding.revision))
+        if self.loss=='brief': raise TimeoutError('synthetic lost Brief')
+        return self.stage_result(value,BRIEF_RESPONSE)
+    async def submit_image(self,value,remaining):
+        assert value.brief_response==BRIEF_RESPONSE
+        self.calls.append(('image',value.binding.job_id,value.binding.image_job_id))
+        if self.loss=='image': raise TimeoutError('synthetic lost Image acceptance')
+        return self.stage_result(value,{'accepted':True})
+    async def lookup_image(self,value,remaining):
+        self.calls.append(('image_lookup',value.binding.job_id,value.binding.image_job_id))
+        return self.stage_result(value,{'accepted':True})
+    async def post(self,value,body,remaining):
+        assert body==BODY and value.brief_response==BRIEF_RESPONSE
+        self.calls.append(('post',value.binding.job_id,value.binding.revision))
+        if self.loss=='post': raise TimeoutError('synthetic lost Post')
+        response=json.loads(json.dumps(POST_RESPONSE))
+        if self.post_issues:
+            response['issues']=[{'field':'image_read.lettering','code':'IMAGE_UNSUPPORTED_CLAIM'}]
+        return self.stage_result(value,response)
     def result(self,binding):
-        outcome=self.outcomes.get((binding.revision,binding.channel,binding.attempt),'rendered')
+        outcome=self.outcomes.get((binding.job_id,binding.revision,binding.channel,binding.attempt),'rendered')
+        name='sns_final' if binding.channel=='sns' else 'landing_image'
         return Observation(binding,outcome,UUID(int=7),
-            (Artifact('primary','image/jpeg',len(BODY),SHA),) if outcome=='rendered' else (), outcome=='failed')
-    async def render(self,binding,remaining):
-        self.rendered.append(binding)
-        if self.fail_after_render: raise TimeoutError('synthetic lost provider reply')
+            (Artifact(name,'image/jpeg',len(BODY),SHA),) if outcome=='rendered' else (),
+            outcome=='failed',datetime.now(timezone.utc))
+    async def lookup_channel(self,binding,remaining):
+        self.calls.append(('channel_lookup',binding.job_id,binding.dispatch_id))
         return self.result(binding)
-    async def lookup(self,binding,remaining):
-        self.lookups.append(binding)
+    async def retry_channel(self,binding,remaining):
+        assert binding.attempt>1
+        self.calls.append(('channel_retry',binding.job_id,binding.dispatch_id))
         return self.result(binding)
     async def fetch(self,binding,artifact,remaining):
         return BODY,'image/jpeg'
@@ -56,160 +85,258 @@ async def run(port,password,certificate):
     admin=await asyncpg.connect(user='postgres',**options)
     pools=[]
     try:
-        migration=(launcher.ROOT/'supabase/migrations/202612100001_ad_execution_candidate.sql').read_text(encoding='utf-8')
-        try: await admin.execute(migration.replace('COMMIT;','SELECT 1/0; COMMIT;'))
-        except asyncpg.DivisionByZeroError: await admin.execute('ROLLBACK')
-        else: raise AssertionError('Injected migration failure did not roll back')
-        assert not await admin.fetchval("SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='ad_execution')")
-        await admin.execute(migration)
+        for name,absent in (
+            ('202612100001_ad_execution_candidate.sql','ad_execution.heads'),
+            ('202612100002_ad_revision_workflow.sql','ad_execution.workflows')):
+            migration=(launcher.ROOT/'supabase/migrations'/name).read_text(encoding='utf-8')
+            try:
+                await admin.execute(migration.replace('COMMIT;','SELECT 1/0; COMMIT;'))
+            except asyncpg.DivisionByZeroError:
+                await admin.execute('ROLLBACK')
+            else:
+                raise AssertionError('Injected migration failure did not roll back')
+            assert await admin.fetchval('SELECT to_regclass($1)',absent) is None
+            await admin.execute(migration)
         await admin.execute("ALTER ROLE quokka_ad_executor_login PASSWORD '"+password+"'")
         async def make_pool(user):
-            pool=await asyncpg.create_pool(user=user,min_size=0,max_size=3,**options)
-            pools.append(pool); return pool
+            pool=await asyncpg.create_pool(user=user,min_size=0,max_size=4,**options)
+            pools.append(pool)
+            return pool
         owner_pool=await make_pool('quokka_owner_api_login')
         executor_pool=await make_pool('quokka_ad_executor_login')
-        owner=OwnerRepository(OwnerDatabase(owner_pool))
         repo=ExecutionRepository(executor_pool)
-        await rejects(repo.claim(),'EXECUTOR_NOT_CONFIGURED')
-        await admin.execute('INSERT INTO ad_execution.control(id,max_active,max_pending) VALUES(true,1,30)')
-        async def new_job(label):
-            job,_=await owner.submit(owner_checks.A,owner_checks.STORE,'execution-test-'+label,owner_checks.VALUES)
-            return UUID(job.id)
-        job=await new_job('initial')
-        source=uuid4(); key=uuid4()
-        assert await repo.enqueue(owner_checks.STORE,job,source,SHA,BUDGET,key)==1
-        assert await repo.enqueue(owner_checks.STORE,job,source,SHA,BUDGET,key)==1
-        await rejects(repo.enqueue(owner_checks.STORE,job,source,'a'*64,BUDGET,key),'IDEMPOTENCY_CONFLICT')
-        await rejects(repo.enqueue(owner_checks.OTHER,job,source,SHA,BUDGET,uuid4()),'JOB_NOT_AUTHORIZED')
-        pair=await asyncio.gather(repo.claim(),repo.claim())
-        claimed=next(v for v in pair if v)
-        assert sum(v is not None for v in pair)==1
-        await admin.execute("UPDATE ad_execution.attempts SET lease_until=clock_timestamp()-interval '1 second' WHERE dispatch_id=$1",claimed.binding.dispatch_id)
-        assert await repo.claim() is None  # unknown still uses active budget
-        await rejects(repo.observe(claimed,Observation(claimed.binding,'failed',uuid4(),retry_safe=True)),'STALE_LEASE')
-        assert (await repo.status(job))[1][0]['state'] in ('queued','unknown')
-        print('PASS: rollback, opt-in limits, immutable snapshot, enqueue replay/conflict, concurrent single claim, expired lease not requeued',flush=True)
+        await rejects(repo.claim_stage(),'EXECUTOR_NOT_CONFIGURED')
+        await admin.execute('INSERT INTO ad_execution.control(id,max_active,max_pending) VALUES(true,2,100)')
+        await admin.execute('INSERT INTO ad_execution.engines(version,package_sha256,approved) VALUES($1,$2,true)',PLAN.engine.version,SHA)
+        # Only this new temporary DB's synthetic source fixtures are prepared.
+        await admin.execute("UPDATE public.menus SET name='Synthetic menu',is_sold_out=false WHERE store_id=$1",owner_checks.STORE)
+        await admin.execute("UPDATE public.business_sessions SET place_name='Synthetic square' WHERE id=$1",UUID(owner_checks.SESSION))
+        owner=OwnerRepository(OwnerDatabase(owner_pool),ad_input_preflight=prepare_input)
+        source=uuid4()
+        async def job(label):
+            item,_=await owner.submit(owner_checks.A,owner_checks.STORE,'revision-test-'+label,owner_checks.VALUES)
+            return UUID(item.id)
+        async def enqueue(identity,revision=0,request=None,plan=PLAN):
+            return await repo.enqueue(owner_checks.STORE,identity,source,SHA,BUDGET,request or uuid4(),
+                                      plan=plan,expected_revision=revision)
+        async def drain(worker):
+            for _ in range(16):
+                if not await worker.run_once(): return
+            raise AssertionError('Unexpected unbounded worker activity')
+        async def isolate(identity):
+            # Test-only separation of fault scenarios. No production reset command exists.
+            await admin.execute("UPDATE ad_execution.workflows SET state='held',lease_token=NULL WHERE job_id=$1",identity)
+            await admin.execute("UPDATE ad_execution.attempts SET state='held',retry_safe=false,lease_token=NULL WHERE job_id=$1 AND state<>'stored'",identity)
 
         producer=Producer(); objects={}; requests=[]
-        async def credentials(object_key,remaining):
-            return WriteCredentials(object_key,'SYNTHETIC_ACCESS','SYNTHETIC_SECRET','SYNTHETIC_SESSION',datetime.now(timezone.utc)+timedelta(minutes=5))
+        async def credentials(key,remaining):
+            return WriteCredentials(key,'SYNTHETIC_ACCESS','SYNTHETIC_SECRET','SYNTHETIC_SESSION',
+                                    datetime.now(timezone.utc)+timedelta(minutes=5))
         async def r2(request):
             requests.append(request.method)
             if request.method=='PUT':
                 assert request.headers['if-none-match']=='*'
                 if request.url.path in objects: return httpx.Response(412)
-                objects[request.url.path]=request.content
-                # Every PUT response is deliberately lost; verification must use GET.
+                objects[request.url.path]=(request.content,request.headers['content-type'])
                 raise httpx.ReadError('synthetic lost PUT reply',request=request)
             content=objects.get(request.url.path)
-            return httpx.Response(404) if content is None else httpx.Response(200,content=content,headers={'content-type':'image/jpeg'})
+            return httpx.Response(404) if content is None else httpx.Response(200,content=content[0],headers={'content-type':content[1]})
         async with R2PrivateStore('https://'+'a'*32+'.r2.cloudflarestorage.com','private-test',credentials,
                 max_bytes=1024,transport=httpx.MockTransport(r2)) as storage:
-            # New pool/repository represents restart. No model call during reconciliation.
+            worker=ExecutionWorker(repo,producer,storage)
+            identity=await job('initial')
+            key=uuid4()
+            assert await enqueue(identity,request=key)==1
+            assert await enqueue(identity,request=key)==1
+            await rejects(repo.enqueue(owner_checks.STORE,identity,source,'a'*64,BUDGET,key,plan=PLAN),'IDEMPOTENCY_CONFLICT')
+            bad=WorkflowPlan(EnginePin('unapproved','b'*64),15,10,20)
+            await rejects(enqueue(await job('unapproved'),plan=bad),'ENGINE_NOT_APPROVED')
+            assert await repo.claim() is None  # no channel work before Brief + one Image submission
+            pair=await asyncio.gather(repo.claim_stage(),repo.claim_stage())
+            first=next(v for v in pair if v)
+            assert sum(v is not None for v in pair)==1 and first.stage=='brief'
+            await worker._stage(first)
+            saved=await repo.workflow_status(identity,1)
+            assert json.loads(saved['brief_response'])==BRIEF_RESPONSE
+            assert await worker.run_once()  # exactly one common Image POST
+            pair=await asyncio.gather(repo.claim(),repo.claim())
+            assert all(pair) and {v.binding.channel for v in pair}=={'sns','landing'}
+            assert pair[0].binding.image_job_id==pair[1].binding.image_job_id
+            await asyncio.gather(*(worker._execute(v,reconcile=False) for v in pair))
+            head,_=await repo.status(identity)
+            assert head['confirmed_revision'] is None  # two stored images are insufficient
+            assert await worker.run_once()  # one Post
+            head,rows=await repo.status(identity)
+            assert head['confirmed_revision']==1 and {r['state'] for r in rows}=={'stored'}
+            assert [x[0] for x in producer.calls].count('brief')==1
+            assert [x[0] for x in producer.calls].count('image')==1
+            assert [x[0] for x in producer.calls].count('post')==1
+            assert requests.count('PUT')==2 and requests.count('GET')==4
+            print('PASS: migrations rollback, approved pin, one concurrent Brief/Image, shared Image ID, text required for confirmation, authenticated GET receipts',flush=True)
+
+            # Landing retry shares saved Brief/Post and the same Image job.
+            await enqueue(identity,1)
+            producer.outcomes[(identity,2,'landing',1)]='failed'
+            await drain(worker)
+            head,rows=await repo.status(identity)
+            assert head['confirmed_revision']==1
+            wf=await repo.workflow_status(identity,2)
+            saved_post=wf['post_response']; saved_image=wf['image_job_id']
+            assert saved_post is not None
+            post_count=len([x for x in producer.calls if x[0]=='post'])
+            retry_key=uuid4()
+            assert await repo.retry(identity,2,'landing',1,retry_key)==2
+            assert await repo.retry(identity,2,'landing',1,retry_key)==2
+            await drain(worker)
+            head,rows=await repo.status(identity)
+            assert head['confirmed_revision']==2
+            wf=await repo.workflow_status(identity,2)
+            assert wf['post_response']==saved_post and wf['image_job_id']==saved_image
+            assert len([x for x in producer.calls if x[0]=='post'])==post_count
+            assert len([x for x in producer.calls if x[0]=='channel_retry'])==1
+            view=await repo.owner_status(owner_checks.C,owner_checks.STORE,identity)
+            assert view['admission_state']=='accepted' and view['admission_version']==0
+            assert view['state']=='stored' and view['confirmed_result']['revision']==2
+            assert all(key not in json.dumps(view) for key in ('dispatch_id','lease_token','object_key','image_read','brief_response'))
+            await rejects(repo.owner_status(owner_checks.B,owner_checks.STORE,identity),'JOB_NOT_AUTHORIZED')
+            print('PASS: failed-channel-only retry has stable idempotency, preserves saved copy and successful SNS without another Image job',flush=True)
+
+            # Default registry change does not change an existing pinned engine.
+            await admin.execute('INSERT INTO ad_execution.engines(version,package_sha256,approved) VALUES($1,$2,true)','X-025','b'*64)
+            await rejects(enqueue(identity,2,plan=WorkflowPlan(EnginePin('X-025','b'*64),15,10,20)),'PINNED_ENGINE_CONFLICT')
+            await enqueue(identity,2)
+            producer.post_issues=True
+            await drain(worker)
+            assert (await repo.status(identity))[0]['confirmed_revision']==2
+            wf=await repo.workflow_status(identity,3)
+            assert wf['state']=='held' and json.loads(wf['post_response'])['issues']
+            view=await repo.owner_status(owner_checks.A,owner_checks.STORE,identity)
+            assert view['state']=='held' and view['confirmed_result']['revision']==2
+            producer.post_issues=False
+            print('PASS: engine package remains pinned; held Post and image facts never replace previous confirmed revision',flush=True)
+
+            lost_image=await job('image-loss'); await enqueue(lost_image)
+            await worker.run_once()
+            producer.loss='image'
+            await rejects(worker.run_once(),'EXECUTION_NEEDS_RECONCILIATION')
+            submitted=(await repo.workflow_status(lost_image,1))['image_job_id']
+            producer.loss=None
+            # A new repository/pool simulates process restart.
             await executor_pool.close()
             executor_pool=await make_pool('quokka_ad_executor_login')
-            repo=ExecutionRepository(executor_pool)
-            worker=ExecutionWorker(repo,producer,storage)
-            await worker.reconcile(claimed.binding.dispatch_id)
-            assert len(producer.lookups)==1 and not producer.rendered
-            assert await worker.run_once()
-            head,rows=await repo.status(job)
-            assert head['confirmed_revision']==1 and {r['state'] for r in rows}=={'stored'}
-            assert requests.count('PUT')==2 and requests.count('GET')==4
-            assert all(json.loads(r['storage_receipt'])[0]['sha256']==SHA for r in rows)
-            print('PASS: restart uses same dispatch lookup, lost PUT resolved by GET, both channels verified before reference commit',flush=True)
+            repo=ExecutionRepository(executor_pool); worker=ExecutionWorker(repo,producer,storage)
+            await worker.reconcile_image(lost_image,1)
+            assert (await repo.workflow_status(lost_image,1))['image_job_id']==submitted
+            await drain(worker)
+            assert len([x for x in producer.calls if x[0]=='image' and x[1]==lost_image])==1
+            assert len([x for x in producer.calls if x[0]=='image_lookup' and x[1]==lost_image])==1
+            assert (await repo.status(lost_image))[0]['confirmed_revision']==1
+            print('PASS: lost Image submission reply and restart use the same remote ID lookup, never another POST or Brief',flush=True)
 
-            # Revision 2 keeps the confirmed revision 1 until BOTH new channels succeed.
-            await repo.enqueue(owner_checks.STORE,job,source,SHA,BUDGET,uuid4(),expected_revision=1)
-            producer.outcomes[(2,'sns',1)]='failed'
+            for phase in ('brief','post'):
+                lost=await job('llm-loss-'+phase); await enqueue(lost)
+                if phase=='post':
+                    await worker.run_once(); await worker.run_once()
+                    sns=await repo.claim()
+                    assert sns.binding.channel=='sns'
+                    await worker._execute(sns,reconcile=False)
+                producer.loss=phase
+                await rejects(worker.run_once(),'EXECUTION_NEEDS_RECONCILIATION')
+                producer.loss=None
+                wf=await repo.workflow_status(lost,1)
+                assert wf['stage']==phase and wf['state']=='unknown'
+                view=await repo.owner_status(owner_checks.A,owner_checks.STORE,lost)
+                assert view['state']=='unknown' and view['reason_code']=='RESULT_CONFIRMATION_PENDING'
+                await rejects(repo.reconcile_image_stage(lost,1),'STAGE_NOT_RECONCILABLE')
+                assert await repo.claim_stage() is None
+                assert len([x for x in producer.calls if x[0]==phase and x[1]==lost])==1
+                assert (await repo.status(lost))[0]['confirmed_revision'] is None
+                await isolate(lost)
+            print('PASS: synchronous Brief/Post loss remains unknown with durable prior outputs and no fictitious lookup/automatic re-call',flush=True)
+
+            stale=await job('stale'); await enqueue(stale)
             await worker.run_once(); await worker.run_once()
-            head,rows=await repo.status(job)
-            assert head['confirmed_revision']==1
-            sns=next(r for r in rows if r['revision']==2 and r['channel']=='sns')
-            landing=next(r for r in rows if r['revision']==2 and r['channel']=='landing')
-            assert sns['retry_safe'] and landing['state']=='stored'
-            retry_key=uuid4()
-            assert await repo.retry(job,2,'sns',1,retry_key)==2
-            assert await repo.retry(job,2,'sns',1,retry_key)==2
-            await rejects(repo.retry(job,2,'sns',1,uuid4()),'RETRY_NOT_CONFIRMED_SAFE')
-            before=len([b for b in producer.rendered if b.channel=='landing'])
-            await worker.run_once()
-            assert (await repo.status(job))[0]['confirmed_revision']==2
-            assert len([b for b in producer.rendered if b.channel=='landing'])==before
-            print('PASS: partial success retains confirmed revision, channel-only bounded retry, repeated retry key creates one attempt',flush=True)
+            previous=await repo.claim()
+            await enqueue(stale,1)
+            await worker._execute(previous,reconcile=False)
+            head,rows=await repo.status(stale)
+            assert head['current_revision']==2 and head['confirmed_revision'] is None
+            assert next(r for r in rows if r['dispatch_id']==previous.binding.dispatch_id)['state']=='held'
+            await isolate(stale)
 
-            # A late result cannot replace a newer requested revision.
-            await repo.enqueue(owner_checks.STORE,job,source,SHA,BUDGET,uuid4(),expected_revision=2)
-            old=await repo.claim()
-            await repo.enqueue(owner_checks.STORE,job,source,SHA,BUDGET,uuid4(),expected_revision=3)
-            await worker._execute(old,reconcile=False)
-            head,rows=await repo.status(job)
-            assert head['current_revision']==4 and head['confirmed_revision']==2
-            old_row=next(r for r in rows if r['dispatch_id']==old.binding.dispatch_id)
-            assert old_row['state']=='held' and old_row['observation']
-            # Cancellation request is distinct from a terminal provider acknowledgement.
-            current=await repo.claim()
-            await repo.cancel(job,4)
-            await repo.uncertain(current)
-            producer.outcomes[(4,current.binding.channel,1)]='cancelled'
-            await worker.reconcile(current.binding.dispatch_id)
-            head,rows=await repo.status(job)
-            assert head['confirmed_revision']==2
-            assert all(r['state']=='cancelled' for r in rows if r['revision']==4)
-            print('PASS: superseded late output is retained without promotion, cancellation intent and terminal evidence separated',flush=True)
+            cancelled=await job('cancel'); await enqueue(cancelled)
+            await worker.run_once(); await worker.run_once()
+            active=await repo.claim()
+            await repo.cancel(cancelled,1)
+            await repo.uncertain(active)
+            wrong=replace(active.binding,image_revision=active.binding.image_revision+1)
+            check=await repo.reconcile_claim(active.binding.dispatch_id)
+            await rejects(repo.observe(check,Observation(wrong,'cancelled',uuid4(),observed_at=datetime.now(timezone.utc))),'MISBOUND_OBSERVATION')
+            await repo.uncertain(check)
+            producer.outcomes[(cancelled,1,active.binding.channel,1)]='cancelled'
+            await worker.reconcile(active.binding.dispatch_id)
+            assert (await repo.status(cancelled))[0]['confirmed_revision'] is None
+            assert next(r for r in (await repo.status(cancelled))[1] if r['dispatch_id']==active.binding.dispatch_id)['state']=='cancelled'
+            await isolate(cancelled)
+            print('PASS: late revision cannot promote; cancellation terminal evidence binds Image/revision/channel/attempt/dispatch and time',flush=True)
 
-            await admin.execute('UPDATE ad_execution.control SET max_active=2')
-            concurrent_job=await new_job('parallel-completion')
-            await repo.enqueue(owner_checks.STORE,concurrent_job,source,SHA,BUDGET,uuid4())
-            parallel=await asyncio.gather(worker.run_once(),worker.run_once())
-            assert parallel==[True,True]
-            assert (await repo.status(concurrent_job))[0]['confirmed_revision']==1
-            assert await admin.fetchval('SELECT count(*) FROM ad_execution.events e JOIN ad_execution.attempts a '
-                'USING(dispatch_id) WHERE a.job_id=$1',concurrent_job)>=6
-            await owner_checks.denied(admin,'DELETE FROM ad_execution.events',error_type=asyncpg.RaiseError)
-            await admin.execute('UPDATE ad_execution.control SET max_active=1')
-            print('PASS: simultaneous channel completion commits one consistent reference and retains immutable events',flush=True)
+            expired=await job('lease'); await enqueue(expired)
+            stage=await repo.claim_stage()
+            await admin.execute("UPDATE ad_execution.workflows SET lease_until=clock_timestamp()-interval '1 second' WHERE job_id=$1",expired)
+            assert await repo.claim_stage() is None
+            await rejects(repo.finish_stage(stage,producer.stage_result(stage,BRIEF_RESPONSE)),'STALE_STAGE_LEASE')
+            assert (await repo.workflow_status(expired,1))['state']=='unknown'
+            await isolate(expired)
 
-            # Expired generation deadline is NOT extended by a retry or reconciliation.
-            deadline_job=await new_job('deadline')
-            await repo.enqueue(owner_checks.STORE,deadline_job,source,SHA,BUDGET,uuid4())
-            lost=await repo.claim()
-            await repo.uncertain(lost)
-            await admin.execute("UPDATE ad_execution.runs SET deadline=clock_timestamp()-interval '1 second' WHERE job_id=$1",deadline_job)
-            puts=requests.count('PUT')
-            await rejects(worker.reconcile(lost.binding.dispatch_id),'EXECUTION_NEEDS_RECONCILIATION')
-            assert requests.count('PUT')==puts
-            assert (await repo.status(deadline_job))[0]['confirmed_revision'] is None
-            # An administrator/test-only state change isolates the remaining test scenario.
-            # Production never releases unknown slots without evidence; no public reset command exists.
-            await admin.execute("UPDATE ad_execution.attempts SET state='held' WHERE job_id=$1",deadline_job)
-
-            revoked=await new_job('revoked')
-            await repo.enqueue(owner_checks.STORE,revoked,source,SHA,BUDGET,uuid4())
-            await admin.execute('UPDATE public.store_memberships SET revoked_at=now() WHERE store_id=$1 AND user_id=$2',owner_checks.STORE,owner_checks.A)
+            deadline_job=await job('post-reserve'); await enqueue(deadline_job)
+            await worker.run_once(); await worker.run_once()
+            await admin.execute("UPDATE ad_execution.runs SET deadline=clock_timestamp()+interval '10 seconds' WHERE job_id=$1",deadline_job)
+            # Post's 20s reservation prevents Image/channel work consuming the final budget.
             assert await repo.claim() is None
-            await rejects(repo.enqueue(owner_checks.STORE,job,source,SHA,BUDGET,key),'JOB_NOT_AUTHORIZED')
-            await admin.execute('UPDATE public.store_memberships SET revoked_at=NULL WHERE store_id=$1 AND user_id=$2',owner_checks.STORE,owner_checks.A)
-            print('PASS: expired total budget permits no PUT or generation replay, revoked submitter blocks enqueue/start',flush=True)
+            await isolate(deadline_job)
+            print('PASS: stage expiry never requeues a model call; channel budgets reserve time for revision-wide Post',flush=True)
 
-        # New executor cannot mutate source/admission/membership or delete histories.
-        async with repo.transaction() as connection:
-            for sql in ('UPDATE public.ad_jobs SET state=\'failed\'', 'DELETE FROM ad_execution.events',
-                        'UPDATE public.store_memberships SET revoked_at=NULL', 'SELECT * FROM auth.users',
-                        "UPDATE ad_execution.runs SET source_sha256='"+'a'*64+"'", 'DELETE FROM ad_execution.attempts'):
-                await owner_checks.denied(connection,sql)
-        # Existing #66 owner/worker audits still pass; these accounts cannot read executor data.
-        for role,old_worker in (('quokka_owner_api_login',False),('quokka_ad_job_worker_login',True)):
+            blocked=await job('pin-withdrawn-after-claim'); await enqueue(blocked)
+            claimed=await repo.claim_stage()
+            calls=len(producer.calls)
+            await admin.execute('UPDATE ad_execution.engines SET approved=false WHERE version=$1',PLAN.engine.version)
+            await worker._stage(claimed)
+            assert len(producer.calls)==calls and (await repo.workflow_status(blocked,1))['state']=='held'
+            await admin.execute('UPDATE ad_execution.engines SET approved=true WHERE version=$1',PLAN.engine.version)
+            await isolate(blocked)
+
+            # The opt-in admission hook rejects known incompatible inputs before INSERT/202.
+            bad_values=owner_checks.JobCreate(**{**owner_checks.VALUES.model_dump(),'mood':'x'*21})
+            await owner_checks.missing(owner.submit(owner_checks.A,owner_checks.STORE,'revision-preflight-invalid',bad_values),'INVALID_SELECTION')
+            assert not await admin.fetchval("SELECT EXISTS(SELECT 1 FROM public.ad_jobs WHERE idempotency_key='revision-preflight-invalid')")
+
+            revoked=await job('revoked'); await enqueue(revoked)
+            await admin.execute('UPDATE public.store_memberships SET revoked_at=now() WHERE store_id=$1 AND user_id=$2',owner_checks.STORE,owner_checks.A)
+            assert await repo.claim_stage() is None and await repo.claim() is None
+            await rejects(enqueue(identity,request=key),'JOB_NOT_AUTHORIZED')
+            await rejects(repo.owner_status(owner_checks.A,owner_checks.STORE,identity),'JOB_NOT_AUTHORIZED')
+            await admin.execute('UPDATE public.store_memberships SET revoked_at=NULL WHERE store_id=$1 AND user_id=$2',owner_checks.STORE,owner_checks.A)
+            await isolate(revoked)
+
+        async with repo.transaction() as c:
+            for sql in ("UPDATE public.ad_jobs SET state='failed'","DELETE FROM ad_execution.events",
+                        "DELETE FROM ad_execution.workflow_events","UPDATE ad_execution.engines SET approved=true",
+                        "UPDATE ad_execution.workflows SET engine_version='X-025'","SELECT * FROM auth.users"):
+                await owner_checks.denied(c,sql)
+        await owner_checks.denied(admin,'DELETE FROM ad_execution.workflow_events',error_type=asyncpg.RaiseError)
+        await owner_checks.denied(admin,"UPDATE ad_execution.workflows SET brief_response='{}' WHERE brief_response IS NOT NULL",error_type=asyncpg.RaiseError)
+        for role,is_worker in (('quokka_owner_api_login',False),('quokka_ad_job_worker_login',True)):
             pool=await make_pool(role)
-            async with OwnerDatabase(pool,worker=old_worker).transaction(None if old_worker else owner_checks.A) as c:
-                await owner_checks.denied(c,'SELECT job_id FROM ad_execution.heads')
+            async with OwnerDatabase(pool,worker=is_worker).transaction(None if is_worker else owner_checks.A) as c:
+                await owner_checks.denied(c,'SELECT job_id FROM ad_execution.workflows')
         await admin.execute('GRANT USAGE ON SCHEMA auth TO quokka_ad_executor; GRANT SELECT ON auth.users TO quokka_ad_executor')
-        await rejects(repo.claim(),'EXECUTOR_UNAVAILABLE')
+        await rejects(repo.claim_stage(),'EXECUTOR_UNAVAILABLE')
         await admin.execute('REVOKE SELECT ON auth.users FROM quokka_ad_executor; REVOKE USAGE ON SCHEMA auth FROM quokka_ad_executor')
-        await repo.status(job)
-        print('PASS: executor least privilege and drift fail closed, owner/old worker grants unchanged, pool reuse and cleanup',flush=True)
+        await repo.status(identity)
+        print('PASS: preflight before INSERT, post-claim engine withdrawal, safe owner DTO/isolation, membership revocation, immutable LLM/engine/history and privilege drift',flush=True)
     finally:
-        for pool in pools: await pool.close()
+        for pool in pools:
+            await pool.close()
         await admin.close()
 
 

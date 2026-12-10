@@ -11,18 +11,24 @@ from uuid import UUID, uuid4
 import httpx
 
 from app.services.ad_execution import (Artifact, Binding, Budgets, ExecutionError, Lease,
-    Observation, observation_json, parse_observation, snapshot_hash)
+    Observation, EnginePin, StageLease, StageResult, WorkflowPlan, prepare_input, image_artifacts,
+    observation_json, parse_observation, snapshot_hash)
 from app.services.pipeline import ExecutionWorker
 from app.services.storage import R2PrivateStore, WriteCredentials
 
 NOW = datetime.now(timezone.utc)
 BODY = b'synthetic-private-image-bytes'
 SHA = hashlib.sha256(BODY).hexdigest()
-BINDING = Binding(UUID(int=1),UUID(int=2),1,'sns',1,UUID(int=3),SHA,UUID(int=4),SHA)
-ARTIFACT = Artifact('primary','image/jpeg',len(BODY),SHA)
+ENGINE = EnginePin('X-024',SHA)
+BINDING = Binding(UUID(int=1),UUID(int=2),1,'sns',1,UUID(int=3),SHA,UUID(int=4),SHA,UUID(int=8),1,ENGINE)
+ARTIFACT = Artifact('sns_final','image/jpeg',len(BODY),SHA)
 OBSERVATION = Observation(BINDING,'rendered',UUID(int=5),(ARTIFACT,))
 LEASE = Lease(BINDING,UUID(int=6),NOW+timedelta(seconds=60),10,20,NOW+timedelta(seconds=60))
 ENDPOINT = 'https://'+'a'*32+'.r2.cloudflarestorage.com'
+BRIEF_RESPONSE={'content':{'keep':['food shape'],'visual':['warm color'],'appeal':'Synthetic appeal',
+    'experience':{'when':['after work'],'who':['friends'],'feeling':['hungry']},'mood':'none'},'issues':[]}
+POST_RESPONSE={'content':{'image_read':{'lettering':['Synthetic'],'scene':'Food','message':'Meal','fact_check':[]},
+    'instagram_caption':'Synthetic caption','landing_intro':'Synthetic introduction','hashtags':['#synthetic']},'issues':[]}
 
 
 def receipt():
@@ -61,11 +67,12 @@ class ModelTests(TestCase):
 class WorkerTests(IsolatedAsyncioTestCase):
     def setUp(self):
         self.repo,self.producer,self.storage = AsyncMock(),AsyncMock(),AsyncMock()
+        self.repo.claim_stage.return_value=None
         self.repo.claim.return_value=LEASE
         self.repo.reconcile_claim.return_value=LEASE
         self.repo.may_store.return_value=True
-        self.producer.render.return_value=OBSERVATION
-        self.producer.lookup.return_value=OBSERVATION
+        self.producer.lookup_channel.return_value=OBSERVATION
+        self.producer.lookup_channel.return_value=OBSERVATION
         self.producer.fetch.return_value=(BODY,'image/jpeg')
         self.storage.ensure.return_value=receipt()
         self.worker=ExecutionWorker(self.repo,self.producer,self.storage,clock=lambda:NOW)
@@ -79,40 +86,40 @@ class WorkerTests(IsolatedAsyncioTestCase):
         await self.worker.run_once()
         self.assertEqual(order,['observed','verified'])
         self.repo.complete.assert_awaited_once_with(LEASE,[receipt()])
-        self.producer.lookup.assert_not_called()
+        self.producer.submit_image.assert_not_called()
 
     async def test_timeout_is_uncertain_and_does_not_repeat_generation(self):
-        self.producer.render.side_effect=TimeoutError('SYNTHETIC_SECRET')
+        self.producer.lookup_channel.side_effect=TimeoutError('SYNTHETIC_SECRET')
         with self.assertRaises(ExecutionError) as caught: await self.worker.run_once()
         self.assertNotIn('SYNTHETIC_SECRET',str(caught.exception))
-        self.producer.render.assert_awaited_once()
+        self.producer.lookup_channel.assert_awaited_once()
         self.repo.uncertain.assert_awaited_once_with(LEASE)
         self.repo.complete.assert_not_called()
 
     async def test_misbound_remote_result_never_reaches_storage(self):
-        self.producer.render.return_value=replace(OBSERVATION,binding=replace(BINDING,revision=2))
+        self.producer.lookup_channel.return_value=replace(OBSERVATION,binding=replace(BINDING,revision=2))
         with self.assertRaises(ExecutionError): await self.worker.run_once()
         self.storage.ensure.assert_not_called()
         self.repo.uncertain.assert_awaited_once()
 
     async def test_reconciliation_only_looks_up_existing_dispatch(self):
         await self.worker.reconcile(BINDING.dispatch_id)
-        self.producer.render.assert_not_called()
-        self.producer.lookup.assert_awaited_once()
+        self.producer.submit_image.assert_not_called()
+        self.producer.lookup_channel.assert_awaited_once()
         self.repo.complete.assert_awaited_once()
 
     async def test_storage_recovery_reuses_durable_manifest_without_model_or_lookup(self):
         self.repo.reconcile_claim.return_value=replace(LEASE,observation=OBSERVATION)
         await self.worker.reconcile(BINDING.dispatch_id)
-        self.producer.render.assert_not_called()
-        self.producer.lookup.assert_not_called()
+        self.producer.submit_image.assert_not_called()
+        self.producer.lookup_channel.assert_not_called()
         self.storage.ensure.assert_awaited_once()
 
     async def test_unknown_observation_is_requeried_instead_of_treated_as_final(self):
         self.repo.reconcile_claim.return_value=replace(LEASE,observation=Observation(BINDING,'unknown',uuid4()))
         await self.worker.reconcile(BINDING.dispatch_id)
-        self.producer.render.assert_not_called()
-        self.producer.lookup.assert_awaited_once()
+        self.producer.submit_image.assert_not_called()
+        self.producer.lookup_channel.assert_awaited_once()
         self.repo.complete.assert_awaited_once()
 
     async def test_cancel_supersession_or_revocation_preserves_rendered_result(self):
@@ -126,7 +133,7 @@ class WorkerTests(IsolatedAsyncioTestCase):
     async def test_failed_held_unknown_cancelled_observations_do_not_store(self):
         for outcome in ('failed','held','unknown','cancelled'):
             with self.subTest(outcome=outcome):
-                self.producer.render.return_value=Observation(BINDING,outcome,uuid4())
+                self.producer.lookup_channel.return_value=Observation(BINDING,outcome,uuid4(),observed_at=NOW)
                 await self.worker.run_once()
         self.storage.ensure.assert_not_called()
         self.repo.complete.assert_not_called()
@@ -138,14 +145,14 @@ class WorkerTests(IsolatedAsyncioTestCase):
         self.repo.complete.assert_not_called()
 
     async def test_caller_cancellation_propagates_after_uncertainty_is_recorded(self):
-        self.producer.render.side_effect=asyncio.CancelledError()
+        self.producer.lookup_channel.side_effect=asyncio.CancelledError()
         with self.assertRaises(asyncio.CancelledError): await self.worker.run_once()
         self.repo.uncertain.assert_awaited_once()
 
     async def test_empty_queue_does_not_call_provider(self):
         self.repo.claim.return_value=None
         self.assertFalse(await self.worker.run_once())
-        self.producer.render.assert_not_called()
+        self.producer.submit_image.assert_not_called()
 
 
 class R2WriteTests(IsolatedAsyncioTestCase):
@@ -268,3 +275,141 @@ class R2WriteTests(IsolatedAsyncioTestCase):
         try: await self.ensure()
         finally: logger.setLevel(old); logger.removeHandler(capture)
         self.assertEqual(capture.messages,[])
+
+
+class RevisionStageTests(IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.repo,self.producer,self.storage=AsyncMock(),AsyncMock(),AsyncMock()
+        self.stage=StageLease(BINDING.revision_binding(),'brief',uuid4(),uuid4(),NOW+timedelta(seconds=30),
+            {'store':{},'today':{}},None)
+        self.repo.claim_stage.return_value=self.stage
+        self.worker=ExecutionWorker(self.repo,self.producer,self.storage,clock=lambda:NOW)
+
+    def result(self,stage,response):
+        return StageResult(stage.binding,stage.stage,stage.operation_id,response)
+
+    async def test_brief_is_finished_durably_before_any_image_call(self):
+        result=self.result(self.stage,BRIEF_RESPONSE)
+        self.producer.brief.return_value=result
+        await self.worker.run_once()
+        self.repo.finish_stage.assert_awaited_once_with(self.stage,result)
+        self.producer.submit_image.assert_not_called()
+        self.producer.lookup_channel.assert_not_called()
+
+    async def test_image_submission_receives_saved_brief_and_shared_binding(self):
+        stage=replace(self.stage,stage='image',brief_response=BRIEF_RESPONSE)
+        self.repo.claim_stage.return_value=stage
+        self.producer.submit_image.return_value=self.result(stage,{'accepted':True})
+        await self.worker.run_once()
+        self.producer.brief.assert_not_called()
+        self.producer.submit_image.assert_awaited_once_with(stage,30)
+
+    async def test_image_reconciliation_never_submits_again(self):
+        stage=replace(self.stage,stage='image',brief_response=BRIEF_RESPONSE)
+        self.repo.reconcile_image_stage.return_value=stage
+        self.producer.lookup_image.return_value=self.result(stage,{'accepted':True})
+        await self.worker.reconcile_image(stage.binding.job_id,1)
+        self.producer.submit_image.assert_not_called()
+        self.producer.lookup_image.assert_awaited_once()
+
+    async def test_post_uses_exact_sns_image_and_saved_brief(self):
+        stage=replace(self.stage,stage='post',brief_response=BRIEF_RESPONSE,post_image=(BINDING,ARTIFACT))
+        self.repo.claim_stage.return_value=stage
+        self.producer.fetch.return_value=(BODY,'image/jpeg')
+        self.producer.post.return_value=self.result(stage,POST_RESPONSE)
+        await self.worker.run_once()
+        self.producer.post.assert_awaited_once_with(stage,BODY,30)
+        self.producer.brief.assert_not_called()
+        self.producer.submit_image.assert_not_called()
+
+    async def test_llm_response_loss_is_unknown_without_lookup_or_retry(self):
+        for kind in ('brief','post'):
+            with self.subTest(kind=kind):
+                stage=replace(self.stage,stage=kind,brief_response=BRIEF_RESPONSE,
+                              post_image=(BINDING,ARTIFACT) if kind=='post' else None)
+                self.repo.claim_stage.return_value=stage
+                self.producer.fetch.return_value=(BODY,'image/jpeg')
+                getattr(self.producer,kind).side_effect=TimeoutError('SYNTHETIC_PRIVATE_ERROR')
+                with self.assertRaises(ExecutionError): await self.worker.run_once()
+                self.repo.stage_uncertain.assert_awaited_with(stage)
+        self.producer.lookup_image.assert_not_called()
+        self.producer.retry_channel.assert_not_called()
+
+    async def test_retry_dispatch_only_retries_one_channel_without_brief_or_post(self):
+        self.repo.claim_stage.return_value=None
+        changed=replace(BINDING,attempt=2,dispatch_id=uuid4())
+        self.repo.claim.return_value=replace(LEASE,binding=changed)
+        self.producer.retry_channel.return_value=replace(OBSERVATION,binding=changed)
+        self.repo.may_store.return_value=False
+        await self.worker.run_once()
+        self.producer.retry_channel.assert_awaited_once()
+        self.producer.brief.assert_not_called()
+        self.producer.post.assert_not_called()
+        self.producer.submit_image.assert_not_called()
+
+    async def test_stage_cancellation_propagates_with_unknown_recorded(self):
+        self.producer.brief.side_effect=asyncio.CancelledError()
+        with self.assertRaises(asyncio.CancelledError): await self.worker.run_once()
+        self.repo.stage_uncertain.assert_awaited_once_with(self.stage)
+
+    async def test_revoked_engine_or_membership_after_claim_blocks_paid_call(self):
+        self.repo.authorize_stage.return_value=False
+        await self.worker.run_once()
+        self.producer.brief.assert_not_called()
+        self.producer.submit_image.assert_not_called()
+
+    async def test_revoked_retry_dispatch_cannot_call_remote_retry(self):
+        self.repo.claim_stage.return_value=None
+        self.repo.claim.return_value=replace(LEASE,binding=replace(BINDING,attempt=2))
+        self.repo.may_retry_dispatch.return_value=False
+        await self.worker.run_once()
+        self.producer.retry_channel.assert_not_called()
+        self.repo.hold.assert_awaited_once()
+
+
+class ReviewContractTests(TestCase):
+    def test_review_snapshot_utf8_hash_vector(self):
+        vector={'store':{'id':'00000000-0000-4000-8000-000000000001'},'schema_version':1,'mood':'없음'}
+        self.assertEqual(snapshot_hash(vector),'dd9af819ff12dc5cd045e1410c6e491be6424c6e766e1cbf504af78ab867a567')
+
+    def test_terminal_observation_requires_time_and_preserves_engine_and_mapping(self):
+        with self.assertRaises(ExecutionError): Observation(BINDING,'cancelled',uuid4())
+        observation=Observation(BINDING,'cancelled',uuid4(),observed_at=NOW)
+        self.assertEqual(parse_observation(observation_json(observation)),observation)
+        self.assertNotEqual(replace(BINDING,image_revision=2),BINDING)
+        self.assertNotEqual(replace(BINDING,engine=EnginePin('X-025',SHA)),BINDING)
+
+    def test_thumbnail_filename_mapping_keeps_sns_lineage(self):
+        meta={'final.png':dict(content_type='image/png',byte_length=3,sha256=SHA),
+            'app-512.jpg':dict(content_type='image/jpeg',byte_length=3,sha256='a'*64,
+                               width=512,height=512,derived_from_sha256=SHA)}
+        self.assertEqual([a.name for a in image_artifacts('sns',meta)],['sns_final','app_thumbnail'])
+        meta['app-512.jpg']['derived_from_sha256']='b'*64
+        with self.assertRaises(ExecutionError): image_artifacts('sns',meta)
+
+    def test_all_issues_and_image_fact_checks_hold_without_losing_content(self):
+        stage=StageResult(BINDING.revision_binding(),'brief',uuid4(),BRIEF_RESPONSE)
+        self.assertFalse(stage.validated_response()[1])
+        response={**BRIEF_RESPONSE,'issues':[{'field':'mood','code':'EMPTY','message':'SYNTHETIC_PRIVATE'}]}
+        value,held=replace(stage,response=response).validated_response()
+        self.assertTrue(held)
+        self.assertEqual(value['content'],BRIEF_RESPONSE['content'])
+        self.assertNotIn('SYNTHETIC_PRIVATE',str(value))
+        response={'content':{**POST_RESPONSE['content'],'image_read':{'fact_check':['unverified claim']}},'issues':[]}
+        self.assertTrue(StageResult(stage.binding,'post',uuid4(),response).validated_response()[1])
+
+    def test_preflight_is_lossless_and_rejects_missing_place_long_input_and_sold_out(self):
+        from test_owner_ad_jobs import SNAPSHOT
+        import copy
+        source=copy.deepcopy(SNAPSHOT); source['session']['place_name']='Synthetic square'
+        value=prepare_input(source)
+        self.assertEqual(value['today']['featured']['price'],0)
+        self.assertNotIn('snapshot_sha256',value)
+        for field,bad in (('mood','x'*21),('promotion','x'*101)):
+            invalid=copy.deepcopy(source); invalid[field]=bad
+            with self.assertRaises(ExecutionError) as caught: prepare_input(invalid)
+            self.assertIn('today.'+field,caught.exception.fields)
+        invalid=copy.deepcopy(source); invalid['session']['place_name']=None
+        with self.assertRaises(ExecutionError): prepare_input(invalid)
+        invalid=copy.deepcopy(source); invalid['menus'][0]['is_sold_out']=True
+        with self.assertRaises(ExecutionError): prepare_input(invalid)

@@ -1,83 +1,133 @@
-"""Explicit bounded worker candidate. No import-time connections or background loop."""
+"""Revision stages are shared; channel execution never creates an Image job."""
 import asyncio
 from datetime import datetime, timezone
 from typing import Protocol
 
-from app.services.ad_execution import Artifact, Binding, ExecutionError, Observation
+from app.services.ad_execution import Artifact, Binding, ExecutionError, Observation, StageLease, StageResult
 
 
 class Producer(Protocol):
-    """Service adapter validates remote terminal evidence and original bytes.
+    """Adapters validate #54/#68. Provenance is NEVER added to LLM request JSON.
 
-    render may spend model budget; lookup/fetch MUST NOT initiate generation.
-    A future LLM/Image adapter owns the /brief -> Image -> /post mapping.
+    brief/post are synchronous model operations without remote lookup.
+    submit_image creates ONE persisted image_job_id shared by both channels.
+    lookup_image/lookup_channel/fetch are reads; retry_channel uses the same
+    Image job and the stable dispatch ID as a remote retry idempotency key.
     """
-    async def render(self, binding: Binding, remaining: float) -> Observation: ...
-    async def lookup(self, binding: Binding, remaining: float) -> Observation: ...
-    async def fetch(self, binding: Binding, artifact: Artifact, remaining: float) -> tuple[bytes,str]: ...
+    async def brief(self, value: StageLease, remaining: float) -> StageResult: ...
+    async def submit_image(self, value: StageLease, remaining: float) -> StageResult: ...
+    async def lookup_image(self, value: StageLease, remaining: float) -> StageResult: ...
+    async def post(self, value: StageLease, image: bytes, remaining: float) -> StageResult: ...
+    async def lookup_channel(self, binding: Binding, remaining: float) -> Observation: ...
+    async def retry_channel(self, binding: Binding, remaining: float) -> Observation: ...
+    async def fetch(self, binding: Binding, artifact: Artifact, remaining: float) -> tuple[bytes, str]: ...
 
 
 class ExecutionWorker:
     def __init__(self, repository, producer: Producer, storage, *, clock=None):
-        self.repository,self.producer,self.storage = repository,producer,storage
-        self.clock = clock or (lambda:datetime.now(timezone.utc))
+        self.repository, self.producer, self.storage = repository, producer, storage
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
 
     def remaining(self, value):
-        return max(0,(value.deadline-self.clock()).total_seconds())
+        return max(0, (value.deadline-self.clock()).total_seconds())
 
     async def run_once(self):
+        stage = await self.repository.claim_stage()
+        if stage is not None:
+            await self._stage(stage)
+            return True
         value = await self.repository.claim()
         if value is None:
             return False
-        await self._execute(value,reconcile=False)
+        await self._execute(value, reconcile=False)
         return True
 
+    async def reconcile_image(self, job_id, revision):
+        value = await self.repository.reconcile_image_stage(job_id, revision)
+        await self._stage(value, reconcile=True)
+
+    async def _stage(self, value, *, reconcile=False):
+        try:
+            async with asyncio.timeout(self.remaining(value)):
+                if not reconcile and not await self.repository.authorize_stage(value):
+                    return
+                if value.stage == 'brief':
+                    result = await self.producer.brief(value, self.remaining(value))
+                elif value.stage == 'image':
+                    operation = self.producer.lookup_image if reconcile else self.producer.submit_image
+                    result = await operation(value, self.remaining(value))
+                elif value.stage == 'post':
+                    source, artifact = value.post_image
+                    body, mime = await self.producer.fetch(source, artifact, self.remaining(value))
+                    artifact.verify(body, mime)
+                    if artifact.byte_length > 5*1024*1024 or mime not in ('image/png', 'image/jpeg', 'image/webp'):
+                        raise ExecutionError('POST_IMAGE_NOT_ELIGIBLE')
+                    if not await self.repository.authorize_stage(value):
+                        return
+                    result = await self.producer.post(value, body, self.remaining(value))
+                else:
+                    raise ExecutionError('INVALID_STAGE')
+                await self.repository.finish_stage(value, result)
+        except asyncio.CancelledError:
+            await self._stage_unknown(value)
+            raise
+        except Exception:
+            await self._stage_unknown(value)
+            raise ExecutionError('EXECUTION_NEEDS_RECONCILIATION') from None
+
+    async def _stage_unknown(self, value):
+        try:
+            await self.repository.stage_uncertain(value)
+        except ExecutionError:
+            pass  # expiry is swept; LLM is never automatically re-claimed
+
     async def reconcile(self, dispatch_id):
-        """Operator-triggered result lookup. Never calls render or allocates an attempt."""
         value = await self.repository.reconcile_claim(dispatch_id)
-        await self._execute(value,reconcile=True)
+        await self._execute(value, reconcile=True)
 
     async def _execute(self, value, *, reconcile):
         try:
             async with asyncio.timeout(self.remaining(value)):
                 result = value.observation
-                if result is not None and result.outcome!='rendered':
+                if result is not None and result.outcome != 'rendered':
                     result = None
                 if result is None:
-                    budget = min(value.generation_seconds,self.remaining(value))
+                    if value.binding.attempt>1 and not reconcile and not await self.repository.may_retry_dispatch(value):
+                        await self.repository.hold(value)
+                        return
+                    budget = min(value.generation_seconds, self.remaining(value))
                     async with asyncio.timeout(budget):
-                        operation = self.producer.lookup if reconcile else self.producer.render
-                        result = await operation(value.binding,budget)
-                    if type(result) is not Observation or result.binding!=value.binding:
+                        operation = (self.producer.retry_channel if value.binding.attempt > 1 and not reconcile
+                                     else self.producer.lookup_channel)
+                        result = await operation(value.binding, budget)
+                    if type(result) is not Observation or result.binding != value.binding:
                         raise ExecutionError('MISBOUND_OBSERVATION')
-                    await self.repository.observe(value,result)
-                if result.outcome!='rendered':
+                    await self.repository.observe(value, result)
+                if result.outcome != 'rendered':
                     return
                 if not await self.repository.may_store(value):
                     await self.repository.hold(value)
                     return
                 receipts = []
-                # One storage deadline for ALL artifacts; no per-artifact budget reset.
-                async with asyncio.timeout(min(value.storage_seconds,self.remaining(value))):
+                async with asyncio.timeout(min(value.storage_seconds, self.remaining(value))):
                     for artifact in result.artifacts:
                         if not await self.repository.may_store(value):
                             await self.repository.hold(value)
                             return
-                        body,content_type = await self.producer.fetch(value.binding,artifact,self.remaining(value))
-                        artifact.verify(body,content_type)
-                        receipts.append(await self.storage.ensure(value.binding,artifact,body,self.remaining(value),
+                        body, mime = await self.producer.fetch(value.binding, artifact, self.remaining(value))
+                        artifact.verify(body, mime)
+                        receipts.append(await self.storage.ensure(value.binding, artifact, body, self.remaining(value),
                             write_deadline=value.execution_deadline))
-                await self.repository.complete(value,receipts)
+                await self.repository.complete(value, receipts)
         except asyncio.CancelledError:
-            try:
-                await self.repository.uncertain(value)
-            except ExecutionError:
-                pass  # expired lease is swept to unknown, never reclaimed for render
+            await self._unknown(value)
             raise
         except Exception:
-            try:
-                await self.repository.uncertain(value)
-            except ExecutionError:
-                pass
-            # Safe failure status is durable; raw provider exceptions are not logged.
+            await self._unknown(value)
             raise ExecutionError('EXECUTION_NEEDS_RECONCILIATION') from None
+
+    async def _unknown(self, value):
+        try:
+            await self.repository.uncertain(value)
+        except ExecutionError:
+            pass

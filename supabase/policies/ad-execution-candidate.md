@@ -20,3 +20,11 @@
 5. 운영 중단이 필요하면 scheduler를 멈추고 executor 자격증명 사용을 통제한다. 실행 중/unknown 원격 작업을 임의로 cancelled 처리하지 않는다. 임시 생성물 정리·보관 기간·삭제/탈퇴 복구는 별도 정책이다. 이 문서는 실행 지시가 아니다.
 
 임시 localhost 검증은 `backend/scripts/test_ad_execution_postgres.py`다. 새 cluster·가상 로그인·Mock R2/Producer만 쓰고 종료한다. 원격 Supabase 권한 호환을 입증하는 결과와 구분한다.
+
+## PR #69 리뷰 후속 Migration
+
+`202612100002_ad_revision_workflow.sql`을 첫 실행 Migration 다음에 별도 추가했다. engines의 승인 pin, workflows의 revision 공통 Brief/Image/Post 실행권·불변 원본/엔진 연결·content/issues·Post SNS 출처와 workflow_events를 관리한다. 모든 새 테이블 FORCE RLS·최소 컬럼 grants·append-only 이벤트를 적용한다. 관리자만 엔진 승인 목록을 변경할 수 있다. 기존 executor만 접수 version을 추가로 읽는다.
+
+Brief/Post를 한 번 저장하면 관리자 직접 UPDATE도 trigger가 원문 변경을 거부한다. Image ID·부모·revision·engine pin·준비 입력·단계별 예산도 불변이다. workflow 이벤트의 좁은 definer append 외에는 권한 상승 경로를 추가하지 않았다. 기존 일반 owner/worker/public 계정의 grants는 유지한다.
+
+기존 실행에 대한 자동 workflow backfill과 원격 작업 재접수는 하지 않는다. 이전 후보 DB가 있다면 old run이 실행/확정 조회에 노출되는 범위를 별도로 대조한 뒤 전환한다. 두 Migration 모두 주입 실패 전체 rollback, 제한 LOGIN·불변 결과/엔진·이력·동시 실행·권한 철회/확대 차단을 격리 localhost에서 검증한다. 공유 DB 적용 승인은 별도다.
