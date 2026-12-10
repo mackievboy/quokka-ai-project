@@ -24,6 +24,7 @@
 - 게시 1건 전체 마감(total_timeout): Meta로 요청을 보낼 때마다 먼저 남은 시간을 확인하고,
   지났으면 보내지 않는다(DeadlineExceededError). 요청 하나의 타임아웃도 남은 시간을 넘지 않는다.
 - 클라이언트가 직접 만든 HTTP 연결은 close() 또는 with 문으로 닫는다. 밖에서 넘긴 연결은 넘긴 쪽이 닫는다.
+  닫기 실패는 InstagramCloseError다. with 블록 안에서 이미 오류가 났으면 그 오류를 덮지 않는다.
 """
 
 import os
@@ -134,6 +135,17 @@ class PublishUncertainError(InstagramError):
         self.reason = reason
 
 
+class InstagramCloseError(InstagramError):
+    """직접 만든 HTTP 연결을 닫지 못함. 게시 실패가 아니다.
+
+    게시를 마친 뒤 연결 정리만 실패한 경우다. 이 오류로 게시를 다시 보내면 중복 게시가 된다.
+    다른 오류(예: PublishUncertainError)가 이미 났으면 이 오류로 덮지 않고 원래 오류를 그대로 낸다.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("HTTP 연결을 닫지 못했습니다 (게시 결과와는 별개이므로 다시 게시하지 않습니다)")
+
+
 @dataclass(frozen=True)
 class InstagramConfig:
     user_id: str
@@ -209,15 +221,28 @@ class InstagramClient:
     # ---- 연결 정리 ----
 
     def close(self) -> None:
-        """직접 만든 HTTP 연결을 닫는다. 밖에서 넘긴 연결은 넘긴 쪽이 닫으므로 건드리지 않는다."""
+        """직접 만든 HTTP 연결을 닫는다. 밖에서 넘긴 연결은 넘긴 쪽이 닫으므로 건드리지 않는다.
+
+        닫다가 실패하면 InstagramCloseError. 원래 예외 원문은 넣지 않는다(이 모듈 오류 규칙과 같음).
+        """
         if self._owns_http:
-            self._http.close()
+            try:
+                self._http.close()
+            except Exception:
+                raise InstagramCloseError() from None
 
     def __enter__(self) -> "InstagramClient":
         return self
 
-    def __exit__(self, *exc_info: object) -> None:
-        self.close()
+    def __exit__(self, exc_type: object, exc: BaseException | None, tb: object) -> None:
+        if exc is None:
+            self.close()  # 원래 오류가 없을 때만 정리 실패를 알린다
+            return
+        # 블록 안에서 이미 오류가 났다. 정리 실패가 그 오류(예: 게시 확인 필요 + container_id)를 덮지 않게 한다.
+        try:
+            self.close()
+        except InstagramCloseError:
+            pass
 
     # ---- 게시 (밖에서 부르는 곳) ----
 

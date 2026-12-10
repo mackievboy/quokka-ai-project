@@ -16,6 +16,7 @@ from app.publishing.instagram import (
     DeadlineExceededError,
     InstagramApiError,
     InstagramClient,
+    InstagramCloseError,
     InstagramConfig,
     InstagramConfigError,
     InstagramNetworkError,
@@ -374,6 +375,50 @@ def test_오류가_나도_직접_만든_연결은_닫힌다() -> None:
             http = client._http
             raise RuntimeError("게시 중 오류")
     assert http.is_closed
+
+
+def broken_close_client(meta: FakeMeta) -> InstagramClient:
+    """직접 만든 연결처럼 다루되, 닫을 때 실패하는 클라이언트."""
+    client = meta.client()
+    client._owns_http = True
+
+    def fail() -> None:
+        raise RuntimeError("close failed: secret detail")
+
+    client._http.close = fail  # type: ignore[method-assign]
+    return client
+
+
+def test_게시_결과_불명에_연결_닫기까지_실패해도_확인_필요를_돌려준다() -> None:
+    meta = FakeMeta(ok_id("111"), status("FINISHED"), (503, {"error": {"code": 2}}))
+    with pytest.raises(PublishUncertainError) as info:
+        with broken_close_client(meta) as client:
+            client.post_image("https://img.example.com/a.jpg", "글")
+    assert info.value.container_id == "111"
+    assert [p for _, p in meta.calls()].count(f"/{USER}/media_publish") == 1
+
+
+def test_다른_오류가_났으면_연결_닫기_실패가_덮지_않는다() -> None:
+    meta = FakeMeta(meta_error(400, 9, 2207042))
+    with pytest.raises(InstagramApiError):
+        with broken_close_client(meta) as client:
+            client.post_image("https://img.example.com/a.jpg", "글")
+
+
+def test_정상_게시_뒤_연결_닫기만_실패하면_정리_오류다() -> None:
+    meta = FakeMeta(ok_id("111"), status("FINISHED"), ok_id("999"))
+    results = []
+    with pytest.raises(InstagramCloseError) as info:
+        with broken_close_client(meta) as client:
+            results.append(client.post_image("https://img.example.com/a.jpg", "글"))
+    assert results == [PublishResult(media_id="999", container_id="111")]  # 게시 결과는 이미 받았다
+    assert "secret detail" not in str(info.value)  # 원래 예외 원문을 넣지 않는다
+    assert [p for _, p in meta.calls()].count(f"/{USER}/media_publish") == 1
+
+
+def test_close를_직접_불러도_닫기_실패는_정리_오류다() -> None:
+    with pytest.raises(InstagramCloseError):
+        broken_close_client(FakeMeta()).close()
 
 
 def test_밖에서_넘긴_연결은_닫지_않는다() -> None:
