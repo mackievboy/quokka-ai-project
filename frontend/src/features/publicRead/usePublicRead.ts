@@ -248,4 +248,3 @@ export function usePublicFavoriteStores(enabled: boolean, ids: readonly string[]
 
   return { items, loading, error, reload: () => setReloadKey((value) => value + 1) }
 }
-

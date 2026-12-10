@@ -23,4 +23,3 @@ export function createOfficialPublicReadRequester(signal?: AbortSignal): PublicR
   }
   return async () => { throw new ApiClientError('공식 화면은 Fixture 모드에서 기존 Mock 데이터를 유지합니다.', 'configuration') }
 }
-
