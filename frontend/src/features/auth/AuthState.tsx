@@ -61,6 +61,16 @@ export function AuthStateProvider({ children }: PropsWithChildren) {
     void restore()
   }, [])
 
+  useEffect(() => {
+    if (authPhase !== 'authenticated') return
+    return configuredProvider.subscribeSessionLoss?.(() => {
+      authRunsRef.current.invalidate()
+      setAccount(null)
+      setAuthPhase('expired')
+      setAuthError('세션이 만료되었습니다. 다시 로그인해 주세요.')
+    })
+  }, [authPhase])
+
   const authGeneration = authRunsRef.current.current()
   const value = useMemo<AuthStateValue>(() => ({
     authProviderKind: configuredProvider.kind,
@@ -70,11 +80,13 @@ export function AuthStateProvider({ children }: PropsWithChildren) {
     authError,
     signIn: async (provider, testAccount = 'primary', signal) => {
       const run = authRunsRef.current.begin()
+      setAccount(null)
       setAuthPhase('signing-in')
       setAuthError(null)
       try {
         const nextAccount = await configuredProvider.signIn(provider, testAccount, signal)
-        if (signal?.aborted || !authRunsRef.current.accepts(run)) return false
+        if (!authRunsRef.current.accepts(run)) return false
+        if (signal?.aborted) { setAuthPhase('anonymous'); return false }
         setAccount(nextAccount)
         setAuthPhase('authenticated')
         return true

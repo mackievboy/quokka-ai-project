@@ -20,6 +20,7 @@ export interface AuthProvider {
   signIn: (provider: SocialProvider, testAccount: TestAccount, signal?: AbortSignal) => Promise<AuthSession>
   signOut: () => Promise<void>
   getAccessToken: (expectedUserId?: string) => Promise<string | null>
+  subscribeSessionLoss?: (onLoss: () => void) => () => void
 }
 
 export class AuthProviderError extends Error {

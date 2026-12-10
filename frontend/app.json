@@ -29,7 +29,8 @@
         {
           "locationWhenInUsePermission": "주변 푸드트럭을 찾기 위해 위치 권한이 필요합니다. 거부해도 지역을 직접 검색할 수 있습니다."
         }
-      ]
+      ],
+      "expo-web-browser"
     ]
   }
 }

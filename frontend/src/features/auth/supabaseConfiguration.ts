@@ -1,3 +1,5 @@
+import { NATIVE_CALLBACK } from './oauthCallback.ts'
+
 export interface SupabasePublicConfiguration {
   url: string
   anonKey: string
@@ -26,10 +28,13 @@ function isPublicKey(key: string) {
   } catch { return false }
 }
 
-export function readSupabasePublicConfiguration(): SupabasePublicConfiguration | null {
+export function readSupabasePublicConfiguration(platform: 'web' | 'native' = 'web'): SupabasePublicConfiguration | null {
   const url = readHttpsUrl(process.env.EXPO_PUBLIC_SUPABASE_URL)
-  const redirectUri = readHttpsUrl(process.env.EXPO_PUBLIC_AUTH_REDIRECT_URI, true)
+  const nativeRedirect = process.env.EXPO_PUBLIC_AUTH_NATIVE_REDIRECT_URI
+  const redirectUri = platform === 'native'
+    ? (nativeRedirect === NATIVE_CALLBACK ? nativeRedirect : null)
+    : readHttpsUrl(process.env.EXPO_PUBLIC_AUTH_REDIRECT_URI, true)
   const anonKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY?.trim()
-  if (!url || !redirectUri || !anonKey || !isPublicKey(anonKey) || anonKey.length > 4096 || /[\u0000-\u001F\u007F]/u.test(anonKey)) return null
+  if (!url || new URL(url).pathname !== '/' || !redirectUri || !anonKey || !isPublicKey(anonKey) || anonKey.length > 4096 || /[\u0000-\u001F\u007F]/u.test(anonKey)) return null
   return { url, anonKey, redirectUri }
 }
