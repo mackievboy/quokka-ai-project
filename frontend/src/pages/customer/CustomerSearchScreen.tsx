@@ -16,6 +16,10 @@ import { getChristmasPose, trukuAssets } from '../../assets/truku'
 import { useSeasonalTheme } from '../../features/seasonal/SeasonalTheme'
 import { StatusView } from '../../components/StatusView'
 import { useAppState } from '../../hooks/useAppState'
+import { PremiumPublicTruckCard } from '../../components/customer/PremiumPublicTruckCard'
+import { PublicReadStatus } from '../../components/publicRead/PublicReadStatus'
+import { isOfficialPublicReadBackendEnabled } from '../../features/publicRead/runtime'
+import { usePublicStoreList } from '../../features/publicRead/usePublicRead'
 import type { RootStackParamList } from '../../navigation/types'
 import { premiumColors, premiumShadow } from '../../styles/theme'
 
@@ -67,11 +71,15 @@ export function CustomerSearchScreen() {
   const { width } = useWindowDimensions()
   const compact = width < 360
   const params = route.params as RootStackParamList['CustomerSearch']
-  const initial = categories.find((item) => item === params?.initialCategory) ?? '전체'
+  const backendMode = isOfficialPublicReadBackendEnabled()
+  const initial = backendMode ? '전체' : categories.find((item) => item === params?.initialCategory) ?? '전체'
   const [query, setQuery] = useState(params?.initialQuery ?? '')
+  const [appliedQuery, setAppliedQuery] = useState(params?.initialQuery ?? '')
   const [category, setCategory] = useState<(typeof categories)[number]>(initial)
+  const publicStores = usePublicStoreList(backendMode, { q: appliedQuery.trim() || undefined, limit: 20 })
   useEffect(() => {
     setQuery(params?.initialQuery ?? '')
+    setAppliedQuery(params?.initialQuery ?? '')
     setCategory(initial)
   }, [route.key, params?.initialQuery, initial])
   const filtered = useMemo(
@@ -99,12 +107,12 @@ export function CustomerSearchScreen() {
 
       <View style={styles.searchBox}>
         <MaterialCommunityIcons name="magnify" size={23} color={P.orange} />
-        <TextInput accessibilityLabel="푸드트럭과 메뉴 검색어" value={query} onChangeText={setQuery} placeholder="메뉴, 푸드트럭을 검색해 봐" placeholderTextColor={P.secondary} returnKeyType="search" style={styles.input} />
+        <TextInput accessibilityLabel="푸드트럭과 메뉴 검색어" value={query} onChangeText={setQuery} onSubmitEditing={() => setAppliedQuery(query)} placeholder="메뉴, 푸드트럭을 검색해 봐" placeholderTextColor={P.secondary} returnKeyType="search" style={styles.input} />
         {query ? <Pressable accessibilityRole="button" accessibilityLabel="검색어 지우기" onPress={() => setQuery('')}><MaterialCommunityIcons name="close-circle" size={19} color={P.secondary} /></Pressable> : null}
       </View>
 
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
-        {categories.map((item) => <Pressable accessibilityRole="button" key={item} accessibilityState={{ selected: category === item }} onPress={() => setCategory(item)} style={[styles.filter, category === item && styles.filterSelected]}>
+        {categories.map((item) => <Pressable accessibilityRole="button" key={item} disabled={backendMode && item !== '전체'} accessibilityState={{ selected: category === item, disabled: backendMode && item !== '전체' }} onPress={() => setCategory(item)} style={[styles.filter, category === item && styles.filterSelected, backendMode && item !== '전체' && styles.filterDisabled]}>
           <Text style={[styles.filterText, category === item && styles.filterTextSelected]}>{item}</Text>
         </Pressable>)}
       </ScrollView>
@@ -112,17 +120,24 @@ export function CustomerSearchScreen() {
       <View style={styles.resultHeading}>
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={styles.resultEyebrow}>NEARBY FOOD TRUCKS</Text>
-          <Text style={styles.resultsTitle}>{query.trim() ? `'${query.trim()}' 검색 결과` : '지금 발견할 푸드트럭'}</Text>
+          <Text style={styles.resultsTitle}>{(backendMode ? appliedQuery : query).trim() ? `'${(backendMode ? appliedQuery : query).trim()}' 검색 결과` : '지금 발견할 푸드트럭'}</Text>
           <Text style={styles.resultSub}>오늘의 맛을 골라봐</Text>
         </View>
-        <Text style={styles.count}>{filtered.length}곳</Text>
+        <Text style={styles.count}>{backendMode ? publicStores.items.length : filtered.length}곳</Text>
       </View>
 
+      {backendMode ? <Text style={styles.catalogNotice}>카테고리 catalog가 아직 제공되지 않아 실제 모드에서는 전체 검색만 사용할 수 있어요.</Text> : null}
       <View style={styles.list}>
-        {filtered.length ? filtered.map((truck) => <ResultCard key={truck.id} truck={truck} onOpen={() => navigation.navigate('TruckDetail', { truckId: truck.id })} />) :
+        {backendMode ? <>
+          {publicStores.loading ? <Text style={styles.backendNotice}>공개 푸드트럭을 불러오는 중이에요.</Text> : null}
+          {publicStores.error ? <PublicReadStatus error={publicStores.error} onRetry={publicStores.reload} /> : null}
+          {!publicStores.loading && !publicStores.error && publicStores.items.length === 0 ? <StatusView tone="empty" title="검색 결과가 없어요" description="다른 검색어를 입력해 보세요." actionLabel="검색 초기화" onAction={() => { setQuery(''); setAppliedQuery('') }} /> : null}
+          {publicStores.items.map((store) => <PremiumPublicTruckCard key={store.id} store={store} onPress={() => navigation.navigate('TruckDetail', { truckId: store.id })} />)}
+          {publicStores.nextCursor ? <Pressable accessibilityRole="button" disabled={publicStores.loadingMore} onPress={publicStores.loadMore} style={styles.loadMore}><Text style={styles.loadMoreText}>{publicStores.loadingMore ? '불러오는 중…' : '푸드트럭 더 보기'}</Text></Pressable> : null}
+        </> : filtered.length ? filtered.map((truck) => <ResultCard key={truck.id} truck={truck} onOpen={() => navigation.navigate('TruckDetail', { truckId: truck.id })} />) :
           <StatusView tone="empty" title="검색 결과가 없어요" description="다른 메뉴나 푸드트럭 이름을 입력하거나 카테고리를 바꿔 보세요." actionLabel="검색 초기화" onAction={() => { setQuery(''); setCategory('전체') }} />}
       </View>
-      <Text style={styles.notice}>매장·영업 정보는 예시입니다.</Text>
+      <Text style={styles.notice}>{backendMode ? '공개 Backend가 전달한 정보만 표시합니다.' : '매장·영업 정보는 예시입니다.'}</Text>
     </ScrollView>
   </SafeAreaView>
 }
@@ -155,12 +170,17 @@ const styles = StyleSheet.create({
   filterSelected: { backgroundColor:P.orange,borderColor:P.orange },
   filterText: { color:P.secondary,fontSize:12,fontWeight:'800' },
   filterTextSelected: { color:P.paper },
+  filterDisabled: { opacity: 0.42 },
   resultHeading: { flexDirection:'row',alignItems:'flex-end',justifyContent:'space-between',gap:10,paddingTop:5 },
   resultEyebrow: { color:P.orange,fontSize:8,letterSpacing:1.3,fontWeight:'900' },
   resultsTitle: { color:P.ink,fontSize:20,fontWeight:'900',letterSpacing:-0.8,marginTop:5 },
   resultSub: { color:P.secondary,fontSize:11,marginTop:3 },
   count: { color:P.secondary,fontSize:10,fontWeight:'800',paddingBottom:5 },
   list: { gap:12 },
+  catalogNotice: { color:P.secondary,fontSize:10,lineHeight:15,paddingHorizontal:3 },
+  backendNotice: { color:P.secondary,fontSize:12,lineHeight:18,textAlign:'center',paddingVertical:20 },
+  loadMore: { minHeight:48,alignItems:'center',justifyContent:'center',borderRadius:16,borderWidth:1,borderColor:P.border,backgroundColor:P.paper },
+  loadMoreText: { color:P.orange,fontSize:12,fontWeight:'900' },
   resultCard: { borderRadius:20,backgroundColor:P.paper,borderWidth:1,borderColor:P.border,overflow:'hidden',...premiumShadow },
   resultMain: { minHeight:136,flexDirection:'row' },
   photo: { width:132,minHeight:136,justifyContent:'flex-start',alignItems:'flex-start',padding:9,backgroundColor:P.pale },

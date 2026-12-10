@@ -14,6 +14,10 @@ import { TrukuIllustration } from '../../components/TrukuIllustration'
 import { useAppState } from '../../hooks/useAppState'
 import type { RootStackParamList } from '../../navigation/types'
 import { premiumColors, premiumRadius, premiumSpacing } from '../../styles/theme'
+import { PremiumPublicTruckCard } from '../../components/customer/PremiumPublicTruckCard'
+import { PublicReadStatus } from '../../components/publicRead/PublicReadStatus'
+import { isOfficialPublicReadBackendEnabled } from '../../features/publicRead/runtime'
+import { usePublicFavoriteStores } from '../../features/publicRead/usePublicRead'
 
 export function CustomerFavoritesScreen() {
   const winter = useSeasonalTheme().season === 'christmas'
@@ -21,6 +25,9 @@ export function CustomerFavoritesScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
   const { favoriteIds } = useAppState()
   const favorites = foodTrucks.filter((truck) => favoriteIds.has(truck.id))
+  const backendMode = isOfficialPublicReadBackendEnabled()
+  const publicFavorites = usePublicFavoriteStores(backendMode, Array.from(favoriteIds))
+  const favoriteCount = backendMode ? publicFavorites.items.length : favorites.length
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
@@ -33,12 +40,14 @@ export function CustomerFavoritesScreen() {
         </View>
         {!winter ? <View style={styles.savedTrukuBanner}><ChristmasBackdrop scene="profile" style={{opacity: 0.25}} /><ChristmasHeroTrim /><ChristmasTrim corner /><TrukuIllustration mood="favorite" christmasPose="gift" size={75} /><View style={styles.savedTrukuCopy}><Text style={styles.savedTrukuEyebrow}>{winter ? "트쿠의 겨울 추천" : "트쿠의 추천"}</Text><Text style={styles.savedTrukuTitle}>트쿠와 함께 모은 골목의 맛</Text><Text style={styles.savedTrukuSub}>좋아하는 푸드트럭을 다시 만나봐.</Text></View></View> : null}
         <View style={styles.summaryRow}>
-          <Text style={styles.summary}>{favorites.length}개의 저장된 매장</Text>
+          <Text style={styles.summary}>{favoriteCount}개의 저장된 매장</Text>
 
         </View>
-        {favorites.length ? (
+        {backendMode && publicFavorites.loading ? <Text style={styles.loading}>찜한 공개 매장을 불러오는 중이에요.</Text> : null}
+        {backendMode && publicFavorites.error ? <PublicReadStatus error={publicFavorites.error} onRetry={publicFavorites.reload} /> : null}
+        {backendMode && (publicFavorites.loading || publicFavorites.error) ? null : favoriteCount ? (
           <View style={styles.list}>
-            {favorites.map((truck) => <PremiumTruckCard compact key={truck.id} truck={truck} onPress={() => navigation.navigate('TruckDetail', { truckId: truck.id })} />)}
+            {backendMode ? publicFavorites.items.map((store) => <PremiumPublicTruckCard compact key={store.id} store={store} onPress={() => navigation.navigate('TruckDetail', { truckId: store.id })} />) : favorites.map((truck) => <PremiumTruckCard compact key={truck.id} truck={truck} onPress={() => navigation.navigate('TruckDetail', { truckId: truck.id })} />)}
           </View>
         ) : (
           <View style={styles.empty}>
@@ -82,4 +91,5 @@ const styles = StyleSheet.create({
   searchButton: { minHeight: 50, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: premiumSpacing.xs, alignSelf: 'stretch', marginTop: premiumSpacing.lg, borderRadius: premiumRadius.control, backgroundColor: premiumColors.accent },
   searchButtonText: { color: premiumColors.white, fontSize: 12, fontWeight: '900' },
   demoNotice: { color: premiumColors.inkMuted, fontSize: 10, lineHeight: 15, textAlign: 'center' },
+  loading: { color: premiumColors.inkMuted, paddingVertical: 20, fontSize: 12, textAlign: 'center' },
 })

@@ -1,4 +1,6 @@
 const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
 
 const { ApiClientError } = require('../src/api/client.ts')
 const {
@@ -10,6 +12,7 @@ const {
   fetchPublicStorePageWithCursorRecovery,
 } = require('../src/api/publicRead.ts')
 const { createPublicReadPreviewModeRequester } = require('../src/features/publicReadPreview/dataSource.ts')
+const { isOfficialPublicReadBackendEnabled, readOfficialPublicReadMode } = require('../src/features/publicRead/runtime.ts')
 const { createPublicReadPreviewRequester } = require('../src/features/publicReadPreview/mockPublicRead.ts')
 const {
   appendUniquePublicStores,
@@ -27,6 +30,34 @@ const {
 const STORE_ID = '10000000-0000-4000-8000-000000000001'
 
 async function main() {
+  const originalMode = process.env.EXPO_PUBLIC_PUBLIC_READ_MODE
+  delete process.env.EXPO_PUBLIC_PUBLIC_READ_MODE
+  assert.equal(readOfficialPublicReadMode(), 'fixture')
+  assert.equal(isOfficialPublicReadBackendEnabled(), false)
+  process.env.EXPO_PUBLIC_PUBLIC_READ_MODE = 'backend'
+  assert.equal(readOfficialPublicReadMode(), 'backend')
+  assert.equal(isOfficialPublicReadBackendEnabled(), true)
+  process.env.EXPO_PUBLIC_PUBLIC_READ_MODE = 'unexpected'
+  assert.throws(() => readOfficialPublicReadMode(), (error) => error instanceof ApiClientError && error.kind === 'configuration')
+  if (originalMode === undefined) delete process.env.EXPO_PUBLIC_PUBLIC_READ_MODE
+  else process.env.EXPO_PUBLIC_PUBLIC_READ_MODE = originalMode
+
+  const readSource = (relativePath) => fs.readFileSync(path.resolve(__dirname, '..', relativePath), 'utf8')
+  for (const screen of [
+    'src/pages/customer/CustomerHomeScreen.tsx',
+    'src/pages/customer/CustomerSearchScreen.tsx',
+    'src/pages/customer/CustomerMapScreen.tsx',
+    'src/pages/customer/CustomerFavoritesScreen.tsx',
+    'src/pages/customer/TruckDetailScreen.tsx',
+  ]) {
+    assert.match(readSource(screen), /isOfficialPublicReadBackendEnabled/, `${screen} should preserve explicit Fixture/Backend mode selection`)
+  }
+  const runtimeHook = readSource('src/features/publicRead/usePublicRead.ts')
+  assert.doesNotMatch(runtimeHook, /createPublicReadPreviewRequester/, 'official Backend failures must not fall back to Fixture data')
+  assert.match(runtimeHook, /AbortController/, 'official requests should be cancelled on query or screen changes')
+  const publicCard = readSource('src/components/customer/PremiumPublicTruckCard.tsx')
+  assert.match(publicCard, /onError=\{\(\) => setImageFailed\(true\)\}/, 'thumbnail failures should stay isolated from store data')
+  assert.match(publicCard, /approved-pack\/trucks\/red_truck\.png/, 'missing thumbnails should use the approved neutral truck placeholder')
   assert.equal(publicOpenStatus(true), '영업 중')
   assert.equal(publicOpenStatus(false), '영업 종료')
   assert.equal(publicOpenStatus(null), '영업 정보 없음')

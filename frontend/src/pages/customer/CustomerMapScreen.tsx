@@ -6,7 +6,7 @@ import { useIsFocused, useNavigation } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { StatusBar } from 'expo-status-bar'
 import * as Location from 'expo-location'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
@@ -16,6 +16,10 @@ import { TrukuIllustration } from '../../components/TrukuIllustration'
 import { resolveMapProvider } from '../../features/map/provider'
 import type { RootStackParamList } from '../../navigation/types'
 import { premiumColors, premiumRadius, premiumShadow, premiumSpacing } from '../../styles/theme'
+import { PremiumPublicTruckCard } from '../../components/customer/PremiumPublicTruckCard'
+import { PublicReadStatus } from '../../components/publicRead/PublicReadStatus'
+import { isOfficialPublicReadBackendEnabled } from '../../features/publicRead/runtime'
+import { usePublicStoreList } from '../../features/publicRead/usePublicRead'
 
 type LocationState = 'idle' | 'granted' | 'denied' | 'gps-off'
 
@@ -33,8 +37,32 @@ export function CustomerMapScreen() {
   const [region, setRegion] = useState('성수동')
   const [layers, setLayers] = useState(false)
   const [selectedId, setSelectedId] = useState(foodTrucks[0]?.id)
+  const backendMode = isOfficialPublicReadBackendEnabled()
+  const publicStores = usePublicStoreList(backendMode, { limit: 50 })
   const mapProvider = resolveMapProvider(process.env.EXPO_PUBLIC_MAP_MODE, false)
   const selectedTruck = useMemo(() => foodTrucks.find((truck) => truck.id === selectedId) ?? foodTrucks[0], [selectedId])
+  const mappableStores = useMemo(() => publicStores.items.filter((store) => store.displayLocation?.latitude !== null && store.displayLocation?.longitude !== null), [publicStores.items])
+  const publicBounds = useMemo(() => {
+    const latitudes = mappableStores.map((store) => store.displayLocation!.latitude!)
+    const longitudes = mappableStores.map((store) => store.displayLocation!.longitude!)
+    return {
+      minLatitude: Math.min(...latitudes), maxLatitude: Math.max(...latitudes),
+      minLongitude: Math.min(...longitudes), maxLongitude: Math.max(...longitudes),
+    }
+  }, [mappableStores])
+  const selectedPublicStore = useMemo(() => publicStores.items.find((store) => store.id === selectedId) ?? publicStores.items[0] ?? null, [publicStores.items, selectedId])
+  useEffect(() => {
+    const firstStore = publicStores.items[0]
+    if (backendMode && firstStore && !publicStores.items.some((store) => store.id === selectedId)) setSelectedId(firstStore.id)
+  }, [backendMode, publicStores.items, selectedId])
+
+  const publicPinPosition = (store: (typeof mappableStores)[number]) => {
+    const latitudeSpan = publicBounds.maxLatitude - publicBounds.minLatitude
+    const longitudeSpan = publicBounds.maxLongitude - publicBounds.minLongitude
+    const vertical = latitudeSpan === 0 ? 0.5 : (publicBounds.maxLatitude - store.displayLocation!.latitude!) / latitudeSpan
+    const horizontal = longitudeSpan === 0 ? 0.5 : (store.displayLocation!.longitude! - publicBounds.minLongitude) / longitudeSpan
+    return { top: `${24 + vertical * 34}%`, left: `${14 + horizontal * 70}%` }
+  }
 
   const requestLocation = async () => {
     const enabled = await Location.hasServicesEnabledAsync()
@@ -57,10 +85,10 @@ export function CustomerMapScreen() {
         {[0, 1, 2, 3, 4, 5].map((row) => <View key={`h-${row}`} style={[styles.roadHorizontal, { top: 62 + row * 69, transform: [{ rotate: row % 2 ? '-5deg' : '3deg' }] }]} />)}
         {[0, 1, 2, 3].map((column) => <View key={`v-${column}`} style={[styles.roadVertical, { left: 36 + column * 98, transform: [{ rotate: column % 2 ? '9deg' : '-7deg' }] }]} />)}
 
-        {foodTrucks.map((truck, index) => {
-          const selected = truck.id === selectedTruck?.id
+        {(backendMode ? mappableStores : foodTrucks).map((truck, index) => {
+          const selected = backendMode ? truck.id === selectedPublicStore?.id : truck.id === selectedTruck?.id
           return (
-            <Pressable accessibilityRole="button" accessibilityLabel={`${truck.name} 지도 핀 선택`} key={truck.id} style={[styles.pin, pinPositions[index], selected && styles.pinSelected]} onPress={() => setSelectedId(truck.id)}>
+            <Pressable accessibilityRole="button" accessibilityLabel={`${truck.name} 지도 핀 선택`} key={truck.id} style={[styles.pin, backendMode ? publicPinPosition(truck as (typeof mappableStores)[number]) : pinPositions[index], selected && styles.pinSelected]} onPress={() => setSelectedId(truck.id)}>
               <MaterialCommunityIcons name="truck-outline" size={selected ? 21 : 18} color={premiumColors.white} />
             </Pressable>
           )
@@ -78,7 +106,7 @@ export function CustomerMapScreen() {
               <MaterialCommunityIcons name="tune-variant" size={21} color={premiumColors.ink} />
             </Pressable>
           </View>
-          <View style={styles.mockBadge}><Text style={styles.mockBadgeText}>{winter ? '❄ WINTER MAP · 지도 연결 준비 중' : '지도 연결 준비 중'}</Text></View>
+          <View style={styles.mockBadge}><Text style={styles.mockBadgeText}>{backendMode ? '공개 좌표 · Mock 지도 Provider' : winter ? '❄ WINTER MAP · 지도 연결 준비 중' : '지도 연결 준비 중'}</Text></View>
         </SafeAreaView>
 
         <Pressable accessibilityRole="button" accessibilityLabel="내 위치 사용" onPress={() => void requestLocation()} style={styles.locateButton}>
@@ -88,11 +116,13 @@ export function CustomerMapScreen() {
         <View style={styles.bottomPanel}>
           <View style={styles.handle} />
           <View style={styles.panelHeader}>
-            <View><Text style={styles.panelEyebrow}>{winter ? '❄ WINTER · NEAR ' : 'NEAR '}{region || '지역 미지정'}</Text><Text style={styles.panelTitle}>주변 푸드트럭 {foodTrucks.length}곳</Text></View>
+            <View><Text style={styles.panelEyebrow}>{winter ? '❄ WINTER · NEAR ' : 'NEAR '}{region || '지역 미지정'}</Text><Text style={styles.panelTitle}>주변 푸드트럭 {backendMode ? publicStores.items.length : foodTrucks.length}곳</Text></View>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}><ChristmasTrim /><TrukuIllustration mood="location" christmasPose="map" size={35} /></View>
           </View>
-          <Text accessibilityLiveRegion="polite" style={styles.providerNotice}>{locationMessage}</Text>
-          {selectedTruck ? <PremiumTruckCard compact truck={selectedTruck} onPress={() => navigation.navigate('TruckDetail', { truckId: selectedTruck.id })} /> : null}
+          <Text accessibilityLiveRegion="polite" style={styles.providerNotice}>{backendMode ? '서버 공개 좌표를 Mock 지도 위에 표시합니다. 실제 Kakao 지도 전환은 Provider 준비 후 적용됩니다.' : locationMessage}</Text>
+          {backendMode && publicStores.error ? <PublicReadStatus error={publicStores.error} onRetry={publicStores.reload} /> : null}
+          {backendMode && !publicStores.loading && !publicStores.error && publicStores.items.length === 0 ? <Text style={styles.providerNotice}>현재 지도에 표시할 공개 푸드트럭이 없어요.</Text> : null}
+          {backendMode ? selectedPublicStore ? <PremiumPublicTruckCard compact store={selectedPublicStore} onPress={() => navigation.navigate('TruckDetail', { truckId: selectedPublicStore.id })} /> : null : selectedTruck ? <PremiumTruckCard compact truck={selectedTruck} onPress={() => navigation.navigate('TruckDetail', { truckId: selectedTruck.id })} /> : null}
         </View>
       </View>
     </View>

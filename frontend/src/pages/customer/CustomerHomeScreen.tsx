@@ -15,6 +15,10 @@ import { useMockPhotography } from '../../features/seasonal/christmasMockPhotogr
 import { getChristmasPose, trukuAssets } from '../../assets/truku'
 import { useSeasonalTheme } from '../../features/seasonal/SeasonalTheme'
 import { useAppState } from '../../hooks/useAppState'
+import { PremiumPublicTruckCard } from '../../components/customer/PremiumPublicTruckCard'
+import { PublicReadStatus } from '../../components/publicRead/PublicReadStatus'
+import { isOfficialPublicReadBackendEnabled } from '../../features/publicRead/runtime'
+import { usePublicStoreList } from '../../features/publicRead/usePublicRead'
 import type { RootStackParamList } from '../../navigation/types'
 import { premiumColors, premiumShadow } from '../../styles/theme'
 
@@ -130,6 +134,8 @@ export function CustomerHomeScreen() {
   const side = compact ? 14 : 19
   const cardWidth = Math.max(1, (width - side * 2 - 12) / 2)
   const [query, setQuery] = useState('')
+  const backendMode = isOfficialPublicReadBackendEnabled()
+  const publicStores = usePublicStoreList(backendMode, { limit: 2 })
   const openSearch = () => navigation.navigate('CustomerSearch')
   const submitSearch = (value: string) => {
     Keyboard.dismiss()
@@ -217,8 +223,8 @@ export function CustomerHomeScreen() {
       <View style={[styles.section, { paddingHorizontal: side }]}>
         <View style={styles.sectionHeader}>
           <View style={styles.sectionCopy}><Text style={[styles.eyebrow, winter && styles.winterEyebrow]}>NEAR YOU</Text>
-            <Text style={[styles.sectionTitle, compact && styles.sectionTitleSmall, winter && styles.winterWhite]}>{winter ? '따뜻한 겨울 푸드트럭' : '지금 가까운 푸드트럭'}</Text>
-            <Text style={[styles.sectionSubtitle, winter && styles.winterSubtitle]}>{winter ? '오늘의 겨울 간식, 트쿠가 골라줄게' : '동네에서 발견하는 맛있는 순간'}</Text>
+            <Text style={[styles.sectionTitle, compact && styles.sectionTitleSmall, winter && styles.winterWhite]}>{backendMode ? '공개 푸드트럭' : winter ? '따뜻한 겨울 푸드트럭' : '지금 가까운 푸드트럭'}</Text>
+            <Text style={[styles.sectionSubtitle, winter && styles.winterSubtitle]}>{backendMode ? 'Backend가 공개한 매장을 확인해 보세요' : winter ? '오늘의 겨울 간식, 트쿠가 골라줄게' : '동네에서 발견하는 맛있는 순간'}</Text>
           </View>
           <Image accessibilityLabel={winter ? '겨울 축제를 좋아하는 트쿠' : '신이 난 트쿠'} source={getPose(truku, winter ? 'excited' : 'excited')} resizeMode="contain" style={styles.sectionMascot} />
         </View>
@@ -226,9 +232,14 @@ export function CustomerHomeScreen() {
           <MaterialCommunityIcons name="map-marker-radius-outline" size={17} color={P.orange} />
           <Text style={[styles.sectionMapLinkText, winter && styles.sectionMapWinter]}>트럭 지도로 둘러보기</Text><MaterialCommunityIcons name="arrow-right" size={16} color={P.orange} />
         </Pressable>
-        <View style={styles.truckGrid}>
+        {backendMode ? <View style={styles.publicTruckList}>
+          {publicStores.loading ? <Text style={styles.backendNotice}>공개 푸드트럭을 불러오는 중이에요.</Text> : null}
+          {publicStores.error ? <PublicReadStatus error={publicStores.error} onRetry={publicStores.reload} /> : null}
+          {!publicStores.loading && !publicStores.error && publicStores.items.length === 0 ? <Text style={styles.backendNotice}>현재 공개된 푸드트럭이 없어요.</Text> : null}
+          {publicStores.items.map((store) => <PremiumPublicTruckCard key={store.id} store={store} onPress={() => navigation.navigate('TruckDetail', { truckId: store.id })} />)}
+        </View> : <View style={styles.truckGrid}>
           {foodTrucks.slice(0, 2).map((truck) => <NearbyCard key={truck.id} truck={truck} width={cardWidth} onOpen={() => navigation.navigate('TruckDetail', { truckId: truck.id })} />)}
-        </View>
+        </View>}
       </View>
 
       {winter ? <View style={[styles.seasonFoodPanel, { marginHorizontal: side }]}>
@@ -280,7 +291,7 @@ export function CustomerHomeScreen() {
         </ImageBackground>
       </Pressable>
       </> : null}
-      <Text style={[styles.mockNotice, winter && styles.winterSubtitle, { marginHorizontal: side }]}>매장·영업 정보는 예시이며 실제 영업 정보와 다를 수 있어요.</Text>
+      <Text style={[styles.mockNotice, winter && styles.winterSubtitle, { marginHorizontal: side }]}>{backendMode ? '공개 Backend가 전달한 매장·영업 정보입니다.' : '매장·영업 정보는 예시이며 실제 영업 정보와 다를 수 있어요.'}</Text>
     </ScrollView>
   </View>
 }
@@ -419,6 +430,8 @@ const styles = StyleSheet.create({
   sectionMapLinkText: { color: P.orange, fontWeight: '900', fontSize: 11, flex: 1 },
   sectionMapWinter: { color: P.forest },
   truckGrid: { flexDirection: 'row', gap: 12 },
+  publicTruckList: { gap: 12 },
+  backendNotice: { color: P.muted, paddingVertical: 18, fontSize: 12, lineHeight: 18, textAlign: 'center' },
   truckCard: { borderRadius: 18, overflow: 'hidden', borderWidth: 1, borderColor: P.border, backgroundColor: P.paper, ...premiumShadow },
   truckPhoto: { height: 142, justifyContent: 'space-between', alignItems: 'flex-start', padding: 10 },
   truckPhotoRounded: { borderTopLeftRadius: 18, borderTopRightRadius: 18 },
