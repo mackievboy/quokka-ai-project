@@ -13,6 +13,9 @@ MIME_EXTENSIONS = {'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp'
 IMAGE_NAMES = {'final.png':'sns_final','base-art.png':'sns_base_art','artwork.svg':'sns_artwork',
     'information.svg':'sns_information','information-fields.json':'sns_information_fields',
     'app-512.jpg':'app_thumbnail','landing.png':'landing_image','landing-result.json':'landing_result'}
+CHANNEL_HOLD_REASONS = frozenset({'ARTIFACT_INTEGRITY_MISMATCH'})
+STAGE_HOLD_REASONS = frozenset({'POST_IMAGE_NOT_ELIGIBLE','ARTIFACT_INTEGRITY_MISMATCH',
+    'INVALID_LLM_RESULT','LLM_RESULT_TOO_LARGE','BRIEF_NOT_POST_COMPATIBLE'})
 
 
 class ExecutionError(Exception):

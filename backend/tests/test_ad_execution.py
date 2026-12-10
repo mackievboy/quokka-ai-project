@@ -140,9 +140,45 @@ class WorkerTests(IsolatedAsyncioTestCase):
 
     async def test_corrupt_bytes_do_not_reach_put_or_completion(self):
         self.producer.fetch.return_value=(b'wrong','image/jpeg')
-        with self.assertRaises(ExecutionError): await self.worker.run_once()
+        await self.worker.run_once()
+        self.repo.hold.assert_awaited_once_with(LEASE,reason='ARTIFACT_INTEGRITY_MISMATCH')
+        self.repo.uncertain.assert_not_called()
         self.storage.ensure.assert_not_called()
         self.repo.complete.assert_not_called()
+
+    async def test_verified_generation_r2_integrity_failure_is_held(self):
+        self.storage.ensure.side_effect=ExecutionError('ARTIFACT_INTEGRITY_MISMATCH')
+        self.assertTrue(await self.worker.run_once())
+        self.repo.observe.assert_awaited_once_with(LEASE,OBSERVATION)
+        self.repo.hold.assert_awaited_once_with(LEASE,reason='ARTIFACT_INTEGRITY_MISMATCH')
+        self.repo.uncertain.assert_not_called()
+        self.repo.complete.assert_not_called()
+        self.producer.submit_image.assert_not_called()
+        self.producer.retry_channel.assert_not_called()
+
+    async def test_reconcile_of_verified_manifest_can_hold_without_recreating(self):
+        self.repo.reconcile_claim.return_value=replace(LEASE,observation=OBSERVATION)
+        self.storage.ensure.side_effect=ExecutionError('ARTIFACT_INTEGRITY_MISMATCH')
+        await self.worker.reconcile(BINDING.dispatch_id)
+        self.repo.hold.assert_awaited_once()
+        self.producer.lookup_channel.assert_not_called()
+        self.producer.submit_image.assert_not_called()
+        self.producer.retry_channel.assert_not_called()
+
+    async def test_uncommitted_terminal_result_must_not_release_capacity(self):
+        self.repo.observe.side_effect=ExecutionError('ARTIFACT_INTEGRITY_MISMATCH')
+        with self.assertRaises(ExecutionError): await self.worker.run_once()
+        self.repo.uncertain.assert_awaited_once()
+        self.repo.hold.assert_not_called()
+        self.storage.ensure.assert_not_called()
+
+    async def test_ambiguous_storage_errors_keep_unknown(self):
+        for code in ('STORAGE_NOT_OBSERVED','STORAGE_UNAVAILABLE','STORAGE_READ_UNCERTAIN'):
+            self.repo.uncertain.reset_mock()
+            self.storage.ensure.side_effect=ExecutionError(code)
+            with self.assertRaises(ExecutionError): await self.worker.run_once()
+            self.repo.uncertain.assert_awaited_once()
+        self.repo.hold.assert_not_called()
 
     async def test_caller_cancellation_propagates_after_uncertainty_is_recorded(self):
         self.producer.lookup_channel.side_effect=asyncio.CancelledError()
@@ -247,16 +283,19 @@ class R2WriteTests(IsolatedAsyncioTestCase):
     async def test_redirect_unavailable_and_auth_errors_never_write(self):
         for status in (302,401,403,500):
             self.requests.clear(); self.get_status=status
-            with self.assertRaises(ExecutionError): await self.ensure()
+            with self.assertRaises(ExecutionError) as caught: await self.ensure()
+            self.assertEqual(caught.exception.code,'STORAGE_READ_UNCERTAIN')
             self.assertEqual([r.method for r in self.requests],['GET'])
 
     async def test_mime_and_oversized_body_are_rejected(self):
         key='/private-test/'+ARTIFACT.object_key(BINDING)
         self.objects[key]=BODY
         self.get_mime='text/html'
-        with self.assertRaises(ExecutionError): await self.ensure()
+        with self.assertRaises(ExecutionError) as caught: await self.ensure()
+        self.assertEqual(caught.exception.code,'ARTIFACT_INTEGRITY_MISMATCH')
         self.get_mime='image/jpeg'; self.objects[key]=BODY+b'x'
-        with self.assertRaises(ExecutionError): await self.ensure()
+        with self.assertRaises(ExecutionError) as caught: await self.ensure()
+        self.assertEqual(caught.exception.code,'ARTIFACT_INTEGRITY_MISMATCH')
 
     async def test_wrong_key_and_expired_credentials_never_send(self):
         for key,expires in (('other',NOW+timedelta(seconds=60)),(ARTIFACT.object_key(BINDING),NOW)):
@@ -321,6 +360,41 @@ class RevisionStageTests(IsolatedAsyncioTestCase):
         self.producer.post.assert_awaited_once_with(stage,BODY,30)
         self.producer.brief.assert_not_called()
         self.producer.submit_image.assert_not_called()
+
+    async def test_post_oversized_or_wrong_type_is_held_before_fetch_or_call(self):
+        for artifact in (replace(ARTIFACT,byte_length=5*1024*1024+1),replace(ARTIFACT,content_type='image/svg+xml')):
+            stage=replace(self.stage,stage='post',brief_response=BRIEF_RESPONSE,post_image=(BINDING,artifact))
+            self.repo.claim_stage.return_value=stage
+            await self.worker.run_once()
+            self.repo.hold_stage.assert_awaited_with(stage,'POST_IMAGE_NOT_ELIGIBLE')
+        self.producer.fetch.assert_not_called()
+        self.producer.post.assert_not_called()
+        self.repo.stage_uncertain.assert_not_called()
+
+    async def test_post_source_integrity_failure_is_held_without_llm_call(self):
+        stage=replace(self.stage,stage='post',brief_response=BRIEF_RESPONSE,post_image=(BINDING,ARTIFACT))
+        self.repo.claim_stage.return_value=stage
+        self.producer.fetch.return_value=(b'corrupt','image/jpeg')
+        await self.worker.run_once()
+        self.repo.hold_stage.assert_awaited_once_with(stage,'ARTIFACT_INTEGRITY_MISMATCH')
+        self.producer.post.assert_not_called()
+        self.repo.stage_uncertain.assert_not_called()
+
+    async def test_fetch_adapter_integrity_rejection_also_holds_post(self):
+        stage=replace(self.stage,stage='post',brief_response=BRIEF_RESPONSE,post_image=(BINDING,ARTIFACT))
+        self.repo.claim_stage.return_value=stage
+        self.producer.fetch.side_effect=ExecutionError('ARTIFACT_INTEGRITY_MISMATCH')
+        await self.worker.run_once()
+        self.repo.hold_stage.assert_awaited_once()
+        self.producer.post.assert_not_called()
+
+    async def test_received_invalid_llm_shape_is_held_without_resubmission(self):
+        self.producer.brief.return_value=self.result(self.stage,{'content':{},'issues':[]})
+        self.repo.finish_stage.side_effect=ExecutionError('INVALID_LLM_RESULT')
+        await self.worker.run_once()
+        self.repo.hold_stage.assert_awaited_once_with(self.stage,'INVALID_LLM_RESULT')
+        self.repo.stage_uncertain.assert_not_called()
+        self.producer.brief.assert_awaited_once()
 
     async def test_llm_response_loss_is_unknown_without_lookup_or_retry(self):
         for kind in ('brief','post'):

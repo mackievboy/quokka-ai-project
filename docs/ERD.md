@@ -262,3 +262,5 @@ RLS·정확한 컬럼 권한·좁은 이력 trigger·적용/복구 순서는 [�
 신규 Migration은 `202612100001_ad_execution_candidate.sql`이며 #66 다음 순서다. 현재 ad_jobs를 backfill하거나 상태를 바꾸지 않는다. source_asset_id는 인가된 원본 registry 연결을 요구하는 내부 참조이고 실제 사진 registry의 FK가 구현됐다는 의미가 아니다. 상태·버전·입력 의미는 [계약 후보](../shared/contracts/ad-execution-candidate.md), 적용/복구·권한은 [정책 안내](../supabase/policies/ad-execution-candidate.md)를 따른다. 실제 공유 DB 적용은 별도 승인 단계다.
 
 리뷰 후 `202612100002_ad_revision_workflow.sql`을 다음 순서로 추가했다. 기존 Migration은 유지하며 engines/workflows/workflow_events 및 executor의 접수 version 읽기만 추가한다. 예전 run의 workflow 자동 생성·모델 재접수는 하지 않는다. 저장된 Brief/Post와 엔진/원본 연결은 trigger로 불변이다. 확정 참조는 현재 두 채널 저장, 검수 통과 Post 및 저장된 SNS 출처 SHA/dispatch 대조를 모두 요구한다.
+
+`202612100003_ad_execution_hold_reasons.sql`은 attempts/workflows에 nullable `hold_reason`을 추가한다. NULL 또는 held 상태의 지정된 사유만 CHECK로 허용하며 executor에 해당 컬럼 SELECT/UPDATE만 부여한다. 기존 행은 NULL로 유지하고 기존 Migration·이력·manifest·저장 영수증을 변경하지 않는다. 사유와 상태 의미의 원본은 [단일 계약 후보](../shared/contracts/ad-execution-candidate.md)다. Backend/Infra 보안 및 Frontend 상태 소비자 리뷰 대상이며 공유 DB 적용은 별도 승인한다.

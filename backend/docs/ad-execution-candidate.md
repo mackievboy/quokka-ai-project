@@ -63,6 +63,16 @@ Image·LLM·Frontend 리뷰를 반영했다. 최초 두 dispatch의 단일 Image
 
 리뷰 수정본 검증: Python 3.12.10의 공식 Backend **427개**(실행/저장/리뷰 회귀 41개 포함), ComfyUI Mock **7개**, pip check 통과. PostgreSQL 17.12 localhost TLS에서 두 Migration rollback·동시 단일 Brief/Image 실행권·채널 공유 ID·Post 전 확정 차단·랜딩 재시도 시 문구 보존·Image 응답 유실/재시작 대조·LLM 유실 재호출 차단·held 이전본 보존·취소 증빙·Post 예산 예약·유료 호출 직전 승인 철회·INSERT 전 preflight·점주 내부 조회의 권한/비노출·결과/엔진/이력 불변·기존 계정 격리 및 권한 drift 검증을 통과했고 임시 서버 종료를 확인했다. 실제 외부 연결은 실행하지 않았다.
 
+## 무결성 보류 및 슬롯 해제 (2026-12-10)
+
+Infra의 무결성 오류 고착 리뷰를 반영했다. 종결 rendered manifest가 DB에 저장된 채널의 바이트/MIME/길이/SHA 오류는 명시적 held 사유로 남기고 lease를 해제한다. 원본·기존 객체·manifest·이전 확정본을 보존하며 재생성·덮어쓰기·자동 재시도를 하지 않는다. 원격 응답 유실/HTTP 오류/미확정 종결 증빙은 unknown으로 유지한다. Post는 크기/형식 제한을 호출 전에 검사하고, 이미지 무결성 및 응답 수신 후 결과 검증 오류도 보류한다. 상세 의미는 [단일 계약 후보](../../shared/contracts/ad-execution-candidate.md)를 따른다.
+
+`202612100003_ad_execution_hold_reasons.sql`은 nullable 사유·상태 CHECK와 해당 컬럼의 executor SELECT/UPDATE를 별도 추가한다. 기존 Migration은 수정하지 않는다. Backend/Infra 보안·Frontend 상태 소비자 리뷰 대상이며 공유 환경 적용은 별도다.
+
+Python 3.12.10 공식 Backend **435개**(실행/저장 회귀 **49개** 포함), ComfyUI Mock **7개**, pip check 통과. PostgreSQL 17.12 localhost TLS에서 세 번째 Migration 주입 실패 rollback, 실제 제한 executor, 저장된 manifest로 재시작 대조→손상된 R2 객체 보존/PUT 없음/held, max_active=1에서 다른 매장 실행권 획득, 종결 증빙 없는 unknown 슬롯 유지, 부적합 Post의 호출 없는 보류와 사유 투영을 확인했다. 기존 전체 DB 회귀도 통과했고 임시 서버 종료를 확인했다. R2/LLM/Image는 Mock이며 외부 연결은 실행하지 않았다.
+
+revision 간 조건부 Brief 재사용 및 Image 생성 Post 전용 파생본은 입력/부모 출처·품질 계약 협의 후 연결할 항목이다. 현재 원본을 임의 축소하거나 썸네일로 대체하지 않는다.
+
 ## 제한
 
 - enqueue, retry, cancel, status는 신뢰하는 내부 명령이다. owner_status는 검증된 actor의 현재 매장 권한을 별도로 검사하지만 HTTP 경로는 없다. owner HTTP로 바로 노출하지 않는다. 상태 조회를 Frontend에 연결할 때 현재 매장 권한과 허용 필드를 별도로 검증한다.

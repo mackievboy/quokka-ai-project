@@ -97,6 +97,15 @@ async def run(port,password,certificate):
                 raise AssertionError('Injected migration failure did not roll back')
             assert await admin.fetchval('SELECT to_regclass($1)',absent) is None
             await admin.execute(migration)
+        migration=(launcher.ROOT/'supabase/migrations/202612100003_ad_execution_hold_reasons.sql').read_text(encoding='utf-8')
+        try:
+            await admin.execute(migration.replace('COMMIT;','SELECT 1/0; COMMIT;'))
+        except asyncpg.DivisionByZeroError:
+            await admin.execute('ROLLBACK')
+        else:
+            raise AssertionError('Hold reason migration failure did not roll back')
+        assert not await admin.fetchval("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='ad_execution' AND column_name='hold_reason')")
+        await admin.execute(migration)
         await admin.execute("ALTER ROLE quokka_ad_executor_login PASSWORD '"+password+"'")
         async def make_pool(user):
             pool=await asyncpg.create_pool(user=user,min_size=0,max_size=4,**options)
@@ -200,6 +209,77 @@ async def run(port,password,certificate):
             assert all(key not in json.dumps(view) for key in ('dispatch_id','lease_token','object_key','image_read','brief_response'))
             await rejects(repo.owner_status(owner_checks.B,owner_checks.STORE,identity),'JOB_NOT_AUTHORIZED')
             print('PASS: failed-channel-only retry has stable idempotency, preserves saved copy and successful SNS without another Image job',flush=True)
+
+            # A confirmed generation with corrupt stored bytes must not occupy the
+            # only global slot forever. Another store still gets execution rights.
+            await admin.execute('UPDATE ad_execution.control SET max_active=1')
+            corrupt=await job('corrupt-object'); await enqueue(corrupt)
+            await worker.run_once(); await worker.run_once()
+            active=await repo.claim()
+            terminal=producer.result(active.binding)
+            await repo.observe(active,terminal)
+            await repo.uncertain(active)  # restart after the terminal manifest committed
+            artifact=terminal.artifacts[0]
+            path='/private-test/'+artifact.object_key(active.binding)
+            objects[path]=(b'X'*len(BODY),'image/jpeg')
+            puts=requests.count('PUT')
+            calls=len(producer.calls)
+            await worker.reconcile(active.binding.dispatch_id)
+            row=next(r for r in (await repo.status(corrupt))[1] if r['dispatch_id']==active.binding.dispatch_id)
+            assert row['state']=='held' and row['hold_reason']=='ARTIFACT_INTEGRITY_MISMATCH'
+            assert row['lease_token'] is None and row['lease_until'] is None
+            assert json.loads(row['observation'])['outcome']=='rendered' and row['storage_receipt'] is None
+            assert requests.count('PUT')==puts and objects[path]==(b'X'*len(BODY),'image/jpeg')
+            assert len(producer.calls)==calls  # saved manifest: no lookup or regeneration
+            view=await repo.owner_status(owner_checks.A,owner_checks.STORE,corrupt)
+            assert view['state']=='held'
+            assert next(c for c in view['channels'] if c['channel']==active.binding.channel)['reason_code']=='ARTIFACT_INTEGRITY_MISMATCH'
+            await rejects(repo.retry(corrupt,1,active.binding.channel,1,uuid4()),'RETRY_NOT_CONFIRMED_SAFE')
+
+            # Synthetic private source belonging to B, created only in this local DB.
+            menu_b,session_b=uuid4(),uuid4()
+            await admin.execute("INSERT INTO public.menus(id,store_id,name,price,is_selling) VALUES($1,$2,'Other menu',1000,true)",menu_b,owner_checks.OTHER)
+            await admin.execute("INSERT INTO public.business_sessions(id,store_id,start_at,end_at,status,place_name) "
+                "SELECT $1,$2,start_at,end_at,'confirmed','Other square' FROM public.business_sessions WHERE id=$3",
+                session_b,owner_checks.OTHER,UUID(owner_checks.SESSION))
+            values_b=owner_checks.JobCreate(menu_ids=[str(menu_b)],featured_menu_id=str(menu_b),session_id=str(session_b))
+            item,_=await owner.submit(owner_checks.B,owner_checks.OTHER,'other-store-after-integrity',values_b)
+            other=UUID(item.id)
+            await repo.enqueue(owner_checks.OTHER,other,uuid4(),SHA,BUDGET,uuid4(),plan=PLAN)
+            next_stage=await repo.claim_stage()
+            assert next_stage.binding.store_id==owner_checks.OTHER and next_stage.binding.job_id==other
+            await worker._stage(next_stage)
+            await isolate(other); await isolate(corrupt)
+
+            # Conversely, no terminal generation evidence: unknown retains capacity.
+            uncertain=await job('unknown-slot'); await enqueue(uncertain)
+            await worker.run_once(); await worker.run_once()
+            active=await repo.claim()
+            await rejects(repo.hold(active,reason='ARTIFACT_INTEGRITY_MISMATCH'),'TERMINAL_RESULT_REQUIRED')
+            await repo.uncertain(active)
+            waiting=await job('waiting-after-unknown'); await enqueue(waiting)
+            assert await repo.claim_stage() is None and await repo.claim() is None
+            await isolate(uncertain); await isolate(waiting)
+
+            # Known Post input rejection releases its lease without another paid call.
+            ineligible=await job('post-ineligible'); await enqueue(ineligible)
+            await worker.run_once(); await worker.run_once()
+            await worker.run_once()  # SNS stored; shared Post can now be claimed
+            stage=await repo.claim_stage()
+            assert stage.stage=='post' and stage.binding.job_id==ineligible
+            original_binding,original_artifact=stage.post_image
+            # Boundary fixture: no large bytes or forged completion are submitted.
+            stage=replace(stage,post_image=(original_binding,replace(original_artifact,byte_length=5*1024*1024+1)))
+            calls=len(producer.calls)
+            await worker._stage(stage)
+            wf=await repo.workflow_status(ineligible,1)
+            assert wf['state']=='held' and wf['hold_reason']=='POST_IMAGE_NOT_ELIGIBLE'
+            assert wf['lease_token'] is None and wf['lease_until'] is None and wf['post_response'] is None
+            assert len(producer.calls)==calls
+            assert (await repo.owner_status(owner_checks.A,owner_checks.STORE,ineligible))['reason_code']=='POST_IMAGE_NOT_ELIGIBLE'
+            await isolate(ineligible)
+            await admin.execute('UPDATE ad_execution.control SET max_active=2')
+            print('PASS: corrupt R2 object held without overwrite/re-render, max_active=1 admits another store, unknown retains slot, ineligible Post holds without model call; reason migration rollback and owner projection',flush=True)
 
             # Default registry change does not change an existing pinned engine.
             await admin.execute('INSERT INTO ad_execution.engines(version,package_sha256,approved) VALUES($1,$2,true)','X-025','b'*64)

@@ -61,7 +61,7 @@
 | running | lease 보유. generation/storage phase를 분리하고 렌더 manifest를 PUT 전에 저장 |
 | unknown | timeout·연결/결과 불명·lease 만료·worker 중단. 자동 재접수/새 attempt 금지 |
 | failed | 어댑터가 확인한 종결 실패. retry_safe=true일 때만 명시적 재시도 가능 |
-| held | 검수 보류·예산 종료·취소/권한 회수/새 revision 때문에 후속 저장 중단. 보존 자료는 유지 |
+| held | 검수 보류·확인된 산출물 무결성/입력 부적합·예산 종료·취소/권한 회수/새 revision 때문에 후속 저장 중단. 보존 자료는 유지 |
 | stored | 필요한 모든 자산을 인증 GET으로 검증하고 receipt를 영속 저장. 공개/게시 승인 아님 |
 | cancelled | 실행 전 취소 또는 원격의 종결 취소 증빙 확인. 취소 요청만으로 실행 중 작업을 이 상태로 바꾸지 않음 |
 
@@ -72,6 +72,12 @@
 `ExecutionWorker.reconcile(dispatch_id)`는 명시적으로 호출한다. 저장된 rendered manifest가 없으면 producer.lookup_channel만 호출한다. 최초 채널 처리도 lookup_channel이다. 새 실패 채널 attempt만 retry_channel을 한 번 호출하고 대조는 이를 재호출하지 않는다. 어댑터는 원격 작업 ID와 이 내부 dispatch ID의 매핑을 보존해야 한다. 404·absent·timeout을 `retry_safe=true`로 해석하지 않는다. lookup/fetch가 생성·편집·재시도를 유발해서는 안 된다.
 
 LLM Brief/Post는 원격 lookup/fetch가 없는 동기 호출이다. 응답 유실·lease 만료는 해당 stage의 unknown으로 남기고 자동 재호출·retry_safe 승격·가상 조회를 하지 않는다. 저장된 Brief/Post를 재사용한다. 알려지지 않은 LLM 결과를 유료 재호출하는 수동 정책은 미합의다. Image 접수의 unknown만 `reconcile_image(job_id, revision)`에서 같은 Image ID를 조회한다.
+
+확인된 거부와 실행 결과 불명을 구분한다. DB에 `rendered` 종결 manifest를 먼저 저장했고 이후 원본/R2 GET의 실제 바이트·MIME·길이·SHA 또는 전송 표현이 다르면 해당 채널을 `held / ARTIFACT_INTEGRITY_MISMATCH`로 전환하고 lease를 해제한다. 기존 객체·manifest·다른 저장 결과·이전 확정 revision을 보존하며 PUT·새 키·재렌더·자동 재시도로 우회하지 않는다. HTTP 오류·timeout·조회 실패·미저장 종결 증빙은 unknown을 유지한다. held는 active 슬롯에서 제외되므로 다른 매장의 queued 작업이 진행할 수 있다. 만료/교체된 lease는 held 전환도 거부한다.
+
+Post 원본이 5MiB를 넘거나 PNG/JPEG/WebP가 아니면 fetch/모델 호출 전에 `POST_IMAGE_NOT_ELIGIBLE`로 held다. 호출 전 이미지 무결성 실패도 held이며, 올바른 단계/작업 응답을 받은 뒤 로컬 결과 검증에서 `INVALID_LLM_RESULT`, `LLM_RESULT_TOO_LARGE`, `BRIEF_NOT_POST_COMPATIBLE`가 확인돼도 해당 stage를 held로 둔다. 잘못 바인딩된 응답·모델 응답 유실은 unknown이다. allowlist 사유는 내부 점주 투영에만 추가하며 기존 HTTP 응답은 유지한다. 유료 재호출과 held 해제 경로는 없다.
+
+Image의 후속 제안인 revision 간 조건부 Brief 재사용과 Post 전용 파생본은 아직 구현하지 않았다. 변경 입력/부모 Brief 출처·무변경 필드 증명, 파생본 생성 주체·품질·크기·원본 SHA 연결은 Image/LLM과 별도 협의하며 Backend가 원본을 축소하거나 512 썸네일로 대체하지 않는다.
 
 재시도는 current revision·channel·expected previous_attempt·종결 실패·retry_safe·총시간·최대 시도 수를 함께 검사한다. request_key 재전송은 새 attempt를 추가하지 않는다. 성공 채널을 재생성하지 않는다. unknown·held·cancelled·stored에는 생성 재시도 경로가 없다. 새로운 예산/복구 정책은 별도 협의한다.
 

@@ -7,9 +7,9 @@ from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 from app.security.store_access import CONTEXT_SQL, METADATA_SQL
-from app.services.ad_execution import (Artifact, Binding, Budgets, EnginePin, ExecutionError, Lease,
+from app.services.ad_execution import (Artifact, Binding, Budgets, CHANNEL_HOLD_REASONS, EnginePin, ExecutionError, Lease,
     Observation, RevisionBinding, StageLease, StageResult, WorkflowPlan, digest, observation_json,
-    parse_observation, prepare_input, snapshot_hash)
+    parse_observation, prepare_input, snapshot_hash, STAGE_HOLD_REASONS)
 
 SELECTS = {
  ('public','ad_jobs'): {'id','store_id','created_by','input_snapshot','state','version'},
@@ -20,13 +20,13 @@ SELECTS = {
  ('ad_execution','runs'): {'job_id','revision','store_id','request_key','request_hash','snapshot_sha256','source_asset_id',
     'source_sha256','total_seconds','generation_seconds','storage_seconds','max_attempts','deadline','cancel_requested','created_at'},
  ('ad_execution','attempts'): {'job_id','revision','store_id','channel','attempt','dispatch_id','state','phase',
-    'retry_safe','retry_key','lease_token','lease_until','observation','storage_receipt','created_at','updated_at'},
+    'retry_safe','retry_key','lease_token','lease_until','observation','storage_receipt','created_at','updated_at','hold_reason'},
  ('ad_execution','events'): {'id','dispatch_id','previous_state','state','phase','happened_at'},
  ('ad_execution','engines'): {'version','package_sha256','approved'},
  ('ad_execution','workflows'): {'job_id','revision','store_id','image_job_id','image_parent_job_id','image_revision',
     'engine_version','engine_package_sha256','brief_seconds','image_submit_seconds','post_seconds','prepared_input',
     'stage','state','operation_id','lease_token','lease_until','image_submitted','brief_response','post_response',
-    'post_source_dispatch_id','post_image_sha256','updated_at'},
+    'post_source_dispatch_id','post_image_sha256','updated_at','hold_reason'},
  ('ad_execution','workflow_events'): {'id','job_id','revision','stage','state','operation_id','happened_at'},
 }
 INSERTS = {'heads': {'job_id','store_id','current_revision'},
@@ -37,9 +37,9 @@ INSERTS = {'heads': {'job_id','store_id','current_revision'},
     'engine_version','engine_package_sha256','brief_seconds','image_submit_seconds','post_seconds','prepared_input','operation_id'}}
 UPDATES = {'control': {'id'}, 'heads': {'current_revision','confirmed_revision'},
  'runs': {'deadline','cancel_requested'}, 'attempts': {'state','phase','retry_safe','lease_token',
-    'lease_until','observation','storage_receipt','updated_at'},
+    'lease_until','observation','storage_receipt','updated_at','hold_reason'},
  'workflows': {'stage','state','operation_id','lease_token','lease_until','image_submitted','brief_response','post_response',
-    'post_source_dispatch_id','post_image_sha256','updated_at'}}
+    'post_source_dispatch_id','post_image_sha256','updated_at','hold_reason'}}
 
 AUTHORIZED = """EXISTS(SELECT 1 FROM public.ad_jobs j
  JOIN public.store_memberships m ON m.store_id=j.store_id AND m.user_id=j.created_by
@@ -268,6 +268,15 @@ class ExecutionRepository:
             await self._locked_stage(c,value)
             await c.execute("UPDATE ad_execution.workflows SET state='unknown',lease_token=NULL,updated_at=clock_timestamp() WHERE job_id=$1 AND revision=$2",value.binding.job_id,value.binding.revision)
 
+    async def hold_stage(self,value,reason):
+        if reason not in STAGE_HOLD_REASONS:
+            raise ExecutionError('INVALID_HOLD_REASON')
+        async with self.transaction() as c:
+            await self._locked_stage(c,value)
+            await c.execute("UPDATE ad_execution.workflows SET state='held',hold_reason=$3,lease_token=NULL,"
+                'lease_until=NULL,updated_at=clock_timestamp() WHERE job_id=$1 AND revision=$2',
+                value.binding.job_id,value.binding.revision,reason)
+
     async def authorize_stage(self,value):
         """Recheck immediately before a paid call; never retain DB locks across HTTP."""
         async with self.transaction() as c:
@@ -396,10 +405,15 @@ class ExecutionRepository:
             return bool(allowed and not row['cancel_requested'] and row['current_revision']==value.binding.revision
                         and row['workflow_state'] not in ('held','unknown'))
 
-    async def hold(self, value):
+    async def hold(self, value, *, reason=None):
+        if reason is not None and reason not in CHANNEL_HOLD_REASONS:
+            raise ExecutionError('INVALID_HOLD_REASON')
         async with self.transaction() as c:
-            await self._locked(c,value,current=False)
-            await c.execute("UPDATE ad_execution.attempts SET state='held',lease_token=NULL,updated_at=clock_timestamp() WHERE dispatch_id=$1",value.binding.dispatch_id)
+            row=await self._locked(c,value,current=False)
+            if reason is not None and (not row['observation'] or parse_observation(row['observation']).outcome!='rendered'):
+                raise ExecutionError('TERMINAL_RESULT_REQUIRED')
+            await c.execute("UPDATE ad_execution.attempts SET state='held',hold_reason=$2,lease_token=NULL,lease_until=NULL,"
+                'updated_at=clock_timestamp() WHERE dispatch_id=$1',value.binding.dispatch_id,reason)
 
     async def complete(self, value, receipts):
         async with self.transaction() as c:
@@ -505,9 +519,9 @@ class ExecutionRepository:
                 can_retry=(row['state']=='failed' and row['retry_safe'] and row['attempt']<run['max_attempts']
                     and run['in_time'] and not current['cancel_requested'] and current['state'] not in ('held','unknown'))
                 channels.append(dict(channel=row['channel'],state=row['state'],attempt=row['attempt'],
-                    reason_code='RESULT_CONFIRMATION_PENDING' if row['state']=='unknown'
-                        else 'CHANNEL_FAILED' if row['state']=='failed' else 'REVIEW_REQUIRED' if row['state']=='held' else None,
-                    allowed_actions=['retry'] if can_retry else []))
+                    reason_code=row['hold_reason'] or ('RESULT_CONFIRMATION_PENDING' if row['state']=='unknown'
+                        else 'CHANNEL_FAILED' if row['state']=='failed' else 'REVIEW_REQUIRED' if row['state']=='held' else None
+                    ),allowed_actions=['retry'] if can_retry else []))
             confirmed=None
             if head['confirmed_revision'] is not None:
                 saved=await c.fetchrow('SELECT post_response FROM ad_execution.workflows WHERE job_id=$1 AND revision=$2',job_id,head['confirmed_revision'])
@@ -515,15 +529,16 @@ class ExecutionRepository:
                     content=json.loads(saved['post_response'])['content']
                     confirmed=dict(revision=head['confirmed_revision'],**{key:content[key]
                         for key in ('instagram_caption','landing_intro','hashtags')})
-            reason=('RESULT_CONFIRMATION_PENDING' if current['state']=='unknown'
+            reason=current['hold_reason'] or ('RESULT_CONFIRMATION_PENDING' if current['state']=='unknown'
                     else 'REVIEW_REQUIRED' if current['state']=='held' else None)
             states={item['state'] for item in channels}
             execution_state=('stored' if head['confirmed_revision']==head['current_revision']
                 else 'unknown' if current['state']=='unknown' or 'unknown' in states
-                else 'held' if current['state']=='held'
+                else 'held' if current['state']=='held' or 'held' in states
                 else 'partial' if 'stored' in states and states & {'failed','held','cancelled'}
                 else 'cancelled' if states=={'cancelled'} else 'processing')
             if execution_state=='unknown': reason='RESULT_CONFIRMATION_PENDING'
+            if execution_state=='held' and reason is None: reason='REVIEW_REQUIRED'
             return dict(current_revision=head['current_revision'],confirmed_revision=head['confirmed_revision'],
                 admission_state=permitted['state'],admission_version=permitted['version'],
                 stage=current['stage'],state=execution_state,workflow_state=current['state'],cancel_requested=current['cancel_requested'],

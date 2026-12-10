@@ -104,9 +104,11 @@ class R2PrivateStore:
                     return None
                 if status==404:
                     return None
-                if (status!=200 or response.headers.get('content-type','').split(';')[0].strip().lower()!=artifact.content_type
-                        or response.headers.get('content-encoding','identity').lower()!='identity'):
+                if status!=200:
                     raise ExecutionError('STORAGE_READ_UNCERTAIN')
+                if (response.headers.get('content-type','').split(';')[0].strip().lower()!=artifact.content_type
+                        or response.headers.get('content-encoding','identity').lower()!='identity'):
+                    raise ExecutionError('ARTIFACT_INTEGRITY_MISMATCH')
                 content = bytearray()
                 async for chunk in response.aiter_bytes():
                     if len(content)+len(chunk)>min(artifact.byte_length,self.max_bytes):

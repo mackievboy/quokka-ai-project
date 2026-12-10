@@ -28,3 +28,7 @@
 Brief/Post를 한 번 저장하면 관리자 직접 UPDATE도 trigger가 원문 변경을 거부한다. Image ID·부모·revision·engine pin·준비 입력·단계별 예산도 불변이다. workflow 이벤트의 좁은 definer append 외에는 권한 상승 경로를 추가하지 않았다. 기존 일반 owner/worker/public 계정의 grants는 유지한다.
 
 기존 실행에 대한 자동 workflow backfill과 원격 작업 재접수는 하지 않는다. 이전 후보 DB가 있다면 old run이 실행/확정 조회에 노출되는 범위를 별도로 대조한 뒤 전환한다. 두 Migration 모두 주입 실패 전체 rollback, 제한 LOGIN·불변 결과/엔진·이력·동시 실행·권한 철회/확대 차단을 격리 localhost에서 검증한다. 공유 DB 적용 승인은 별도다.
+
+추가 `202612100003_ad_execution_hold_reasons.sql`은 두 실행 테이블에 nullable 사유와 held/allowlist CHECK를 더하며 기존 executor에 사유 컬럼 SELECT/UPDATE만 부여한다. 새 역할·definer·공개 경로는 없다. 기존 행 NULL을 유지하고 기존 Migration/결과를 덮어쓰지 않는다. 적용 전 worker 실행을 멈추고 세 번째 Migration과 코드의 정확한 권한 감사를 함께 전환해야 한다. 구버전/신버전 감사는 컬럼 grants가 맞지 않으면 fail closed한다. 공유 환경의 실행 중/unknown 작업 보존·전환·중단은 Infra와 별도 검토/승인한다.
+
+세 번째 Migration도 주입 실패 rollback과 제한 LOGIN 재검증을 포함한다. max_active=1에서 종결 manifest를 저장한 뒤 R2 GET 해시가 틀린 작업은 객체를 보존한 held로 전환되고 다른 매장의 Brief 실행권을 얻는다. 반대로 종결 증빙 없는 unknown은 슬롯을 계속 차지한다. Post 입력 사전 보류의 lease 해제·사유 저장과 점주 투영도 localhost/Mock으로 검증한다. 원격 R2/IAM 동작을 검증했다는 의미는 아니다.

@@ -228,3 +228,5 @@ RLS는 행 접근을 제한하지만 column 공개를 자동 제한하지 않는
 격리 localhost TLS·실제 제한 LOGIN/RLS 검증과 Mock Producer/R2 검증을 구분해 [Backend 안내](../backend/docs/ad-execution-candidate.md) 및 PR에 결과를 기록한다. 공유 Supabase·GCP·유료 생성·운영 게시 검증을 뜻하지 않는다.
 
 리뷰 후 revision 공통 실행권·불변 Brief/Post와 SNS 출처, 승인 엔진 package pin·유료 호출 직전 현재 권한/승인 재검사, 관측 UTC/증빙 ID와 전체 Image/채널/attempt 바인딩을 추가했다. 검수 이슈 및 image fact_check는 우선 held이며 경고 예외는 단독 확정하지 않는다. 새 definer는 workflow 이벤트의 고정 append만 수행한다. 점주 내부 투영도 현재 membership을 검사하고 비밀/실행 내부 필드를 제외한다. 원본 사진 registry·실제 서비스 인증·LLM wire 검증 및 취소 종결 영수증은 후속 연결·리뷰 대상이다.
+
+무결성 오류로 인한 전역 큐 고착을 막기 위해 DB에 종결 rendered 증빙이 있는 채널만 확인된 무결성 오류에서 held로 전환한다. Post 호출 전 부적합 입력과 수신 완료 후 사용할 수 없는 LLM 결과도 제한된 사유로 보류한다. 유효 lease와 바인딩을 검사하고 안전한 allowlist 사유만 저장/투영하며 객체·원본·이전 확정본을 보존한다. 원격 실행 불명·전송/HTTP 오류·미확정 종결 증빙은 슬롯을 유지한다. FORCE RLS·기존 계정 격리는 유지하며 추가 grants와 사유 제약은 Backend/Infra 보안 리뷰 대상이다. 근거·전환은 [단일 계약 후보](../shared/contracts/ad-execution-candidate.md), 검증은 [Backend 안내](../backend/docs/ad-execution-candidate.md)를 따른다.

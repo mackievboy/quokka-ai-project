@@ -3,7 +3,8 @@ import asyncio
 from datetime import datetime, timezone
 from typing import Protocol
 
-from app.services.ad_execution import Artifact, Binding, ExecutionError, Observation, StageLease, StageResult
+from app.services.ad_execution import (Artifact, Binding, CHANNEL_HOLD_REASONS, ExecutionError,
+    Observation, StageLease, StageResult)
 
 
 class Producer(Protocol):
@@ -47,6 +48,8 @@ class ExecutionWorker:
         await self._stage(value, reconcile=True)
 
     async def _stage(self, value, *, reconcile=False):
+        result_received = False
+        post_started = False
         try:
             async with asyncio.timeout(self.remaining(value)):
                 if not reconcile and not await self.repository.authorize_stage(value):
@@ -58,19 +61,41 @@ class ExecutionWorker:
                     result = await operation(value, self.remaining(value))
                 elif value.stage == 'post':
                     source, artifact = value.post_image
+                    # Known local input rejection: no Post request has been sent.
+                    if artifact.byte_length > 5*1024*1024 or artifact.content_type not in ('image/png', 'image/jpeg', 'image/webp'):
+                        await self.repository.hold_stage(value,'POST_IMAGE_NOT_ELIGIBLE')
+                        return
                     body, mime = await self.producer.fetch(source, artifact, self.remaining(value))
-                    artifact.verify(body, mime)
-                    if artifact.byte_length > 5*1024*1024 or mime not in ('image/png', 'image/jpeg', 'image/webp'):
-                        raise ExecutionError('POST_IMAGE_NOT_ELIGIBLE')
+                    try:
+                        artifact.verify(body, mime)
+                    except ExecutionError as error:
+                        if error.code!='ARTIFACT_INTEGRITY_MISMATCH': raise
+                        await self.repository.hold_stage(value,error.code)
+                        return
                     if not await self.repository.authorize_stage(value):
                         return
+                    post_started = True
                     result = await self.producer.post(value, body, self.remaining(value))
                 else:
                     raise ExecutionError('INVALID_STAGE')
+                result_received = True
                 await self.repository.finish_stage(value, result)
         except asyncio.CancelledError:
             await self._stage_unknown(value)
             raise
+        except ExecutionError as error:
+            if value.stage=='post' and not post_started and error.code in (
+                    'POST_IMAGE_NOT_ELIGIBLE','ARTIFACT_INTEGRITY_MISMATCH'):
+                await self.repository.hold_stage(value,error.code)
+                return
+            # The model returned, but its bounded result is unusable. A lost reply
+            # or a misbound response still has unknown execution and is NOT held.
+            if result_received and value.stage in ('brief','post') and error.code in (
+                    'INVALID_LLM_RESULT','LLM_RESULT_TOO_LARGE','BRIEF_NOT_POST_COMPATIBLE'):
+                await self.repository.hold_stage(value,error.code)
+                return
+            await self._stage_unknown(value)
+            raise ExecutionError('EXECUTION_NEEDS_RECONCILIATION') from None
         except Exception:
             await self._stage_unknown(value)
             raise ExecutionError('EXECUTION_NEEDS_RECONCILIATION') from None
@@ -86,6 +111,7 @@ class ExecutionWorker:
         await self._execute(value, reconcile=True)
 
     async def _execute(self, value, *, reconcile):
+        rendered_saved = value.observation is not None and value.observation.outcome=='rendered'
         try:
             async with asyncio.timeout(self.remaining(value)):
                 result = value.observation
@@ -103,6 +129,7 @@ class ExecutionWorker:
                     if type(result) is not Observation or result.binding != value.binding:
                         raise ExecutionError('MISBOUND_OBSERVATION')
                     await self.repository.observe(value, result)
+                    rendered_saved = result.outcome=='rendered'
                 if result.outcome != 'rendered':
                     return
                 if not await self.repository.may_store(value):
@@ -122,6 +149,15 @@ class ExecutionWorker:
         except asyncio.CancelledError:
             await self._unknown(value)
             raise
+        except ExecutionError as error:
+            # A committed terminal manifest proves generation ended. Deterministic
+            # byte/MIME/hash rejection blocks this result, not every other store.
+            # Do not release capacity if observing that terminal result failed.
+            if rendered_saved and error.code in CHANNEL_HOLD_REASONS:
+                await self.repository.hold(value,reason=error.code)
+                return
+            await self._unknown(value)
+            raise ExecutionError('EXECUTION_NEEDS_RECONCILIATION') from None
         except Exception:
             await self._unknown(value)
             raise ExecutionError('EXECUTION_NEEDS_RECONCILIATION') from None
