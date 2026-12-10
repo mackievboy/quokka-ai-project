@@ -58,9 +58,17 @@ assert.equal(parsedThumbnailPage.items[0].thumbnail_url, validThumbnailUrl)
 assert.equal(adaptPublicStorePage(parsedThumbnailPage).items[0].imageUrl, validThumbnailUrl)
 assert.equal(adaptPublicStorePage(parsedThumbnailPage).items[1].imageUrl, null)
 
+// Backend public_origin()이 허용하는 origin 표기 차이를 보존합니다.
+// URL 파서는 대문자 host를 소문자로, 명시적 HTTPS 기본 포트는 생략해도 원문은 안전한 공개 URL입니다.
+const withExplicitDefaultPort = clone(fixtures.stores)
+const explicitDefaultPortUrl = `https://images.example.test:443/stores/${thumbnailStoreId}/thumbnails/${thumbnailAssetId}`
+withExplicitDefaultPort.items[0].thumbnail_url = explicitDefaultPortUrl
+assert.equal(adaptPublicStorePage(parsePublicStorePage(withExplicitDefaultPort)).items[0].imageUrl,
+  explicitDefaultPortUrl)
+
 const withDetailThumbnail = clone(fixtures.detail)
 withDetailThumbnail.item.thumbnail_url =
-  `https://images.example.test/stores/${withDetailThumbnail.item.id}/thumbnails/${thumbnailAssetId}`
+  `https://IMAGES.example.test/stores/${withDetailThumbnail.item.id}/thumbnails/${thumbnailAssetId}`
 assert.equal(adaptPublicStoreDetail(parsePublicStoreDetail(withDetailThumbnail)).imageUrl,
   withDetailThumbnail.item.thumbnail_url)
 
@@ -70,6 +78,7 @@ for (const invalidThumbnailUrl of [
   `https://images.example.test/stores/${thumbnailStoreId}/thumbnails/${thumbnailAssetId}?token=leak`,
   `https://images.example.test/stores/${thumbnailStoreId}/thumbnails/${thumbnailAssetId}#fragment`,
   `https://user:pass@images.example.test/stores/${thumbnailStoreId}/thumbnails/${thumbnailAssetId}`,
+  ` https://images.example.test/stores/${thumbnailStoreId}/thumbnails/${thumbnailAssetId}`,
   `https://images.example.test/stores/${thumbnailStoreId}/thumbnails/bad-id`,
 ]) {
   const invalidThumbnail = clone(fixtures.stores)

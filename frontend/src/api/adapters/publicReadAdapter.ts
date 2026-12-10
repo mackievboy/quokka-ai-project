@@ -178,6 +178,7 @@ function nullableSession(value: unknown) {
 function thumbnailUrl(value: unknown, storeId: string): string | null {
   if (value === null) return null
   const raw = stringValue(value, 1, 2048)
+  if (raw !== raw.trim() || /[\u0000-\u0020\u007f]/u.test(raw)) invalid()
   let parsed: URL
   try {
     parsed = new URL(raw)
@@ -186,7 +187,7 @@ function thumbnailUrl(value: unknown, storeId: string): string | null {
   }
   const prefix = `/stores/${storeId}/thumbnails/`
   if (parsed.protocol !== 'https:' || !parsed.hostname || parsed.username || parsed.password
-    || parsed.search || parsed.hash || !parsed.pathname.startsWith(prefix) || parsed.href !== raw) invalid()
+    || parsed.search || parsed.hash || !parsed.pathname.startsWith(prefix)) invalid()
   const assetId = parsed.pathname.slice(prefix.length)
   if (!UUID_PATTERN.test(assetId) || assetId !== assetId.toLowerCase()) invalid()
   return raw
