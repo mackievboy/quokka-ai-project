@@ -285,14 +285,16 @@ class ExecutionProducer:
         if report['attempt'] != binding.attempt:
             raise ExecutionError('IMAGE_RESULT_BINDING_REJECTED')
         state = report['status']
-        outcome = {'rendered': 'rendered', 'failed': 'failed', 'hold': 'held'}.get(state, 'unknown')
+        # The supplied Image receipt validates binding/attempt/manifest, but its
+        # legacy failed/retry_safe flags are not remote terminal evidence.
+        outcome = {'rendered': 'rendered', 'hold': 'held'}.get(state, 'unknown')
         files = {name:asset for name,asset in receipt['assets'].items()
                  if (binding.channel == 'landing') == name.startswith('landing')}
         artifacts = image_artifacts(binding.channel, files) if outcome == 'rendered' else ()
         evidence = uuid5(binding.dispatch_id, hashlib.sha256(json_bytes(status, 1024*1024, sort_keys=True)).hexdigest())
-        return Observation(binding, outcome, evidence, artifacts,
-            retry_safe=outcome == 'failed' and report.get('retry_safe') is True,
-            observed_at=self.clock() if outcome == 'failed' else None)
+        # This local identity only deduplicates a nonterminal/rendered/held
+        # observation; it never authorizes retry or fabricates terminal time.
+        return Observation(binding, outcome, evidence, artifacts)
 
     async def lookup_channel(self, binding, remaining):
         async with window(remaining) as left:
@@ -305,21 +307,12 @@ class ExecutionProducer:
         self._generating()
         if type(binding) is not Binding or binding.attempt <= 1:
             raise ExecutionError('INVALID_IMAGE_RETRY')
-        async with window(remaining) as left:
-            revision = binding.revision_binding()
-            c = await self._load(revision, left(), generate=True)
-            expected = deepcopy(c.expected_attempts)
-            if not isinstance(expected, dict) or expected.get(binding.channel) != binding.attempt:
-                raise ExecutionError('INVALID_IMAGE_RETRY')
-            expected[binding.channel] = binding.attempt-1
-            await self.image.ready(revision, left())
-            old = self._receipt(revision, c, await self.image.status(revision, left()), attempts=expected)
-            if old['channels'][binding.channel]['status'] != 'failed' or old['channels'][binding.channel].get('retry_safe') is not True:
-                raise ExecutionError('INVALID_IMAGE_RETRY')
-            await self._refresh(revision, c, left())
-            await self.image.retry(revision, binding.channel, binding.attempt-1, binding.dispatch_id, left())
-            status = await self.image.status(revision, left())
-            return self._observation(binding, self._receipt(revision, c, status), status)
+        budget(remaining)
+        # No approved remote terminal-evidence contract is supplied by #68 or
+        # quokka-image-validation 0.1.0rc1. Fail before any network/generation,
+        # even if a legacy report says failed/retry_safe. The low-level HTTP
+        # retry operation remains available only for a future approved adapter.
+        raise ExecutionError('TERMINAL_EVIDENCE_REQUIRED')
 
     async def fetch(self, binding, artifact, remaining):
         async with window(remaining) as left:

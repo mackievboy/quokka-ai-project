@@ -53,6 +53,14 @@ META = {'model':'synthetic', 'elapsed_seconds':0.1, 'input_tokens':1, 'output_to
 TOKEN = 'SYNTHETIC_SERVICE_TOKEN'
 
 
+def pins(route):
+    """Synthetic server's expected HTTP binding, independent of request echo."""
+    return {'X-Image-Store-Id':str(route.store_id),
+            'X-Image-Engine-Version':route.engine.version,
+            'X-Image-Engine-Sha256':route.engine.package_sha256,
+            'X-Image-Execution-Mode':'archive' if route.mode == 'archive' else 'personal-live'}
+
+
 def settings(origin='https://image.example.invalid', **overrides):
     return ServiceHTTPSettings(**{'base_url':origin, 'timeout_seconds':5, 'connect_seconds':1,
         'max_request_bytes':8*1024*1024, 'max_response_bytes':1024*1024, 'max_connections':2, **overrides})
@@ -110,7 +118,7 @@ class FakeImageRules:
         self.decoded.append(asset['sha256'])
 
     def ready(self, binding, response, route):
-        assert response == {'mode':route.mode, 'engine_version':route.engine.version,
+        assert response == {'status':'ready', 'mode':pins(route)['X-Image-Execution-Mode'], 'engine_version':route.engine.version,
                             'package_sha256':route.engine.package_sha256}
 
 
@@ -130,6 +138,8 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.image_http.__aexit__)
         self.addAsyncCleanup(self.llm_http.__aexit__)
         self.route = ImageRoute(BINDING.store_id, 'lab', ENGINE, self.mode, 1024*1024)
+        self.server_routes = {str(self.route.store_id):self.route}
+        self.response_changes = {}
         self.access = ImageAccess(BINDING.store_id, 'lab', credential())
         self.get_access = AsyncMock(side_effect=lambda *args: self.access)
         self.image = ImageClient(self.image_http, self.route, self.get_access, self.rules.ready)
@@ -161,20 +171,38 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
 
     def image_handler(self, request):
         self.requests.append(request)
+        route = self.server_routes.get(request.headers.get('x-image-store-id'))
+        if (route is None or any(request.headers.get_list(k) != [v] for k,v in pins(route).items())
+                or (request.url.path != '/readyz'
+                    and not request.url.path.startswith(f'/stores/{route.scope}/'))):
+            return httpx.Response(409, json={'error':'pin_mismatch'})
+
+        def reply(code=200, *, body=None, content_type='application/json', value=None):
+            response = (httpx.Response(code, content=body, headers={'content-type':content_type})
+                        if body is not None else httpx.Response(code, json=value))
+            response.headers.update(pins(route))
+            for key, value in self.response_changes.get(request.url.path, {}).items():
+                if value is None:
+                    response.headers.pop(key, None)
+                else:
+                    response.headers[key] = value
+            return response
+
         if request.url.path == '/readyz':
-            return httpx.Response(200, json={'mode':'wrong' if self.ready_bad else self.image.mode,
-                'engine_version':ENGINE.version, 'package_sha256':ENGINE.package_sha256},
-                headers={'set-cookie':'private=not-forwarded; Path=/'})
+            response = reply(value={'status':'ready', 'mode':'wrong' if self.ready_bad else pins(route)['X-Image-Execution-Mode'],
+                'engine_version':route.engine.version, 'package_sha256':route.engine.package_sha256})
+            response.headers['set-cookie'] = 'private=not-forwarded; Path=/'
+            return response
         if request.url.path.endswith('/assets/final.png'):
-            return httpx.Response(200, content=self.asset_body, headers={'content-type':'image/png'})
+            return reply(body=self.asset_body, content_type='image/png')
         if request.method == 'POST':
             if request.url.path.endswith('/retry'):
                 self.sns_attempt += 1
                 self.sns_state = 'running'
             if self.post_lost:
                 raise httpx.ReadTimeout('SYNTHETIC_PRIVATE_PROVIDER_DATA', request=request)
-            return httpx.Response(202, json={'job_id':str(BINDING.image_job_id)})
-        return httpx.Response(200, json=self.status())
+            return reply(202, value={'job_id':str(BINDING.image_job_id)})
+        return reply(value=self.status())
 
     def llm_handler(self, request):
         self.llm_requests.append(request)
@@ -189,6 +217,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(payload), {'store','today','photo'})
         self.assertEqual(str(self.llm_requests[0].url), 'https://llm.example.invalid/llm/brief')
         self.assertNotIn('authorization', self.llm_requests[0].headers)
+        self.assertFalse(any(key.startswith('x-image-') for key in self.llm_requests[0].headers))
         self.assertEqual(len(self.requests), 1)  # readyz only
 
     async def test_submit_then_read_same_persisted_id_and_legacy_copy_only(self):
@@ -286,6 +315,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_multiple_store_routes_are_explicit_and_credentials_do_not_cross(self):
         second = replace(self.route,store_id=UUID(int=99),scope='other-lab')
+        self.server_routes[str(second.store_id)] = second
         routes = {self.route.store_id:self.route,second.store_id:second}
         async def access(binding,purpose,remaining):
             return ImageAccess(binding.store_id,routes[binding.store_id].scope,credential())
@@ -361,6 +391,113 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all('cookie' not in r.headers for r in self.requests))
         self.assertTrue(all(r.headers['authorization'] == 'Bearer '+TOKEN for r in self.requests))
 
+    async def test_image_operations_send_server_pins_and_keep_retry_identity(self):
+        await self.producer.submit_image(self.stage('image'), 4)
+        observation = await self.producer.lookup_channel(BINDING, 4)
+        await self.producer.fetch(BINDING, observation.artifacts[0], 4)
+        # Exercise only the low-level wire primitive; the Producer must never
+        # reach it without a future agreed terminal-evidence validator.
+        retry_id = uuid4()
+        await self.image.retry(BINDING.revision_binding(), 'sns', 1, retry_id, 4)
+        for request in self.requests:
+            for key, value in pins(self.route).items():
+                self.assertEqual(request.headers.get_list(key), [value])
+        self.assertEqual(self.requests[-1].url.path,
+            self.image.path(BINDING.revision_binding())+'/channels/sns/retry')
+        self.assertEqual(json.loads(self.requests[-1].content),
+            {'previous_attempt':1, 'retry_id':str(retry_id)})
+        self.assertTrue(any('/assets/' in r.url.path for r in self.requests))
+
+    async def test_server_rejects_missing_request_pins_and_partial_pins_never_send(self):
+        with self.assertRaises(ServiceHTTPError) as caught:
+            await self.image_http.request('GET', '/readyz', credential=credential(), remaining=4)
+        self.assertEqual(caught.exception.status, 409)
+        self.requests.clear()
+        for key in pins(self.route):
+            incomplete = pins(self.route)
+            del incomplete[key]
+            with self.assertRaises(ServiceHTTPError):
+                await self.image_http.request('GET', '/readyz', remaining=4, pin_headers=incomplete)
+        self.assertEqual(self.requests, [])
+
+    async def test_response_pins_required_on_ready_status_submit_and_asset(self):
+        revision = BINDING.revision_binding()
+        path = self.image.path(revision)
+        calls = (
+            ('/readyz', lambda: self.image.ready(revision, 4)),
+            (path, lambda: self.image.status(revision, 4)),
+            (path, lambda: self.image.submit(revision, self.source.submission, 4)),
+            (path+'/assets/final.png', lambda: self.image.asset(revision, 'final.png', 'image/png', len(FINAL), 4)),
+        )
+        for response_path, call in calls:
+            for key in pins(self.route):
+                for invalid in (None, 'wrong'):
+                    with self.subTest(path=response_path, key=key, value=invalid):
+                        self.response_changes = {response_path:{key:invalid}}
+                        with self.assertRaises(ServiceHTTPError) as caught:
+                            await call()
+                        self.assertEqual(caught.exception.code, 'SERVICE_RESPONSE_INVALID')
+        self.response_changes = {}
+
+    async def test_asset_length_header_manifest_and_received_length_must_agree(self):
+        observation = await self.producer.lookup_channel(BINDING, 4)
+        path = self.image.path(BINDING.revision_binding())+'/assets/final.png'
+        artifact = observation.artifacts[0]
+        for length in (None, '0', str(len(FINAL)-1), str(len(FINAL)+1), 'bad', '1, 1'):
+            with self.subTest(length=length):
+                self.response_changes = {path:{'content-length':length}}
+                with self.assertRaises(ExecutionError) as caught:
+                    await self.producer.fetch(BINDING, artifact, 4)
+                self.assertEqual(caught.exception.code, 'ARTIFACT_INTEGRITY_MISMATCH')
+        self.response_changes = {path:{'content-length':str(len(FINAL))}}
+        for body in (FINAL[:-1], FINAL+b'x'):
+            self.asset_body = body
+            with self.assertRaises(ExecutionError) as caught:
+                await self.producer.fetch(BINDING, artifact, 4)
+            self.assertEqual(caught.exception.code, 'ARTIFACT_INTEGRITY_MISMATCH')
+        self.assertTrue(all(r.method == 'GET' for r in self.requests))
+
+    async def test_all_legacy_terminal_flags_remain_unknown_without_terminal_time(self):
+        for state in ('failed', 'cancelled', 'cancel_requested', 'interrupted'):
+            self.sns_state, self.sns_retry_safe = state, True
+            observation = await self.producer.lookup_channel(BINDING, 4)
+            self.assertEqual(observation.outcome, 'unknown')
+            self.assertFalse(observation.retry_safe)
+            self.assertIsNone(observation.observed_at)
+            self.assertEqual(observation.artifacts, ())
+        self.assertTrue(all(r.method == 'GET' for r in self.requests))
+
+    async def test_worker_does_not_store_or_finish_legacy_failed_observation(self):
+        self.sns_state, self.sns_retry_safe = 'failed', True
+        until = datetime.now(timezone.utc)+timedelta(seconds=30)
+        lease = Lease(BINDING, uuid4(), until, 10, 10, until)
+        repo, storage = AsyncMock(), AsyncMock()
+        repo.claim_stage.return_value = None
+        repo.claim.return_value = lease
+        await ExecutionWorker(repo, self.producer, storage).run_once()
+        observation = repo.observe.await_args.args[1]
+        self.assertEqual(observation.outcome, 'unknown')
+        self.assertFalse(observation.retry_safe)
+        self.assertIsNone(observation.observed_at)
+        storage.ensure.assert_not_awaited()
+        repo.complete.assert_not_awaited()
+        self.assertTrue(all(r.method == 'GET' for r in self.requests))
+
+    async def test_saved_rendered_manifest_is_held_on_missing_asset_length(self):
+        observation = await self.producer.lookup_channel(BINDING, 4)
+        path = self.image.path(BINDING.revision_binding())+'/assets/final.png'
+        self.response_changes = {path:{'content-length':None}}
+        until = datetime.now(timezone.utc)+timedelta(seconds=30)
+        lease = Lease(BINDING, uuid4(), until, 10, 10, until, observation=observation)
+        repo, storage = AsyncMock(), AsyncMock()
+        repo.claim_stage.return_value = None
+        repo.claim.return_value = lease
+        repo.may_store.return_value = True
+        await ExecutionWorker(repo, self.producer, storage).run_once()
+        repo.hold.assert_awaited_once_with(lease, reason='ARTIFACT_INTEGRITY_MISMATCH')
+        repo.complete.assert_not_awaited()
+        storage.ensure.assert_not_awaited()
+
     async def test_stale_attempt_and_corrupt_artifact_do_not_regenerate(self):
         observation = await self.producer.lookup_channel(BINDING, 4)
         self.requests.clear()
@@ -374,16 +511,15 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(caught.exception.code, 'ARTIFACT_INTEGRITY_MISMATCH')
         self.assertTrue(all(r.method == 'GET' for r in self.requests))
 
-    async def test_safe_retry_is_explicit_same_job_previous_attempt_and_stable_retry_id(self):
+    async def test_legacy_safe_retry_cannot_authorize_a_new_attempt(self):
         self.sns_state, self.sns_retry_safe = 'failed', True
         self.source = replace(self.source, expected_attempts={'sns':2,'landing':1})
         current = replace(BINDING, attempt=2, dispatch_id=uuid4())
-        result = await self.producer.retry_channel(current, 4)
-        posts = [r for r in self.requests if r.method == 'POST']
-        self.assertEqual(len(posts), 1)
-        self.assertEqual(json.loads(posts[0].content), {'previous_attempt':1,'retry_id':str(current.dispatch_id)})
-        self.assertIn(str(BINDING.image_job_id), posts[0].url.path)
-        self.assertEqual(result.outcome, 'unknown')
+        with self.assertRaises(ExecutionError) as caught:
+            await self.producer.retry_channel(current, 4)
+        self.assertEqual(caught.exception.code, 'TERMINAL_EVIDENCE_REQUIRED')
+        self.assertEqual(self.requests + self.llm_requests, [])
+        self.resolve.assert_not_awaited()
 
     async def test_unknown_and_unsafe_failure_never_retry(self):
         self.source = replace(self.source, expected_attempts={'sns':2,'landing':1})
@@ -395,6 +531,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_archive_preflight_and_reads_without_llm_post_r2_or_operational_worker(self):
         self.image = ImageClient(self.image_http, replace(self.route,mode='archive'), self.get_access,self.rules.ready)
+        self.server_routes[str(self.route.store_id)] = replace(self.route,mode='archive')
         self.producer.image = self.image
         self.source = replace(self.source, can_generate=False)
         result = await self.producer.preflight(BINDING.revision_binding(), 4)
@@ -448,6 +585,73 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
 
 
 class TransportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_bad_pin_or_length_headers_close_before_reading_body(self):
+        route = ImageRoute(BINDING.store_id, 'lab', ENGINE, 'live', 1024*1024)
+        expected = pins(route)
+        base = [*expected.items(), ('content-type','application/json'), ('content-length','2')]
+        cases = []
+        for key in expected:
+            cases.append(base+[(key.lower(), expected[key])])
+        for invalid in ('', '-1', '+2', '2, 2', ' 2 ', '99999999999', '0'):
+            cases.append([(k,v) for k,v in base if k != 'content-length']+[('content-length',invalid)])
+        cases.extend([
+            [(k,v) for k,v in base if k != 'content-length'],
+            base+[('content-length','2')],
+            base+[('transfer-encoding','chunked')],
+            base+[('content-type','application/json')],
+        ])
+        for headers in cases:
+            state = {'read':False, 'closed':False}
+            class Stream(httpx.AsyncByteStream):
+                async def __aiter__(self):
+                    state['read'] = True
+                    yield b'{}'
+                async def aclose(self): state['closed'] = True
+            async with ServiceHTTP(settings(), transport=httpx.MockTransport(
+                    lambda r:httpx.Response(200, headers=headers, stream=Stream()))) as http:
+                with self.assertRaises(ServiceHTTPError) as caught:
+                    await http.request('GET', '/readyz', remaining=1, pin_headers=expected)
+                self.assertEqual(caught.exception.code, 'SERVICE_RESPONSE_INVALID')
+            self.assertEqual(state, {'read':False, 'closed':True})
+
+    async def test_streamed_length_mismatch_and_oversize_are_closed(self):
+        route = ImageRoute(BINDING.store_id, 'lab', ENGINE, 'live', 1024*1024)
+        for declared, body in (('2', b'{'), ('2', b'{}x'), ('51', b'{}')):
+            state = {'closed':False}
+            class Stream(httpx.AsyncByteStream):
+                async def __aiter__(self): yield body
+                async def aclose(self): state['closed'] = True
+            headers = {**pins(route), 'content-type':'application/json', 'content-length':declared}
+            async with ServiceHTTP(settings(max_response_bytes=50), transport=httpx.MockTransport(
+                    lambda r:httpx.Response(200, headers=headers, stream=Stream()))) as http:
+                with self.assertRaises(ServiceHTTPError) as caught:
+                    await http.request('GET', '/readyz', remaining=1, pin_headers=pins(route))
+                self.assertEqual(caught.exception.code,
+                    'SERVICE_RESPONSE_TOO_LARGE' if declared == '51' else 'SERVICE_RESPONSE_INVALID')
+            self.assertTrue(state['closed'])
+
+    async def test_request_pins_cannot_override_transport_or_auth_headers(self):
+        route = ImageRoute(BINDING.store_id, 'lab', ENGINE, 'live', 1024*1024)
+        expected = pins(route)
+        requests = []
+        def handler(request):
+            requests.append(request)
+            return httpx.Response(200, json={})
+        bad = [
+            {**expected, 'Authorization':'Bearer PRIVATE'},
+            {**expected, 'Host':'wrong.invalid'},
+            {**expected, 'X-Image-Store-Id':'bad\r\nAuthorization: PRIVATE'},
+            {**expected, 'X-Image-Store-Id':1},
+            {**expected, 'x-image-store-id':expected['X-Image-Store-Id']},
+        ]
+        async with ServiceHTTP(settings(), transport=httpx.MockTransport(handler)) as http:
+            for headers in bad:
+                with self.assertRaises(ServiceHTTPError) as caught:
+                    await http.request('GET','/readyz',remaining=1,pin_headers=headers)
+                self.assertEqual(caught.exception.request_state, 'not_sent')
+                self.assertNotIn('PRIVATE', str(caught.exception))
+        self.assertEqual(requests, [])
+
     async def test_redirect_cookie_status_and_expired_credentials(self):
         requests = []
         def handler(request):

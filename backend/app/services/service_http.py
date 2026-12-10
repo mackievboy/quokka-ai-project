@@ -16,6 +16,12 @@ from app.services.llm_client import _json, _NoCookies
 from app.services.r2_reader import _private_request, _protect_http_logs
 
 
+IMAGE_PIN_HEADERS = frozenset({
+    'x-image-store-id', 'x-image-engine-version',
+    'x-image-engine-sha256', 'x-image-execution-mode',
+})
+
+
 class ServiceHTTPError(ExecutionError):
     def __init__(self, code, *, request_state='not_sent', status=None):
         self.request_state, self.status = request_state, status
@@ -141,7 +147,7 @@ class ServiceHTTP:
 
     async def request(self, method, path, *, remaining, credential=None, payload=None,
                       statuses=(200,), content_type='application/json', limit=None, decode_json=True,
-                      return_status=False):
+                      return_status=False, pin_headers=None, expected_length=None):
         """Only adapter-built relative paths; credentials are never owner JWT input."""
         state = 'not_sent'
         token = None
@@ -153,6 +159,19 @@ class ServiceHTTP:
                     or any(s in ('.', '..') for s in path.split('/')) or '//' in path):
                 raise ServiceHTTPError('INVALID_SERVICE_INPUT')
             headers = {'Accept': content_type}
+            pins = {}
+            if pin_headers is not None:
+                # Only the established Image binding headers may be supplied;
+                # never let callers replace transport/authentication headers.
+                if (type(pin_headers) is not dict or len(pin_headers) != len(IMAGE_PIN_HEADERS)
+                        or any(type(k) is not str or type(v) is not str
+                               or re.fullmatch(r'[\x21-\x7e]{1,256}', v) is None
+                               for k, v in pin_headers.items())):
+                    raise ServiceHTTPError('INVALID_SERVICE_INPUT')
+                pins = {k.lower(): v for k, v in pin_headers.items()}
+                if set(pins) != IMAGE_PIN_HEADERS:
+                    raise ServiceHTTPError('INVALID_SERVICE_INPUT')
+                headers.update(pins)
             if credential is not None:
                 if type(credential) is not ServiceCredential:
                     raise ServiceHTTPError('INVALID_SERVICE_CREDENTIAL')
@@ -167,6 +186,9 @@ class ServiceHTTP:
             maximum = self.settings.max_response_bytes if limit is None else limit
             if type(maximum) is not int or not 0 < maximum <= self.settings.max_response_bytes:
                 raise ServiceHTTPError('INVALID_SERVICE_INPUT')
+            if expected_length is not None and (type(expected_length) is not int
+                    or not 0 < expected_length <= maximum):
+                raise ServiceHTTPError('INVALID_SERVICE_INPUT')
             seconds = min(seconds, end-asyncio.get_running_loop().time())
             if credential is not None:
                 seconds = min(seconds, credential.remaining(self.clock()))
@@ -180,14 +202,34 @@ class ServiceHTTP:
                     if response.status_code not in statuses:
                         raise ServiceHTTPError('SERVICE_HTTP_REJECTED', request_state='response_received',
                                                status=response.status_code)
-                    if (response.headers.get('content-type', '').split(';')[0].strip().lower() != content_type
+                    if any(response.headers.get_list(key) != [value] for key, value in pins.items()):
+                        raise ServiceHTTPError('SERVICE_RESPONSE_INVALID', request_state='response_received')
+                    if (len(response.headers.get_list('content-type')) != 1
+                            or len(response.headers.get_list('content-encoding')) > 1
+                            or response.headers.get('content-type', '').split(';')[0].strip().lower() != content_type
                             or response.headers.get('content-encoding', 'identity').strip().lower() != 'identity'):
                         raise ServiceHTTPError('SERVICE_RESPONSE_INVALID', request_state='response_received')
+                    lengths = response.headers.get_list('content-length')
+                    declared_length = None
+                    if lengths or pins or expected_length is not None:
+                        if (len(lengths) != 1 or re.fullmatch(r'[0-9]{1,10}', lengths[0]) is None
+                                or (pins and int(lengths[0]) == 0)
+                                or 'transfer-encoding' in response.headers):
+                            raise ServiceHTTPError('SERVICE_RESPONSE_INVALID', request_state='response_received')
+                        declared_length = int(lengths[0])
+                        if expected_length is not None and declared_length != expected_length:
+                            raise ServiceHTTPError('SERVICE_RESPONSE_INVALID', request_state='response_received')
+                        if declared_length > maximum:
+                            raise ServiceHTTPError('SERVICE_RESPONSE_TOO_LARGE', request_state='response_received')
                     raw = bytearray()
                     async for chunk in response.aiter_bytes(chunk_size=65536):
                         if len(chunk) > maximum-len(raw):
                             raise ServiceHTTPError('SERVICE_RESPONSE_TOO_LARGE', request_state='response_received')
                         raw.extend(chunk)
+                        if declared_length is not None and len(raw) > declared_length:
+                            raise ServiceHTTPError('SERVICE_RESPONSE_INVALID', request_state='response_received')
+                    if declared_length is not None and len(raw) != declared_length:
+                        raise ServiceHTTPError('SERVICE_RESPONSE_INVALID', request_state='response_received')
                 if decode_json:
                     try:
                         value = _json(raw)

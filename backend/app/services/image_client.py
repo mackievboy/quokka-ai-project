@@ -77,8 +77,14 @@ class ImageClient:
             if (type(access) is not ImageAccess or access.store_id != binding.store_id
                     or access.scope != route.scope or type(access.credential) is not ServiceCredential):
                 raise ExecutionError('IMAGE_SCOPE_MISMATCH')
+            pins = {
+                'X-Image-Store-Id': str(route.store_id),
+                'X-Image-Engine-Version': route.engine.version,
+                'X-Image-Engine-Sha256': route.engine.package_sha256,
+                'X-Image-Execution-Mode': 'personal-live' if route.mode == 'live' else 'archive',
+            }
             return await self.http.request(method, path, credential=access.credential,
-                remaining=max(0, end-asyncio.get_running_loop().time()), **kwargs)
+                pin_headers=pins, remaining=max(0, end-asyncio.get_running_loop().time()), **kwargs)
 
     async def ready(self, binding, remaining):
         async with asyncio.timeout(budget(remaining)):
@@ -113,4 +119,4 @@ class ImageClient:
         if name not in IMAGE_NAMES:
             raise ExecutionError('INVALID_IMAGE_ASSET')
         return await self._request(binding, 'asset', 'GET', self.path(binding)+'/assets/'+name, remaining,
-                                   content_type=content_type, limit=length, decode_json=False)
+                                   content_type=content_type, limit=length, expected_length=length, decode_json=False)
