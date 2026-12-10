@@ -63,6 +63,21 @@ export const premiumColors = {
   warning: '#C94738',
 } as const
 
+export const christmasColors = {
+  canvas: '#FFF8F1',
+  paper: '#FFFCF7',
+  orange: '#FF7300',
+  orangeSoft: '#FFE7CE',
+  deepGreen: '#1F4D3A',
+  fir: '#2F684E',
+  berry: '#A52F30',
+  gold: '#D4AD69',
+  snow: '#FFFDFC',
+  border: '#E6D3BE',
+  ink: '#35241B',
+  muted: '#75645A',
+} as const
+
 export const premiumSpacing = {
   xxs: 3,
   xs: 6,

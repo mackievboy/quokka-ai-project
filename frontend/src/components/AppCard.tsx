@@ -1,9 +1,11 @@
 import type { PropsWithChildren } from 'react'
 import { StyleSheet, View, type ViewProps } from 'react-native'
 import { premiumColors, premiumRadius, premiumShadow, premiumSpacing } from '../styles/theme'
+import { useSeasonalTheme } from '../features/seasonal/SeasonalTheme'
 
 export function AppCard({ children, style, ...props }: PropsWithChildren<ViewProps>) {
-  return <View style={[styles.card, style]} {...props}>{children}</View>
+  const { season } = useSeasonalTheme()
+  return <View style={[styles.card, season === 'christmas' && styles.christmasCard, style]} {...props}>{children}</View>
 }
 
 const styles = StyleSheet.create({
@@ -15,4 +17,5 @@ const styles = StyleSheet.create({
     backgroundColor: premiumColors.paper,
     ...premiumShadow,
   },
+  christmasCard: { borderColor: '#E7D1B7', backgroundColor: '#FFFCF7', shadowColor: '#65452F', shadowOpacity: 0.09 },
 })

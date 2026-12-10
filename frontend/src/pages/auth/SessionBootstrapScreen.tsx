@@ -1,6 +1,8 @@
 import { ChristmasTrim } from '../../components/ChristmasTrim'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { useEffect } from 'react'
+import { useIsFocused } from '@react-navigation/native'
+import { StatusBar } from 'expo-status-bar'
 import { StyleSheet, Text, View } from 'react-native'
 
 import { useAppState } from '../../hooks/useAppState'
@@ -11,16 +13,18 @@ import { TrukuIllustration } from '../../components/TrukuIllustration'
 type Props = NativeStackScreenProps<RootStackParamList, 'SessionBootstrap'>
 
 export function SessionBootstrapScreen({ navigation }: Props) {
+  const focused = useIsFocused()
   const { startupReady } = useAppState()
 
   useEffect(() => {
     if (!startupReady) return
-    const timer = setTimeout(() => navigation.replace('Splash'), 350)
+    const timer = setTimeout(() => { if (navigation.isFocused()) navigation.replace('Splash') }, 350)
     return () => clearTimeout(timer)
   }, [navigation, startupReady])
 
   return (
     <View style={styles.screen}>
+      {focused ? <StatusBar style="dark" /> : null}
       <ChristmasTrim /><TrukuIllustration mood="hello" christmasPose="loading" size={165} />
       <Text style={styles.winter}>❄ WINTER FOOD TRUCK · 2026</Text><Text style={styles.title}>트럭세권</Text>
       <Text style={styles.description}>저장된 계정과 앱 설정을 확인하고 있어요.</Text>

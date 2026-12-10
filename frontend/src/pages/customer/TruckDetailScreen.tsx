@@ -1,4 +1,5 @@
 import { ChristmasTrim } from '../../components/ChristmasTrim'
+import { useIsFocused } from '@react-navigation/native'
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { StatusBar } from 'expo-status-bar'
@@ -7,7 +8,7 @@ import { Alert, Image, ImageBackground, Linking, Pressable, ScrollView, Share, S
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { foodTrucks } from '../../api/mockData'
-import { premiumPhotography } from '../../assets/premium/mockPhotography'
+import { useMockPhotography } from '../../features/seasonal/christmasMockPhotography'
 import { AppScreen } from '../../components/AppScreen'
 import { StatusView } from '../../components/StatusView'
 import { TrukuIllustration } from '../../components/TrukuIllustration'
@@ -19,6 +20,8 @@ type Props = NativeStackScreenProps<RootStackParamList, 'TruckDetail'>
 type DetailTab = 'menu' | 'info'
 
 export function TruckDetailScreen({ navigation, route }: Props) {
+  const focused = useIsFocused()
+  const premiumPhotography = useMockPhotography()
   const truck = foodTrucks.find((item) => item.id === route.params.truckId)
   const { favoriteIds, toggleFavorite } = useAppState()
   const [tab, setTab] = useState<DetailTab>('menu')
@@ -35,19 +38,19 @@ export function TruckDetailScreen({ navigation, route }: Props) {
   }
 
   return (
-    <View style={styles.screen}>
-      <StatusBar style="light" />
+    <SafeAreaView style={styles.screen} edges={['bottom', 'left', 'right']}>
+      {focused ? <StatusBar style="light" /> : null}
       <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
         <ImageBackground source={premiumPhotography.truck(truck.id)} resizeMode="cover" style={styles.hero} imageStyle={styles.heroPhoto}>
           <View style={styles.heroShade} />
-          <SafeAreaView edges={['top', 'left', 'right']} style={styles.heroHeader}>
-            <Pressable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={() => navigation.goBack()} style={styles.heroButton}><MaterialCommunityIcons name="chevron-left" size={29} color={premiumColors.white} /></Pressable>
+          <SafeAreaView edges={['top']} style={styles.heroHeader}>
+            <Pressable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={() => navigation.goBack()} style={styles.heroButton}><MaterialCommunityIcons name="chevron-left" size={20} color={premiumColors.white} /></Pressable>
             <View style={styles.heroActions}>
               <Pressable accessibilityRole="button" accessibilityLabel={liked ? '찜 해제' : '찜하기'} onPress={() => toggleFavorite(truck.id)} style={styles.heroButton}><MaterialCommunityIcons name={liked ? 'heart' : 'heart-outline'} size={23} color={liked ? '#F29B78' : premiumColors.white} /></Pressable>
               <Pressable accessibilityRole="button" accessibilityLabel="푸드트럭 공유" onPress={() => void Share.share({ message: `${truck.name}\nquokkafoodtruck://trucks/${truck.id}` })} style={styles.heroButton}><MaterialCommunityIcons name="share-variant-outline" size={22} color={premiumColors.white} /></Pressable>
             </View>
           </SafeAreaView>
-          <View style={styles.photoMeta}><View><Text style={styles.heroLabel}>TRUCKSEKWON · FOOD STORY</Text><Text style={styles.mockPhoto}>사진은 Mock 시안입니다</Text></View><Text style={styles.photoCount}>1 / 1</Text></View>
+          <View style={styles.photoMeta}><View><Text style={styles.heroLabel}>TRUCKSEKWON · FOOD STORY</Text></View><Text style={styles.photoCount}>1 / 1</Text></View>
         </ImageBackground>
 
         <View style={styles.sheet}>
@@ -55,7 +58,7 @@ export function TruckDetailScreen({ navigation, route }: Props) {
             <View style={styles.titleCopy}>
               <Text style={styles.category}>{truck.category} · 푸드트럭</Text>
               <Text style={styles.title}>{truck.name}</Text>
-              <View style={styles.ratingRow}><Text style={styles.rating}>★ {truck.rating}</Text><Text style={styles.review}>({truck.reviewCount}) · MOCK</Text></View>
+              <View style={styles.ratingRow}><Text style={styles.rating}>★ {truck.rating}</Text><Text style={styles.review}>({truck.reviewCount})</Text></View>
             </View>
             <View style={[styles.statusBadge, !truck.open && styles.statusBadgeClosed]}><Text style={[styles.statusText, !truck.open && styles.statusTextClosed]}>{truck.open ? '영업 중' : '영업 종료'}</Text></View>
           </View>
@@ -71,7 +74,7 @@ export function TruckDetailScreen({ navigation, route }: Props) {
           </View>
 
           {tab === 'menu' ? (
-            <View style={styles.menuList}><View style={styles.menuHeading}><View style={styles.menuHeadingTitleWithTruku}><TrukuIllustration mood="delicious" christmasPose="cooking" size={47} /><ChristmasTrim /><Text style={styles.menuHeadingTitle}>오늘의 메뉴</Text></View><Text style={styles.menuHeadingCount}>{truck.menus.length}개 · MOCK</Text></View>
+            <View style={styles.menuList}><View style={styles.menuHeading}><View style={styles.menuHeadingTitleWithTruku}><TrukuIllustration mood="delicious" christmasPose="cooking" size={47} /><ChristmasTrim /><Text style={styles.menuHeadingTitle}>오늘의 메뉴</Text></View><Text style={styles.menuHeadingCount}>{truck.menus.length}개</Text></View>
               {truck.menus.map((menu) => (
                 <View key={menu.id} style={styles.menuRow}>
                   <Image source={premiumPhotography.menu(menu.id)} resizeMode="cover" style={styles.menuImage} />
@@ -91,11 +94,11 @@ export function TruckDetailScreen({ navigation, route }: Props) {
             <Pressable accessibilityRole="button" onPress={() => void openDirections()} style={styles.secondaryButton}><MaterialCommunityIcons name="navigation-variant-outline" size={18} color={premiumColors.ink} /><Text style={styles.secondaryButtonText}>길찾기</Text></Pressable>
             <Pressable accessibilityRole="button" onPress={() => toggleFavorite(truck.id)} style={styles.primaryButton}><MaterialCommunityIcons name={liked ? 'heart' : 'heart-outline'} size={18} color={premiumColors.white} /><Text style={styles.primaryButtonText}>{liked ? '찜 해제' : '찜하기'}</Text></Pressable>
           </View>
-          <Pressable accessibilityRole="button" onPress={() => navigation.navigate('PublicLanding', { truckId: truck.id })} style={styles.textButton}><Text style={styles.textButtonText}>공개 랜딩 데모 보기</Text><MaterialCommunityIcons name="arrow-right" size={17} color={premiumColors.inkMuted} /></Pressable>
-          <Text style={styles.mockNotice}>표시된 매장·메뉴·위치 정보는 UI 확인을 위한 Mock 데이터입니다.</Text>
+          <Pressable accessibilityRole="button" onPress={() => navigation.navigate('PublicLanding', { truckId: truck.id })} style={styles.textButton}><Text style={styles.textButtonText}>매장 공유 화면 보기</Text><MaterialCommunityIcons name="arrow-right" size={17} color={premiumColors.inkMuted} /></Pressable>
+          <Text style={styles.mockNotice}>매장·메뉴·위치·사진은 예시입니다.</Text>
         </View>
       </ScrollView>
-    </View>
+    </SafeAreaView>
   )
 }
 

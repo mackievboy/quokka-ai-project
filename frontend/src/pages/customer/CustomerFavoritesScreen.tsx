@@ -1,6 +1,8 @@
+import { ChristmasBackdrop, ChristmasHeroTrim } from '../../components/ChristmasBackdrop'
+import { useSeasonalTheme } from '../../features/seasonal/SeasonalTheme'
 import { ChristmasTrim } from '../../components/ChristmasTrim'
 import { MaterialCommunityIcons } from '@expo/vector-icons'
-import { useNavigation } from '@react-navigation/native'
+import { useIsFocused, useNavigation } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { StatusBar } from 'expo-status-bar'
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
@@ -14,23 +16,25 @@ import type { RootStackParamList } from '../../navigation/types'
 import { premiumColors, premiumRadius, premiumSpacing } from '../../styles/theme'
 
 export function CustomerFavoritesScreen() {
+  const winter = useSeasonalTheme().season === 'christmas'
+  const focused = useIsFocused()
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
   const { favoriteIds } = useAppState()
   const favorites = foodTrucks.filter((truck) => favoriteIds.has(truck.id))
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
-      <StatusBar style="dark" />
+      {focused ? <StatusBar style="dark" /> : null}
       <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.content}>
-        <View style={styles.header}>
-          <Text style={styles.eyebrow}>❄ WINTER · SAVED PLACES</Text>
-          <Text style={styles.title}>찜한 푸드트럭</Text>
-          <Text style={styles.subtitle}>다시 찾고 싶은 거리의 맛을 한곳에 모았어요.</Text>
+        <View style={[styles.header, winter && styles.winterHeader]}>
+          <View style={styles.headerCopy}><Text style={[styles.eyebrow, winter && styles.winterEyebrow]}>{winter ? '❄ WINTER · SAVED PLACES' : 'SAVED PLACES'}</Text>
+          <Text style={[styles.title, winter && styles.winterTitle]}>찜한 푸드트럭</Text>
+          <Text style={[styles.subtitle, winter && styles.winterSubtitle]}>다시 찾고 싶은 거리의 맛을 한곳에 모았어요.</Text></View>{winter ? <TrukuIllustration mood="favorite" christmasPose="favorite" size={54} /> : null}
         </View>
-        <View style={styles.savedTrukuBanner}><ChristmasTrim corner /><TrukuIllustration mood="favorite" christmasPose="gift" size={75} /><View style={styles.savedTrukuCopy}><Text style={styles.savedTrukuEyebrow}>TRUKU'S COZY WINTER PICKS</Text><Text style={styles.savedTrukuTitle}>트쿠와 함께 모은 골목의 맛</Text><Text style={styles.savedTrukuSub}>좋아하는 푸드트럭을 다시 만나봐.</Text></View></View>
+        {!winter ? <View style={styles.savedTrukuBanner}><ChristmasBackdrop scene="profile" style={{opacity: 0.25}} /><ChristmasHeroTrim /><ChristmasTrim corner /><TrukuIllustration mood="favorite" christmasPose="gift" size={75} /><View style={styles.savedTrukuCopy}><Text style={styles.savedTrukuEyebrow}>{winter ? "트쿠의 겨울 추천" : "트쿠의 추천"}</Text><Text style={styles.savedTrukuTitle}>트쿠와 함께 모은 골목의 맛</Text><Text style={styles.savedTrukuSub}>좋아하는 푸드트럭을 다시 만나봐.</Text></View></View> : null}
         <View style={styles.summaryRow}>
           <Text style={styles.summary}>{favorites.length}개의 저장된 매장</Text>
-          <Text style={styles.mock}>MOCK STATE</Text>
+
         </View>
         {favorites.length ? (
           <View style={styles.list}>
@@ -44,16 +48,22 @@ export function CustomerFavoritesScreen() {
             <Pressable accessibilityRole="button" onPress={() => navigation.navigate('CustomerSearch')} style={styles.searchButton}><Text style={styles.searchButtonText}>푸드트럭 찾기</Text><MaterialCommunityIcons name="arrow-right" size={18} color={premiumColors.white} /></Pressable>
           </View>
         )}
-        <Text style={styles.demoNotice}>찜 상태와 매장 정보는 현재 데모 환경에서만 제공됩니다.</Text>
+
       </ScrollView>
     </SafeAreaView>
   )
 }
 
 const styles = StyleSheet.create({
+  winterHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 8, paddingBottom: 12, flexGrow: 0, flexShrink: 0, borderBottomWidth: 1, borderBottomColor: '#DCC39A' },
+  winterTitle: { color: '#244C3B' },
+  winterEyebrow: { color: '#8A5337' },
+  winterSubtitle: { color: premiumColors.inkMuted },
+
   safeArea: { flex: 1, backgroundColor: premiumColors.canvas },
   content: { minHeight: '100%', paddingHorizontal: premiumSpacing.lg, paddingBottom: premiumSpacing.xxl, gap: premiumSpacing.lg },
   header: { paddingTop: premiumSpacing.sm },
+  headerCopy: { flexShrink: 1, minWidth: 0 },
   savedTrukuBanner: { flexDirection: 'row', alignItems: 'center', gap: 5, borderRadius: 19, borderWidth: 1, borderColor: '#F0D9BD', backgroundColor: '#FFF0DC', paddingHorizontal: 8, paddingVertical: 7 },
   savedTrukuCopy: { flex: 1, gap: 4 },
   savedTrukuEyebrow: { color: premiumColors.accent, fontSize: 8, fontWeight: '900', letterSpacing: 1 },

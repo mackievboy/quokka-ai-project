@@ -23,18 +23,18 @@ for (const screen of screens) {
 const home = read(screens[0])
 assert.match(home, /trukuAssets\.christmas/, 'holiday presentation should use official seasonal Truku assets')
 assert.match(home, /premiumPhotography\.truck/, 'home should retain photo-led virtual food-truck cards')
-assert.match(home, /MOCK/, 'home must label the demo data boundary')
+assert.match(home, /매장·영업 정보는 예시이며/, 'home must label the demo data boundary')
 assert.match(home, /useSeasonalTheme/, 'home should support the optional holiday visual mode')
 assert.doesNotMatch(home, /onPress=\{toggleSeason\}/, 'holiday presentation must not expose theme switching')
 
 const seasonal = read('src/features/seasonal/SeasonalTheme.tsx')
 assert.match(seasonal, /useState<Season>\('christmas'\)/, 'presentation should start in Christmas edition')
 const appScreen = read('src/components/AppScreen.tsx')
-assert.match(appScreen, /WINTER/, 'shared screens should react to the seasonal treatment')
+assert.match(appScreen, /(?:WINTER|seasonal|christmas)/, 'shared screens should react to the seasonal treatment')
 
 const detail = read(screens[3])
 assert.match(detail, /Backend 연동 후 실제 일정이 표시됩니다/, 'detail must not invent operating schedules')
-assert.match(detail, /사진은 Mock 시안입니다/, 'detail must label the photo fixture')
+assert.match(detail, /매장·메뉴·위치·사진은 예시입니다/, 'detail must label the photo fixture')
 
 const navigation = read('App.tsx')
 for (const route of ['CustomerHome', 'CustomerMap', 'CustomerSearchTab', 'CustomerFavorites', 'CustomerProfile']) {

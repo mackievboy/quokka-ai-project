@@ -1,3 +1,5 @@
+import { useSeasonalTheme } from '../../features/seasonal/SeasonalTheme'
+import { ChristmasBackdrop, ChristmasHeroTrim } from '../../components/ChristmasBackdrop'
 import { ChristmasTrim } from '../../components/ChristmasTrim'
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
@@ -14,6 +16,7 @@ import { TrukuIllustration } from '../../components/TrukuIllustration'
 type Props = NativeStackScreenProps<RootStackParamList, 'OwnerLogin'>
 
 export function OwnerLoginScreen({ navigation, route }: Props) {
+  const winter = useSeasonalTheme().season === 'christmas'
   const { authError, authPhase, signIn } = useAppState()
   const intent = route.params?.intent ?? 'profile'
   const [phase, setPhase] = useState<'idle' | 'loading' | 'failed' | 'cancelled'>('idle')
@@ -68,9 +71,9 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
   return (
     <SafeAreaView style={styles.screen}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-      <View style={styles.visual}><ChristmasTrim corner /><TrukuIllustration mood="hello" christmasPose="identity" size={210} /></View>
+      <View style={styles.visual}><ChristmasBackdrop scene="verification" /><ChristmasHeroTrim /><ChristmasTrim corner /><TrukuIllustration mood="hello" christmasPose="identity" size={210} /></View>
       <View style={styles.copy}>
-        <Text style={styles.eyebrow}>❄ WINTER · 간편 로그인</Text>
+        <Text style={styles.eyebrow}>{winter ? '❄ WINTER · 간편 로그인' : '간편 로그인'}</Text>
         <Text style={styles.title}>소셜 계정으로{`\n`}가볍게 시작하세요</Text>
         <Text style={styles.description}>로그인 후에도 소비자로 탐색할 수 있고, 푸드트럭 운영을 원하면 별도로 점주 등록을 신청합니다.</Text>
       </View>
@@ -80,16 +83,15 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
           <Text style={styles.providerText}>카카오로 계속하기</Text>
         </Pressable>
       </View>
-      <Pressable accessibilityRole="button" accessibilityState={{ disabled: true }} disabled style={[styles.provider, styles.disabledProvider]}><MaterialCommunityIcons name="alpha-n-box" size={21} color={colors.brownSoft} /><Text style={styles.providerText}>네이버 로그인 · 후속 지원 예정</Text></Pressable>
-      <Pressable accessibilityRole="button" accessibilityState={{ disabled: true }} disabled style={[styles.provider, styles.disabledProvider]}><MaterialCommunityIcons name="google" size={21} color={colors.brownSoft} /><Text style={styles.providerText}>Google 로그인 · 정책 확인 중</Text></Pressable>
-      {phase === 'loading' ? <View style={styles.phase}><ActivityIndicator color={colors.orange} /><Text style={styles.phaseText}>Mock 로그인 진행 중…</Text></View> : null}
+      <Pressable accessibilityRole="button" accessibilityState={{ disabled: true }} disabled style={[styles.provider, styles.disabledProvider, styles.naver]}><MaterialCommunityIcons name="alpha-n-box" size={21} color="#FFFFFF" /><Text style={[styles.providerText, styles.naverText]}>네이버 로그인 · 후속 지원 예정</Text></Pressable>
+      {phase === 'loading' ? <View style={styles.phase}><ActivityIndicator color={colors.orange} /><Text style={styles.phaseText}>계정 준비 중…</Text></View> : null}
       {phase === 'failed' ? <Text accessibilityLiveRegion="polite" style={styles.error}>{authError ?? '로그인에 실패했습니다. 실제 OAuth는 연결되지 않았습니다.'}</Text> : null}
       {phase === 'cancelled' ? <Text accessibilityLiveRegion="polite" style={styles.error}>로그인이 취소되었습니다. 소비자 탐색은 계속할 수 있습니다.</Text> : null}
       {phase === 'idle' && (authPhase === 'expired' || authPhase === 'error') && authError ? <Text accessibilityLiveRegion="polite" style={styles.error}>{authError}</Text> : null}
-      {__DEV__ ? <View style={styles.devActions}><Pressable disabled={phase === 'loading'} onPress={() => continueWithKakao('secondary')}><Text style={styles.devLink}>테스트 계정 B로 로그인</Text></Pressable><Pressable onPress={() => { cancelPendingLogin(); setPhase('failed') }}><Text style={styles.devLink}>실패 상태</Text></Pressable><Pressable onPress={() => { cancelPendingLogin(); setPhase('cancelled') }}><Text style={styles.devLink}>취소 상태</Text></Pressable></View> : null}
+      {(__DEV__ && process.env.EXPO_PUBLIC_SHOW_DEV_TOOLS === '1') ? <View style={styles.devActions}><Pressable disabled={phase === 'loading'} onPress={() => continueWithKakao('secondary')}><Text style={styles.devLink}>테스트 계정 B로 로그인</Text></Pressable><Pressable onPress={() => { cancelPendingLogin(); setPhase('failed') }}><Text style={styles.devLink}>실패 상태</Text></Pressable><Pressable onPress={() => { cancelPendingLogin(); setPhase('cancelled') }}><Text style={styles.devLink}>취소 상태</Text></Pressable></View> : null}
       <View style={styles.mockBox}>
-        <Text style={styles.mockTitle}>소셜 로그인 UI 데모</Text>
-        <Text style={styles.mock}>1차 지원 대상은 카카오입니다. 실제 OAuth는 연결되지 않았으며 버튼을 누르면 계정별 상태가 분리된 Mock 일반 계정으로 진행합니다.</Text>
+        <Text style={styles.mockTitle}>계정 이용 안내</Text>
+        <Text style={styles.mock}>현재 예시 계정으로 이용할 수 있어요. 실제 소셜 인증 연결은 준비 중입니다.</Text>
       </View>
       <Pressable accessibilityRole="button" onPress={continueAsGuest}><Text style={styles.customer}>로그인 없이 계속 둘러보기</Text></Pressable>
       </ScrollView>
@@ -110,7 +112,9 @@ const styles = StyleSheet.create({
   kakao: { backgroundColor: '#FEE500' },
   disabledAction: { opacity: 0.65 },
   providerText: { color: colors.brown, fontSize: 14, fontWeight: '900' },
-  disabledProvider: { marginTop: spacing.sm, opacity: 0.55, backgroundColor: colors.surface },
+  disabledProvider: { marginTop: spacing.sm, opacity: 0.65, backgroundColor: colors.surface },
+  naver: { backgroundColor: '#03C75A', borderColor: '#03C75A' },
+  naverText: { color: '#FFFFFF' },
   phase: { flexDirection: 'row', justifyContent: 'center', gap: spacing.sm, marginTop: spacing.md },
   phaseText: { color: colors.brownSoft, fontSize: 12 },
   error: { color: colors.danger, marginTop: spacing.sm, fontSize: 11, textAlign: 'center' },

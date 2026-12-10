@@ -20,7 +20,7 @@ export type RootStackParamList = {
   Splash: undefined
   Onboarding: undefined
   CustomerTabs: NavigatorScreenParams<CustomerTabParamList> | undefined
-  CustomerSearch: { initialCategory?: string } | undefined
+  CustomerSearch: { initialCategory?: string; initialQuery?: string } | undefined
   PublicReadPreview: undefined
   TruckDetail: { truckId: string }
   CustomerInfo: { page: 'notifications' | 'notification-settings' | 'guide' | 'support' | 'app-info' | 'privacy' | 'terms' }
@@ -40,6 +40,7 @@ export type RootStackParamList = {
   UIStateGallery: undefined
   TrukuGallery: undefined
   TrukuHomeConcept: undefined
+  ChristmasAssetGallery: undefined
   AdminDashboard: undefined
   AdminApplications: undefined
   AdminApplicationDetail: { applicationId: string }

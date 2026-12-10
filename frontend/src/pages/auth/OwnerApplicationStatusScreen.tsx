@@ -71,20 +71,20 @@ export function OwnerApplicationStatusScreen({ navigation }: Props) {
     : current.actionLabel
 
   return (
-    <AppScreen eyebrow="OWNER APPLICATION · MOCK" title="점주 신청 상태">
+    <AppScreen eyebrow="OWNER APPLICATION" title="점주 신청 상태">
       <AppCard style={styles.statusCard}>
-        <TrukuIllustration mood={isSuccess ? 'excited' : isError ? 'resting' : 'hello'} size={150} />
+        <TrukuIllustration mood={isSuccess ? 'excited' : isError ? 'resting' : 'hello'} christmasPose={current.christmasPose} size={164} />
         <View style={[styles.icon, isSuccess && styles.successIcon, isError && styles.rejectIcon]}><MaterialCommunityIcons name={statusIcons[ownerApplicationStatus]} size={24} color={isSuccess ? colors.green : isError ? colors.danger : colors.orange} /></View>
         <StatusBadge label={current.label} tone={current.tone} />
         <Text style={styles.title}>{current.title}</Text>
         <Text style={styles.description}>{current.description}</Text>
-        {ownerApplicationStatus === 'approved' ? <Text style={styles.approvalSource}>{ownerApprovalSource === 'administrator' ? '관리자 예외 심사 승인 · MOCK' : '정상 자동 승인 · MOCK'}</Text> : null}
+        {ownerApplicationStatus === 'approved' ? <Text style={styles.approvalSource}>{ownerApprovalSource === 'administrator' ? '관리자 예외 심사 승인' : '정상 자동 승인'}</Text> : null}
       </AppCard>
 
-      {reason ? <AppCard style={styles.reasonBox}><Text style={styles.reasonTitle}>{ownerApplicationStatus === 'supplement-requested' ? '보완 요청 내용' : ownerApplicationStatus === 'rejected' ? '반려 사유' : '검증 안내'}</Text><Text style={styles.reasonText}>{reason}</Text><Text style={styles.reasonHint}>화면 흐름 확인용 Mock 안내이며 실제 외부 검증 결과가 아닙니다.</Text></AppCard> : null}
+      {reason ? <AppCard style={styles.reasonBox}><Text style={styles.reasonTitle}>{ownerApplicationStatus === 'supplement-requested' ? '보완 요청 내용' : ownerApplicationStatus === 'rejected' ? '반려 사유' : '검증 안내'}</Text><Text style={styles.reasonText}>{reason}</Text><Text style={styles.reasonHint}>실제 외부 검증 결과가 아닙니다.</Text></AppCard> : null}
 
       {ownerApplication ? <AppCard style={styles.summary}>
-        <Text style={styles.summaryTitle}>등록 사업자 정보 · Mock</Text>
+        <Text style={styles.summaryTitle}>등록 사업자 정보</Text>
         <Text style={styles.summaryText}>{ownerApplication.businessName}</Text>
         <Text style={styles.summaryMeta}>사업자등록번호 · {ownerApplication.businessNumber.replace(/(\d{3})(\d{2})(\d{5})/, '$1-$2-$3')} (가상)</Text>
         <Text style={styles.summaryMeta}>푸드트럭 · {ownerApplication.truckName} / {ownerApplication.category}</Text>
@@ -97,7 +97,7 @@ export function OwnerApplicationStatusScreen({ navigation }: Props) {
       <AppButton label={primaryLabel} onPress={primary} />
       {ownerApplicationStatus === 'resubmittable' && ownerRejectionReason ? <AppButton label="반려 사유 다시 보기" variant="ghost" onPress={() => setMockOwnerApplicationStatus('rejected', ownerRejectionReason)} /> : null}
 
-      {__DEV__ ? <AppCard style={styles.dev}><Text style={styles.devTitle}>개발 모드 · 상태 UI 바로 보기</Text><Text style={styles.devText}>아래 버튼은 화면 테스트용이며 실제 권한을 부여하지 않습니다. 정상 제출 흐름은 등록 화면의 시나리오로 확인하세요.</Text><View style={styles.devActions}>{devStatuses.map((status) => <Pressable accessibilityRole="button" key={status} onPress={() => setMockOwnerApplicationStatus(status)} style={[styles.devButton, status === ownerApplicationStatus && styles.devButtonActive]}><Text style={styles.devButtonText}>{ownerStatusPresentation[status].label}</Text></Pressable>)}</View></AppCard> : null}
+      {(__DEV__ && process.env.EXPO_PUBLIC_SHOW_DEV_TOOLS === '1') ? <AppCard style={styles.dev}><Text style={styles.devTitle}>개발 모드 · 상태 UI 바로 보기</Text><Text style={styles.devText}>아래 버튼은 화면 테스트용이며 실제 권한을 부여하지 않습니다. 정상 제출 흐름은 등록 화면의 시나리오로 확인하세요.</Text><View style={styles.devActions}>{devStatuses.map((status) => <Pressable accessibilityRole="button" key={status} onPress={() => setMockOwnerApplicationStatus(status)} style={[styles.devButton, status === ownerApplicationStatus && styles.devButtonActive]}><Text style={styles.devButtonText}>{ownerStatusPresentation[status].label}</Text></Pressable>)}</View></AppCard> : null}
     </AppScreen>
   )
 }

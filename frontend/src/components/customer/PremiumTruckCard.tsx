@@ -2,7 +2,7 @@ import { MaterialCommunityIcons } from '@expo/vector-icons'
 import { ImageBackground, Pressable, StyleSheet, Text, View } from 'react-native'
 
 import type { FoodTruck } from '../../api/models'
-import { premiumPhotography } from '../../assets/premium/mockPhotography'
+import { useMockPhotography } from '../../features/seasonal/christmasMockPhotography'
 import { useAppState } from '../../hooks/useAppState'
 import { premiumColors, premiumRadius, premiumShadow, premiumSpacing } from '../../styles/theme'
 
@@ -13,6 +13,7 @@ interface PremiumTruckCardProps {
 }
 
 export function PremiumTruckCard({ compact = false, onPress, truck }: PremiumTruckCardProps) {
+  const premiumPhotography = useMockPhotography()
   const { favoriteIds, toggleFavorite } = useAppState()
   const liked = favoriteIds.has(truck.id)
 
@@ -21,7 +22,7 @@ export function PremiumTruckCard({ compact = false, onPress, truck }: PremiumTru
       <Pressable accessibilityRole="button" accessibilityLabel={`${truck.name} 상세 보기`} onPress={onPress} style={compact && styles.compactContent}>
         <ImageBackground source={premiumPhotography.truck(truck.id)} resizeMode="cover" style={[styles.media, compact && styles.compactMedia]} imageStyle={styles.photo}>
           <View style={styles.photoShade} />
-          <View style={styles.mockBadge}><Text style={styles.mockBadgeText}>MOCK</Text></View>
+
           {!compact ? <Text style={styles.distanceOverlay}>{truck.distance}</Text> : null}
         </ImageBackground>
         <View style={[styles.body, compact && styles.compactBody]}>

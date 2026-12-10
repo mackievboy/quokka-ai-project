@@ -18,10 +18,10 @@ export function AdGeneratingScreen({ navigation, route }: Props) {
     const timer = setTimeout(() => setStage((current) => current + 1), 650)
     return () => clearTimeout(timer)
   }, [navigation, route.params.draft, stage])
-  return <AppScreen eyebrow="MOCK GENERATION" title="광고를 준비하고 있어요" subtitle="실제 AI 호출 없이 진행 상태와 결과 화면을 확인합니다.">
+  return <AppScreen eyebrow="AD STUDIO" title="광고를 준비하고 있어요" subtitle="광고 초안을 준비합니다. 실제 AI 생성 연결은 준비 중입니다.">
     <View style={styles.visual}><TrukuIllustration mood="delicious" size={150} /><View style={styles.progress}><View style={[styles.progressFill, { width: `${Math.min(100, stage / stages.length * 100)}%` }]} /></View><Text accessibilityLiveRegion="polite" style={styles.percent}>{Math.min(100, Math.round(stage / stages.length * 100))}%</Text></View>
     <AppCard>{stages.map((item, index) => <View key={item} style={styles.stage}><Text style={[styles.dot, index < stage && styles.dotDone]}>{index < stage ? '✓' : index === stage ? '…' : '○'}</Text><Text style={[styles.stageText, index <= stage && styles.stageActive]}>{item}</Text></View>)}</AppCard>
-    {__DEV__ ? <AppButton variant="ghost" label="개발 모드: 생성 실패 화면 보기" onPress={() => navigation.replace('OwnerAdResult', { draft: route.params.draft, failed: true })} /> : null}
+    {(__DEV__ && process.env.EXPO_PUBLIC_SHOW_DEV_TOOLS === '1') ? <AppButton variant="ghost" label="개발 모드: 생성 실패 화면 보기" onPress={() => navigation.replace('OwnerAdResult', { draft: route.params.draft, failed: true })} /> : null}
     <Text style={styles.notice}>앱을 닫아도 실제 생성 작업은 진행되지 않습니다.</Text>
   </AppScreen>
 }

@@ -44,7 +44,7 @@ export function OwnerRegistrationScreen({ navigation }: Props) {
   const submitLockRef = useRef(false)
 
   if (!account) {
-    return <AppScreen eyebrow="OWNER ONBOARDING" title="점주 등록 신청"><StatusView tone="locked" title="카카오 로그인이 필요합니다" description="소비자 탐색은 로그인 없이 이용할 수 있고, 점주 등록은 카카오 Mock 계정 로그인 후 진행합니다." actionLabel="카카오 로그인" onAction={() => navigation.replace('OwnerLogin', { intent: 'owner-application' })} /></AppScreen>
+    return <AppScreen eyebrow="OWNER ONBOARDING" title="점주 등록 신청"><StatusView tone="locked" title="카카오 로그인이 필요합니다" description="소비자 탐색은 로그인 없이 이용할 수 있고, 점주 등록은 예시 계정으로 로그인한 뒤 진행합니다." actionLabel="카카오 로그인" onAction={() => navigation.replace('OwnerLogin', { intent: 'owner-application' })} /></AppScreen>
   }
 
   if (isOwnerApproved(ownerApplicationStatus)) {
@@ -92,14 +92,14 @@ export function OwnerRegistrationScreen({ navigation }: Props) {
   const stepLabels = ['사업자 정보', '푸드트럭 정보', '입력 확인']
 
   return (
-    <AppScreen eyebrow="OWNER APPLICATION · MOCK" title="점주 등록 신청" subtitle="국세청·운영 권한 확인 과정을 화면으로 검증하는 개발용 흐름입니다.">
+    <AppScreen eyebrow="OWNER APPLICATION" title="점주 등록 신청" subtitle="사업자와 푸드트럭 정보를 입력해 주세요. 실제 사업자 검증은 준비 중입니다.">
       <View style={styles.progress}>{stepLabels.map((label, index) => <View key={label} style={styles.progressItem}><View style={[styles.stepCircle, index <= step && styles.stepCircleActive]}><Text style={[styles.stepNumber, index <= step && styles.stepNumberActive]}>{index + 1}</Text></View><Text style={[styles.stepLabel, index === step && styles.stepLabelActive]}>{label}</Text></View>)}</View>
 
       {step === 0 ? <AppCard style={styles.form}>
         <Text style={styles.sectionTitle}>사업자 기본 정보</Text>
-        <FormField label="대표자 이름" value={representativeName} onChangeText={setRepresentativeName} placeholder="가상 이름만 입력" error={errors.representativeName} helper="진위 확인에만 쓰는 검증 입력이며 Mock 영구 저장소에 보관하지 않습니다." />
-        <FormField label="사업자등록번호" keyboardType="number-pad" maxLength={10} value={businessNumber} onChangeText={(value) => setBusinessNumber(value.replace(/\D/g, ''))} placeholder="숫자 10자리" error={errors.businessNumber} helper={`테스트용 가상 번호 ${MOCK_BUSINESS_NUMBER}을 사용하세요. 입력 원문은 Mock 영구 저장소에 보관하지 않습니다.`} />
-        <FormField label="상호명" value={businessName} onChangeText={setBusinessName} placeholder="가상 상호명만 입력" error={errors.businessName} helper={`Mock 영구 저장소에는 입력 원문 대신 ${MOCK_BUSINESS_NAME}만 저장합니다.`} />
+        <FormField label="대표자 이름" value={representativeName} onChangeText={setRepresentativeName} placeholder="가상 이름만 입력" error={errors.representativeName} helper="실제 개인정보가 아닌 예시 정보를 입력해 주세요." />
+        <FormField label="사업자등록번호" keyboardType="number-pad" maxLength={10} value={businessNumber} onChangeText={(value) => setBusinessNumber(value.replace(/\D/g, ''))} placeholder="숫자 10자리" error={errors.businessNumber} helper={`예시 번호 ${MOCK_BUSINESS_NUMBER}을 사용해 주세요. 실제 번호는 입력하지 마세요.`} />
+        <FormField label="상호명" value={businessName} onChangeText={setBusinessName} placeholder="가상 상호명만 입력" error={errors.businessName} helper={`예시 상호 ${MOCK_BUSINESS_NAME}만 저장합니다.`} />
         <View style={styles.infoBox}><Text style={styles.infoTitle}>실서비스 저장 원칙</Text><Text style={styles.infoText}>사업자번호와 운영 정보는 Backend·PostgreSQL에서 암호화·권한 통제 후 저장합니다. 공개 소비자 API·로그·광고 생성 요청에는 포함하지 않습니다.</Text></View>
       </AppCard> : null}
 
@@ -123,9 +123,9 @@ export function OwnerRegistrationScreen({ navigation }: Props) {
             ['카테고리', category],
             ['영업 지역', operatingArea],
           ].map(([label, value]) => <View key={label} style={styles.reviewRow}><Text style={styles.reviewLabel}>{label}</Text><Text style={styles.reviewValue}>{value}</Text></View>)}
-          <Text style={styles.reviewNotice}>정상 Mock은 사업자 검증과 운영 권한 확인 후 관리자 대기 없이 자동 승인됩니다. 실제 권한은 Backend가 부여합니다.</Text>
+          <Text style={styles.reviewNotice}>실제 점주 권한은 외부 검증과 운영 권한 확인 후 부여됩니다.</Text>
         </AppCard>
-        {__DEV__ ? <AppCard style={styles.devBox}><Text style={styles.devTitle}>개발 모드 · 제출 결과 시나리오</Text><Text style={styles.devText}>실제 외부 API를 호출하지 않습니다.</Text><View style={styles.chips}>{mockScenarios.map((item) => <Chip key={item.id} label={item.label} selected={scenario === item.id} onPress={() => setScenario(item.id)} />)}</View></AppCard> : null}
+        {(__DEV__ && process.env.EXPO_PUBLIC_SHOW_DEV_TOOLS === '1') ? <AppCard style={styles.devBox}><Text style={styles.devTitle}>개발 모드 · 제출 결과 시나리오</Text><Text style={styles.devText}>실제 외부 API를 호출하지 않습니다.</Text><View style={styles.chips}>{mockScenarios.map((item) => <Chip key={item.id} label={item.label} selected={scenario === item.id} onPress={() => setScenario(item.id)} />)}</View></AppCard> : null}
       </> : null}
 
       <View style={styles.actions}>{step > 0 ? <AppButton disabled={submitting} label="이전" variant="ghost" style={styles.action} onPress={() => setStep((current) => current - 1)} /> : null}<AppButton loading={submitting} disabled={submitting} label={step === 2 ? '검증 시작' : '다음'} style={styles.action} onPress={step === 2 ? submit : goNext} /></View>

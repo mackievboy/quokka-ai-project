@@ -1,3 +1,5 @@
+import { useSeasonalTheme } from '../../features/seasonal/SeasonalTheme'
+import { ChristmasBackdrop, ChristmasHeroTrim } from '../../components/ChristmasBackdrop'
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import { useNavigation } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
@@ -18,17 +20,18 @@ const shortcuts = [
 ] as const
 
 export function OwnerDashboardScreen() {
+  const winter = useSeasonalTheme().season === 'christmas'
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
 
   return (
     <AppScreen>
-      <View style={styles.header}>
+      <View style={[styles.header, winter && styles.winterHero]}><ChristmasBackdrop scene="ownerWorkspace" shade={0.63} /><ChristmasHeroTrim />
         <View style={styles.heading}>
-          <Text style={styles.eyebrow}>OWNER STUDIO</Text>
-          <Text accessibilityRole="header" style={styles.title} textBreakStrategy="highQuality">
+          <Text style={[styles.eyebrow, winter && styles.winterEyebrow]}>OWNER STUDIO</Text>
+          <Text accessibilityRole="header" style={[styles.title, winter && styles.winterTitle]} textBreakStrategy="highQuality">
             안녕하세요,{`\n`}쿼카 푸드트럭 님
           </Text>
-          <Text style={styles.subtitle}>운영 현황은 UI 확인을 위한 데모 데이터입니다.</Text>
+          <Text style={[styles.subtitle, winter && styles.winterSub]}>운영 현황을 한눈에 확인해 보세요.</Text>
         </View>
         <View style={styles.headerActions}>
           <TrukuIllustration mood="hello" size={54} />
@@ -62,13 +65,17 @@ export function OwnerDashboardScreen() {
         <View style={styles.noticeCopy}><Text style={styles.noticeTitle}>내일 영업 일정이 등록되어 있습니다.</Text><Text style={styles.noticeText}>서울숲 가족마당 · 11:00–17:00</Text></View>
         <MaterialCommunityIcons name="chevron-right" size={22} color={colors.brownSoft} />
       </AppCard></Pressable>
-      <DeveloperConnectionStatus />
-      <AppCard style={styles.admin}><Text style={styles.adminTitle}>운영 데모 도구</Text><Text style={styles.adminText}>관리자 신청 검토 화면도 함께 확인할 수 있어요.</Text><Pressable onPress={() => navigation.navigate('AdminDashboard')}><Text style={styles.adminLink}>관리자 데모 열기 →</Text></Pressable></AppCard>
+      {(__DEV__ && process.env.EXPO_PUBLIC_SHOW_DEV_TOOLS === '1') ? <DeveloperConnectionStatus /> : null}
+      {__DEV__ ? <AppCard style={styles.admin}><Text style={styles.adminTitle}>운영 관리</Text><Text style={styles.adminText}>관리자 신청 검토 화면도 함께 확인할 수 있어요.</Text><Pressable onPress={() => navigation.navigate('AdminDashboard')}><Text style={styles.adminLink}>관리자 화면 열기 →</Text></Pressable></AppCard> : null}
     </AppScreen>
   )
 }
 
 const styles = StyleSheet.create({
+  winterHero: { backgroundColor: '#1F4D3A', borderColor: '#D4AD69', borderWidth: 1, minHeight: 180 },
+  winterTitle: { color: '#FFFDF8' },
+  winterSub: { color: '#F4E9D6' },
+  winterEyebrow: { color: '#F3D49A' },
   header: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md, padding: 19, overflow: 'hidden', borderRadius: 26, borderWidth: 1, borderColor: '#F1D8BE', backgroundColor: '#FFEAD3' },
   heading: { flex: 1, minWidth: 0 },
   headerActions: { flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.xs },

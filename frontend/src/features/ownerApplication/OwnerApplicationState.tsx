@@ -18,8 +18,8 @@ import { mockOwnerApplicationRepository } from './mockRepository'
 import { restoreOwnerApplicationSnapshot } from './restoreOwnerApplication'
 
 const MOCK_STEP_DELAY_MS = 650
-const BUSINESS_MISMATCH_REASON = '가상 사업자번호와 입력한 상호 정보가 일치하지 않는 Mock 시나리오입니다.'
-const SERVICE_UNAVAILABLE_REASON = '국세청 검증 서비스가 일시적으로 응답하지 않는 Mock 시나리오입니다.'
+const BUSINESS_MISMATCH_REASON = '사업자번호와 상호 정보를 다시 확인해 주세요.'
+const SERVICE_UNAVAILABLE_REASON = '검증 서비스에 연결할 수 없습니다.'
 
 interface OwnerApplicationStateValue {
   ownerReady: boolean
@@ -95,7 +95,7 @@ export function OwnerApplicationStateProvider({ children }: PropsWithChildren) {
     const finalStatus = ownershipVerificationOutcome(current.scenario)
     current = transitionOwnerApplication(current, finalStatus, {
       approvalSource: finalStatus === 'approved' ? 'automatic' : null,
-      reason: finalStatus === 'needs-review' ? '운영 권한을 자동으로 확인할 수 없는 Mock 예외입니다.' : undefined,
+      reason: finalStatus === 'needs-review' ? '운영 권한 추가 확인이 필요합니다.' : undefined,
     })
     await persistAndPublish(accountId, current)
   }, [persistAndPublish])

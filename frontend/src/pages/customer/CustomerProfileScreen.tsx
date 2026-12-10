@@ -1,6 +1,7 @@
-import { ChristmasTrim } from '../../components/ChristmasTrim'
+import { useSeasonalTheme } from '../../features/seasonal/SeasonalTheme'
+import { ChristmasBackdrop, ChristmasHeroTrim } from '../../components/ChristmasBackdrop'
 import { MaterialCommunityIcons } from '@expo/vector-icons'
-import { useNavigation } from '@react-navigation/native'
+import { useIsFocused, useNavigation } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { StatusBar } from 'expo-status-bar'
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
@@ -22,6 +23,8 @@ const items = [
 ] as const
 
 export function CustomerProfileScreen() {
+  const winter = useSeasonalTheme().season === 'christmas'
+  const focused = useIsFocused()
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
   const { account, ownerApplicationStatus } = useAppState()
 
@@ -50,10 +53,10 @@ export function CustomerProfileScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
-      <StatusBar style="dark" />
+      {focused ? <StatusBar style="dark" /> : null}
       <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.content}>
-        <View style={styles.header}>
-          <View><Text style={styles.eyebrow}>❄ WINTER · MY TRUCKSEKWON</Text><Text style={styles.title}>내 정보</Text></View><ChristmasTrim /><TrukuIllustration mood="excited" christmasPose="thumbs-up" size={48} />
+        <View style={[styles.header, winter && styles.winterHeader]}>
+          <View style={styles.headerCopy}><Text style={[styles.eyebrow, winter && styles.winterEyebrow]}>{winter ? '❄ WINTER · MY TRUCKSEKWON' : 'MY TRUCKSEKWON'}</Text><Text style={[styles.title, winter && styles.winterTitle]}>내 정보</Text></View>{winter ? <TrukuIllustration mood="excited" christmasPose="thumbs-up" size={48} /> : <TrukuIllustration mood="excited" size={48} />}
           <Pressable accessibilityRole="button" accessibilityLabel="계정 설정" onPress={() => account ? navigation.navigate('AccountSettings') : navigation.navigate('CustomerInfo', { page: 'app-info' })} style={styles.settingsButton}>
             <MaterialCommunityIcons name="cog-outline" size={23} color={premiumColors.ink} />
           </Pressable>
@@ -61,8 +64,8 @@ export function CustomerProfileScreen() {
 
         <View style={styles.profile}>
           <View style={styles.avatar}><MaterialCommunityIcons name="account-outline" size={42} color={premiumColors.inkMuted} /></View>
-          <Text style={styles.name}>{account?.displayName ?? '소비자 님'}</Text>
-          <Text style={styles.caption}>{account ? `${account.provider === 'kakao' ? '카카오' : '네이버'} Mock 계정으로 로그인됨` : '로그인 없이 둘러보는 중이에요'}</Text>
+          <Text style={styles.name}>{account?.displayName.replace('테스트 사용자', '예시 사용자') ?? '소비자 님'}</Text>
+          <Text style={styles.caption}>{account ? `${account.provider === 'kakao' ? '카카오' : '네이버'} 예시 계정으로 이용 중` : '로그인 없이 둘러보는 중이에요'}</Text>
         </View>
 
         <View style={styles.menu}>
@@ -75,9 +78,9 @@ export function CustomerProfileScreen() {
           ))}
         </View>
 
-        <View style={styles.guide}>
+        <View style={styles.guide}><ChristmasBackdrop scene="profile" style={{opacity: 0.22}} /><ChristmasHeroTrim />
           <View style={styles.guideCopy}>
-            <Text style={styles.guideEyebrow}>WINTER STREET FOOD GUIDE</Text>
+            <Text style={styles.guideEyebrow}>{winter ? 'WINTER STREET FOOD GUIDE' : 'STREET FOOD GUIDE'}</Text>
             <Text style={styles.guideTitle}>푸드트럭을{`\n`}더 가깝게 즐기는 방법</Text>
           </View>
           <TrukuIllustration mood="hello" christmasPose="star" size={128} style={styles.guideTruku} />
@@ -85,9 +88,9 @@ export function CustomerProfileScreen() {
         </View>
 
         <View style={styles.ownerBox}>
-          <Text style={styles.ownerEyebrow}>OWNER ACCESS · MOCK</Text>
+          <Text style={styles.ownerEyebrow}>OWNER ACCESS</Text>
           <Text style={styles.ownerTitle}>{account ? ownerStatusPresentation[ownerApplicationStatus].label : '푸드트럭을 운영하고 계신가요?'}</Text>
-          <Text style={styles.ownerText}>{account ? ownerStatusPresentation[ownerApplicationStatus].description : '카카오 Mock 로그인 후 점주 등록 흐름을 확인할 수 있습니다. 실제 권한은 Backend가 검증합니다.'}</Text>
+          <Text style={styles.ownerText}>{account ? ownerStatusPresentation[ownerApplicationStatus].description : '점주 등록을 시작하고 신청 절차를 확인해 보세요.'}</Text>
           <Pressable accessibilityRole="button" onPress={openOwnerFlow} style={styles.ownerButton}><Text style={styles.ownerButtonText}>{account ? ownerButtonLabel : '카카오 로그인 후 시작'}</Text><MaterialCommunityIcons name="arrow-right" size={18} color={premiumColors.white} /></Pressable>
           {account ? <Pressable accessibilityRole="button" onPress={() => navigation.navigate('AccountSettings')}><Text style={styles.accountLink}>계정 설정·로그아웃</Text></Pressable> : null}
         </View>
@@ -97,8 +100,13 @@ export function CustomerProfileScreen() {
 }
 
 const styles = StyleSheet.create({
+  winterHeader: { gap: 8, paddingTop: 8, paddingBottom: 12, flexGrow: 0, flexShrink: 0, borderBottomWidth: 1, borderBottomColor: '#DCC39A' },
+  winterTitle: { color: '#244C3B' },
+  winterEyebrow: { color: '#8A5337' },
+
   safeArea: { flex: 1, backgroundColor: premiumColors.canvas },
   content: { paddingHorizontal: premiumSpacing.lg, paddingBottom: premiumSpacing.xxl, gap: premiumSpacing.xl },
+  headerCopy: { flex: 1, minWidth: 0 },
   header: { minHeight: 58, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   eyebrow: { color: premiumColors.accent, fontSize: 9, fontWeight: '900', letterSpacing: 1.4 },
   title: { color: premiumColors.ink, marginTop: 2, fontSize: 28, fontWeight: '900', letterSpacing: -1 },

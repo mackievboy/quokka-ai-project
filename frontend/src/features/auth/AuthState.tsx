@@ -83,7 +83,7 @@ export function AuthStateProvider({ children }: PropsWithChildren) {
         setAccount(null)
         setAuthPhase('error')
         setAuthError(error instanceof AuthProviderError && error.code === 'configuration'
-          ? '인증 설정이 준비되지 않았습니다. 개발 환경에서는 Mock 모드를 사용해 주세요.'
+          ? '인증 설정이 준비되지 않았습니다.'
           : '로그인에 실패했습니다. 잠시 후 다시 시도해 주세요.')
         return false
       }

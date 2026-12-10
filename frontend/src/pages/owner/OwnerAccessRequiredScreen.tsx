@@ -12,7 +12,7 @@ export function OwnerAccessRequiredScreen() {
   const { account, ownerApplicationStatus } = useAppState()
   const signedOut = !account
   const title = signedOut ? '점주 로그인이 필요합니다' : ownerStatusPresentation[ownerApplicationStatus].title
-  const description = signedOut ? '카카오 일반 계정으로 로그인하고 점주 등록 신청을 완료해 주세요.' : 'Mock 승인과 실제 권한은 다릅니다. 실서비스에서는 Backend가 승인된 점주 권한을 확인해야 합니다.'
+  const description = signedOut ? '카카오 일반 계정으로 로그인하고 점주 등록 신청을 완료해 주세요.' : '점주 등록을 먼저 완료해 주세요. 실제 운영 권한 확인은 준비 중입니다.'
   const handleAction = () => {
     if (signedOut) navigation.replace('OwnerLogin', { intent: 'owner-application' })
     else navigation.replace('OwnerApplicationStatus')

@@ -1,3 +1,4 @@
+import { ChristmasBackdrop, ChristmasHeroTrim } from '../../components/ChristmasBackdrop'
 import * as ImagePicker from 'expo-image-picker'
 import { useNavigation } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
@@ -17,6 +18,8 @@ import { colors, radius, spacing } from '../../styles/theme'
 
 const menus = ['붕어빵 (팥)', '붕어빵 (슈크림)', '직접 입력']
 const tones = ['따뜻하고 맛있게', '귀엽고 발랄하게', '깔끔하고 믿음직하게']
+const descriptionGuidance = '음식의 맛, 향, 식감, 재료, 조리 방법을 자세히 설명할수록 AI가 더욱 매력적인 광고를 만들 수 있어요!'
+const descriptionExample = '작성 예시: 겉은 노릇하고 바삭하며, 속은 달콤한 팥으로 가득 찬 따뜻한 붕어빵'
 const inputCountLabel = (value: string, visibleLimit: number) => {
   const count = countInputGraphemesWithinRawLimit(value, visibleLimit)
   return count === null
@@ -59,8 +62,8 @@ export function AdCreatorScreen() {
     navigation.navigate('OwnerAdReview', { draft })
   }
 
-  return <AppScreen eyebrow="OWNER · AI AD STUDIO" title="오늘의 광고 만들기" subtitle="우리 푸드트럭의 오늘을 소개할 광고를 준비해 봐요. 현재는 Mock 체험 화면입니다.">
-    <View style={styles.studioHero}>
+  return <AppScreen eyebrow="OWNER · AI AD STUDIO" title="오늘의 광고 만들기" subtitle="우리 푸드트럭의 오늘을 소개할 광고를 준비해 봐요. ">
+    <View style={styles.studioHero}><ChristmasBackdrop scene="ownerWorkspace" style={{opacity: 0.25}} /><ChristmasHeroTrim />
       <View style={styles.studioCopy}>
         <Text style={styles.studioEyebrow}>MAKE YOUR FOOD SHINE</Text>
         <Text style={styles.studioTitle}>맛있는 사진 한 장,{'\n'}특별한 이야기로.</Text>
@@ -77,14 +80,22 @@ export function AdCreatorScreen() {
     <View style={styles.steps}>
       <View style={styles.activeStep}><Text style={styles.activeStepText}>01 메뉴·사진</Text></View>
       <View style={styles.step}><Text style={styles.stepText}>02 최종 확인</Text></View>
-      <View style={styles.step}><Text style={styles.stepText}>03 데모 결과</Text></View>
+      <View style={styles.step}><Text style={styles.stepText}>03 결과 확인</Text></View>
     </View>
     <AppCard style={styles.form}>
       <Text style={styles.section}>1. 오늘 광고할 메뉴</Text>
       <View style={styles.chips}>{menus.map((item) => <Chip key={item} label={item} selected={selectedMenu === item} onPress={() => chooseMenu(item)} />)}</View>
       <FormField label="메뉴 이름" value={name} onChangeText={setName} error={issueFor('today.featured.name')} helper={`${inputCountLabel(name, LLM_AD_LIMITS.menuName)} · 이모지는 사용할 수 없습니다.`} />
       <FormField label="가격" optional keyboardType="number-pad" value={price} onChangeText={(value) => setPrice(value.replace(/[^0-9]/g, ''))} error={issueFor('today.featured.price')} helper="비워 둘 수 있으며 0원도 허용합니다. LLM 내부 초안의 today.featured.price에 대응합니다." />
-      <FormField label="광고용 메뉴 설명" optional multiline value={description} onChangeText={setDescription} error={issueFor('today.featured.description')} helper={`${inputCountLabel(description, LLM_AD_LIMITS.menuDescription)} · 공백과 이모지도 화면에 보이는 한 글자로 계산합니다.`} />
+      <FormField
+        label="광고용 메뉴 설명"
+        optional
+        multiline
+        value={description}
+        onChangeText={setDescription}
+        error={issueFor('today.featured.description')}
+        helper={`${inputCountLabel(description, LLM_AD_LIMITS.menuDescription)} · 공백과 이모지도 화면에 보이는 한 글자로 계산합니다.\n${descriptionGuidance}\n${descriptionExample}`}
+      />
       <Pressable accessibilityRole="button" accessibilityLabel="메뉴 사진 선택" style={styles.upload} onPress={() => void pickImage()}>{imageUri ? <Image source={{ uri: imageUri }} style={styles.image} /> : <><Text style={styles.plus}>＋</Text><Text style={styles.uploadTitle}>메뉴 사진 선택</Text><Text style={styles.help}>선택한 사진은 이 기기에서만 미리 봅니다.</Text></>}</Pressable>
       {permissionError ? <Text accessibilityLiveRegion="polite" style={styles.error}>{permissionError}</Text> : null}
       <Text style={styles.section}>2. 광고 분위기</Text><View style={styles.chips}>{tones.map((item) => <Chip key={item} label={item} selected={tone === item} onPress={() => setTone(item)} />)}</View>

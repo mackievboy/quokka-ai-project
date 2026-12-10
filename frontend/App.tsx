@@ -4,11 +4,13 @@ import { DefaultTheme, NavigationContainer } from '@react-navigation/native'
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
 import { StatusBar } from 'expo-status-bar'
 import * as Linking from 'expo-linking'
-import { SafeAreaProvider } from 'react-native-safe-area-context'
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context'
 import type { ComponentProps } from 'react'
+import { Pressable, View, StyleSheet } from 'react-native'
+import type { NativeStackHeaderProps } from '@react-navigation/native-stack'
 
 import { AppStateProvider, useAppState } from './src/hooks/useAppState'
-import { SeasonalThemeProvider } from './src/features/seasonal/SeasonalTheme'
+import { SeasonalThemeProvider, useSeasonalTheme } from './src/features/seasonal/SeasonalTheme'
 import { isOwnerApproved } from './src/features/ownerApplication/model'
 import type { CustomerTabParamList, OwnerTabParamList, RootStackParamList } from './src/navigation/types'
 import { AdminApplicationsScreen } from './src/pages/admin/AdminApplicationsScreen'
@@ -29,6 +31,7 @@ import { CustomerProfileScreen } from './src/pages/customer/CustomerProfileScree
 import { CustomerSearchScreen } from './src/pages/customer/CustomerSearchScreen'
 import { TrukuGalleryScreen } from './src/pages/dev/TrukuGalleryScreen'
 import { TrukuHomeConceptScreen } from './src/pages/dev/TrukuHomeConceptScreen'
+import { ChristmasAssetGalleryScreen } from './src/pages/dev/ChristmasAssetGalleryScreen'
 import { OnboardingScreen } from './src/pages/customer/OnboardingScreen'
 import { PublicReadPreviewScreen } from './src/pages/customer/PublicReadPreviewScreen'
 import { SplashScreen } from './src/pages/customer/SplashScreen'
@@ -51,15 +54,25 @@ import { AppScreen } from './src/components/AppScreen'
 import { StatusView } from './src/components/StatusView'
 import { colors, premiumColors } from './src/styles/theme'
 
+function CompactStackHeader({ navigation, back }: NativeStackHeaderProps) {
+  const insets = useSafeAreaInsets()
+  return <View style={[headerStyles.safe, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
+    <View style={headerStyles.row}>
+      {back ? <Pressable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={() => navigation.goBack()} style={headerStyles.back}><MaterialCommunityIcons name="arrow-left" size={20} color={colors.brown} /></Pressable> : null}
+    </View>
+  </View>
+}
+const headerStyles = StyleSheet.create({ safe: { backgroundColor: colors.background }, row: { height: 48, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12 }, back: { width: 44, height: 44, justifyContent: 'center', alignItems: 'center' } })
+
 const RootStack = createNativeStackNavigator<RootStackParamList>()
 const CustomerTabs = createBottomTabNavigator<CustomerTabParamList>()
 const OwnerTabs = createBottomTabNavigator<OwnerTabParamList>()
 
-const ownerTabScreenOptions = ({ route }: { route: { name: string } }) => ({
+const ownerTabScreenOptions = (holiday: boolean, bottomInset: number) => ({ route }: { route: { name: string } }) => ({
   headerShown: false,
   tabBarActiveTintColor: colors.orange,
   tabBarInactiveTintColor: colors.brownSoft,
-  tabBarStyle: { height: 68, paddingTop: 7, paddingBottom: 8, borderTopColor: colors.line, backgroundColor: colors.white },
+  tabBarStyle: { height: 68 + bottomInset, paddingTop: 7, paddingBottom: 8 + bottomInset, borderTopColor: holiday ? '#D9C09F' : colors.line, borderTopWidth: holiday ? 2 : 1, backgroundColor: holiday ? '#FFFCF7' : colors.white },
   tabBarLabelStyle: { fontSize: 10, fontWeight: '800' as const },
   tabBarIcon: ({ color, focused, size }: { color: string; focused: boolean; size: number }) => {
     const icons: Record<string, [keyof typeof MaterialCommunityIcons.glyphMap, keyof typeof MaterialCommunityIcons.glyphMap]> = {
@@ -70,11 +83,11 @@ const ownerTabScreenOptions = ({ route }: { route: { name: string } }) => ({
   },
 })
 
-const customerTabScreenOptions = ({ route }: { route: { name: string } }) => ({
+const customerTabScreenOptions = (holiday: boolean, bottomInset: number) => ({ route }: { route: { name: string } }) => ({
   headerShown: false,
   tabBarActiveTintColor: premiumColors.accent,
   tabBarInactiveTintColor: premiumColors.inkMuted,
-  tabBarStyle: { height: 72, paddingTop: 8, paddingBottom: 9, borderTopWidth: 1, borderTopColor: premiumColors.borderSoft, backgroundColor: premiumColors.paper },
+  tabBarStyle: { height: 72 + bottomInset, paddingTop: 8, paddingBottom: 9 + bottomInset, borderTopWidth: holiday ? 2 : 1, borderTopColor: holiday ? '#D9C09F' : premiumColors.borderSoft, backgroundColor: holiday ? '#FFFCF7' : premiumColors.paper },
   tabBarLabelStyle: { fontSize: 9, fontWeight: '800' as const },
   tabBarIcon: ({ color, focused, size }: { color: string; focused: boolean; size: number }) => {
     const icons: Record<string, [keyof typeof MaterialCommunityIcons.glyphMap, keyof typeof MaterialCommunityIcons.glyphMap]> = {
@@ -90,8 +103,10 @@ const customerTabScreenOptions = ({ route }: { route: { name: string } }) => ({
 })
 
 function CustomerTabNavigator() {
+  const { bottom } = useSafeAreaInsets()
+  const { season } = useSeasonalTheme()
   return (
-    <CustomerTabs.Navigator screenOptions={customerTabScreenOptions}>
+    <CustomerTabs.Navigator screenOptions={customerTabScreenOptions(season === 'christmas', bottom)}>
       <CustomerTabs.Screen name="CustomerHome" component={CustomerHomeScreen} options={{ title: '홈' }} />
       <CustomerTabs.Screen name="CustomerMap" component={CustomerMapScreen} options={{ title: '지도' }} />
       <CustomerTabs.Screen name="CustomerSearchTab" component={CustomerSearchScreen} options={{ title: '검색' }} />
@@ -102,10 +117,12 @@ function CustomerTabNavigator() {
 }
 
 function OwnerTabNavigator() {
+  const { bottom } = useSafeAreaInsets()
   const { ownerApplicationStatus } = useAppState()
+  const { season } = useSeasonalTheme()
   if (!isOwnerApproved(ownerApplicationStatus)) return <OwnerAccessRequiredScreen />
   return (
-    <OwnerTabs.Navigator screenOptions={ownerTabScreenOptions}>
+    <OwnerTabs.Navigator screenOptions={ownerTabScreenOptions(season === 'christmas', bottom)}>
       <OwnerTabs.Screen name="OwnerDashboard" component={OwnerDashboardScreen} options={{ title: '홈' }} />
       <OwnerTabs.Screen name="OwnerTruck" component={TruckManagementScreen} options={{ title: '매장' }} />
       <OwnerTabs.Screen name="OwnerMenu" component={MenuManagementScreen} options={{ title: '메뉴' }} />
@@ -123,7 +140,7 @@ function ApprovedAdDetail(props: ComponentProps<typeof AdDetailScreen>) { const 
 function ApprovedOwnerProfile(props: ComponentProps<typeof OwnerProfileSettingsScreen>) { const { ownerApplicationStatus } = useAppState(); return isOwnerApproved(ownerApplicationStatus) ? <OwnerProfileSettingsScreen {...props} /> : <OwnerAccessRequiredScreen /> }
 
 function AdminDemoBlocked() {
-  return <AppScreen eyebrow="ADMIN" title="관리자 접근"><StatusView tone="locked" title="관리자 권한이 없습니다" description="관리자 데모 route는 개발 빌드에서만 사용할 수 있습니다. 실제 권한은 Backend가 검증해야 합니다." /></AppScreen>
+  return <AppScreen eyebrow="ADMIN" title="관리자 접근"><StatusView tone="locked" title="관리자 권한이 없습니다" description="관리자 권한이 있는 계정으로 이용해 주세요." /></AppScreen>
 }
 function AdminDashboardRoute(props: ComponentProps<typeof AdminDashboardScreen>) { return __DEV__ ? <AdminDashboardScreen {...props} /> : <AdminDemoBlocked /> }
 function AdminApplicationsRoute(props: ComponentProps<typeof AdminApplicationsScreen>) { return __DEV__ ? <AdminApplicationsScreen {...props} /> : <AdminDemoBlocked /> }
@@ -133,7 +150,7 @@ function AdminAdReviewDetailRoute(props: ComponentProps<typeof AdminAdReviewDeta
 
 const linking = {
   prefixes: [Linking.createURL('/'), 'quokkafoodtruck://'],
-  config: { screens: { PublicLanding: 'share/truck/:truckId', TruckDetail: 'trucks/:truckId', OwnerAdDetail: 'ads/:adId', ...(__DEV__ ? { TrukuGallery: 'dev/truku-gallery', TrukuHomeConcept: 'dev/truku-home-concept' } : {}) } },
+  config: { screens: { PublicLanding: 'share/truck/:truckId', TruckDetail: 'trucks/:truckId', OwnerAdDetail: 'ads/:adId', ...(__DEV__ ? { TrukuGallery: 'dev/truku-gallery', TrukuHomeConcept: 'dev/truku-home-concept', ChristmasAssetGallery: 'dev/christmas-assets' } : {}) } },
 }
 
 const navigationTheme = {
@@ -143,12 +160,12 @@ const navigationTheme = {
 
 export default function App() {
   return (
-    <SafeAreaProvider>
+    <SafeAreaProvider style={{ flex: 1, minHeight: 0 }}>
       <AppStateProvider>
         <SeasonalThemeProvider>
         <NavigationContainer theme={navigationTheme} linking={linking}>
           <StatusBar style="dark" />
-          <RootStack.Navigator screenOptions={{ headerShadowVisible: false, headerStyle: { backgroundColor: colors.background }, headerTintColor: colors.brown, headerTitleStyle: { fontWeight: '900' }, contentStyle: { backgroundColor: colors.background } }}>
+          <RootStack.Navigator screenOptions={{ header: (props) => <CompactStackHeader {...props} />, headerShadowVisible: false, headerStyle: { backgroundColor: colors.background }, headerTintColor: colors.brown, headerTitleStyle: { fontWeight: '900' }, contentStyle: { backgroundColor: colors.background } }}>
             <RootStack.Screen name="SessionBootstrap" component={SessionBootstrapScreen} options={{ headerShown: false }} />
             <RootStack.Screen name="Splash" component={SplashScreen} options={{ headerShown: false }} />
             <RootStack.Screen name="Onboarding" component={OnboardingScreen} options={{ headerShown: false }} />
@@ -173,6 +190,7 @@ export default function App() {
             <RootStack.Screen name="UIStateGallery" component={UIStateGalleryScreen} options={{ title: '' }} />
             {__DEV__ ? <RootStack.Screen name="TrukuGallery" component={TrukuGalleryScreen} options={{ headerShown: false }} /> : null}
             {__DEV__ ? <RootStack.Screen name="TrukuHomeConcept" component={TrukuHomeConceptScreen} options={{ headerShown: false }} /> : null}
+            {__DEV__ ? <RootStack.Screen name="ChristmasAssetGallery" component={ChristmasAssetGalleryScreen} options={{ headerShown: false }} /> : null}
             <RootStack.Screen name="AdminDashboard" component={AdminDashboardRoute} options={{ title: '' }} />
             <RootStack.Screen name="AdminApplications" component={AdminApplicationsRoute} options={{ title: '' }} />
             <RootStack.Screen name="AdminApplicationDetail" component={AdminApplicationDetailRoute} options={{ title: '' }} />

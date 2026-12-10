@@ -46,6 +46,7 @@ import { foodTrucks } from '../api/mockData'
 import { TrukuIllustration } from '../components/TrukuIllustration'
 import { TrukuHomeConceptScreen } from '../pages/dev/TrukuHomeConceptScreen'
 import { TrukuGalleryScreen } from '../pages/dev/TrukuGalleryScreen'
+import { ChristmasAssetGalleryScreen } from '../pages/dev/ChristmasAssetGalleryScreen'
 import { MOCK_ACCOUNT_KEY } from '../features/auth/provider'
 import { MOCK_BUSINESS_NAME, MOCK_BUSINESS_NUMBER, type OwnerApplicationState } from '../features/ownerApplication/model'
 import { mockOwnerApplicationRepository } from '../features/ownerApplication/mockRepository'
@@ -160,6 +161,7 @@ const pages = [
   ['개발 공개 조회', 'PublicReadPreview', PublicReadPreviewScreen],
   ['초기 세션 로딩', 'SessionBootstrap', SessionBootstrapScreen],
   ['트쿠 원본 갤러리', 'TrukuGallery', TrukuGalleryScreen],
+  ['크리스마스 에셋 갤러리', 'ChristmasAssetGallery', ChristmasAssetGalleryScreen],
   ['트쿠 홈 개념', 'TrukuHomeConcept', TrukuHomeConceptScreen],
   ['광고 검토', 'OwnerAdReview', AdReviewScreen],
   ['광고 생성 중', 'OwnerAdGenerating', AdGeneratingScreen],

@@ -17,7 +17,7 @@ export function AdminApplicationsScreen({ navigation }: Props) {
   const { adminApplicationStates } = useAppState()
   const applications = adminApplicationStates.filter(isAdminReviewVisible)
 
-  return <AppScreen eyebrow="DEVELOPMENT ONLY" title="예외 신청 목록" subtitle="자동 승인되지 않은 추가 확인 건과 관리자 처리 결과만 표시합니다.">
+  return <AppScreen eyebrow="ADMIN" title="예외 신청 목록" subtitle="자동 승인되지 않은 추가 확인 건과 관리자 처리 결과만 표시합니다.">
     {!applications.length ? <StatusView tone="empty" title="확인할 예외 신청이 없어요" description="정상 신청은 사업자·운영 권한 확인 후 자동 승인되며 이 목록에 표시되지 않습니다." actionLabel="점주 등록 흐름 보기" onAction={() => navigation.navigate('OwnerLogin', { intent: 'owner-application' })} /> : <View style={styles.list}>{applications.map((state) => {
       const application = state.application!
       const presentation = ownerStatusPresentation[state.status]
@@ -29,7 +29,7 @@ export function AdminApplicationsScreen({ navigation }: Props) {
         </AppCard>
       </Pressable>
     })}</View>}
-    <Text style={styles.notice}>개발용 Mock 관리자 화면입니다. 실제 관리자 인증·서버 권한·감사 로그는 연결되지 않았습니다.</Text>
+    <Text style={styles.notice}>실제 관리자 인증과 권한 연결은 준비 중입니다.</Text>
   </AppScreen>
 }
 

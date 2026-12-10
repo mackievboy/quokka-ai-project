@@ -1,15 +1,17 @@
+import { ChristmasBackdrop, ChristmasHeroTrim } from '../../components/ChristmasBackdrop'
 import { ChristmasTrim } from '../../components/ChristmasTrim'
 import { MaterialCommunityIcons } from '@expo/vector-icons'
-import { useNavigation, useRoute } from '@react-navigation/native'
+import { useIsFocused, useNavigation, useRoute } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { StatusBar } from 'expo-status-bar'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { normalizeCustomerSearch } from '../../features/seasonal/customerSearchText'
 import { Image, ImageBackground, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { categories, foodTrucks } from '../../api/mockData'
 import type { FoodTruck } from '../../api/models'
-import { premiumPhotography } from '../../assets/premium/mockPhotography'
+import { useMockPhotography } from '../../features/seasonal/christmasMockPhotography'
 import { getChristmasPose, trukuAssets } from '../../assets/truku'
 import { useSeasonalTheme } from '../../features/seasonal/SeasonalTheme'
 import { StatusView } from '../../components/StatusView'
@@ -29,6 +31,7 @@ const P = {
 } as const
 
 function ResultCard({ truck, onOpen }: { truck: FoodTruck; onOpen: () => void }) {
+  const premiumPhotography = useMockPhotography()
   const { favoriteIds, toggleFavorite } = useAppState()
   const saved = favoriteIds.has(truck.id)
   const { width: viewportWidth } = useWindowDimensions()
@@ -36,7 +39,7 @@ function ResultCard({ truck, onOpen }: { truck: FoodTruck; onOpen: () => void })
   return <View style={styles.resultCard}>
     <Pressable style={styles.resultMain} accessibilityRole="button" accessibilityLabel={truck.name + ' 상세 보기'} onPress={onOpen}>
       <ImageBackground source={premiumPhotography.truck(truck.id)} resizeMode="cover" style={[styles.photo,compact && styles.photoCompact]} imageStyle={styles.photoImage}>
-        <Text style={styles.photoMock}>MOCK</Text>
+
       </ImageBackground>
       <View style={styles.cardCopy}>
         <Text numberOfLines={2} style={styles.truckName}>{truck.name}</Text>
@@ -56,6 +59,7 @@ function ResultCard({ truck, onOpen }: { truck: FoodTruck; onOpen: () => void })
 }
 
 export function CustomerSearchScreen() {
+  const focused = useIsFocused()
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
   const { season } = useSeasonalTheme()
   const winter = season === 'christmas'
@@ -64,30 +68,34 @@ export function CustomerSearchScreen() {
   const compact = width < 360
   const params = route.params as RootStackParamList['CustomerSearch']
   const initial = categories.find((item) => item === params?.initialCategory) ?? '전체'
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(params?.initialQuery ?? '')
   const [category, setCategory] = useState<(typeof categories)[number]>(initial)
+  useEffect(() => {
+    setQuery(params?.initialQuery ?? '')
+    setCategory(initial)
+  }, [route.key, params?.initialQuery, initial])
   const filtered = useMemo(
-    () => foodTrucks.filter((truck) => (category === '전체' || truck.category === category) && `${truck.name} ${truck.menus.map((menu) => menu.name).join(' ')}`.includes(query.trim())),
+    () => foodTrucks.filter((truck) => (category === '전체' || truck.category === category) && normalizeCustomerSearch(`${truck.name} ${truck.menus.map((menu) => menu.name).join(' ')}`).includes(normalizeCustomerSearch(query))),
     [category, query],
   )
 
-  return <SafeAreaView style={styles.safe} edges={['top','left','right']}>
-    <StatusBar style="dark" />
+  return <SafeAreaView style={styles.safe} edges={route.name === 'CustomerSearchTab' ? ['top', 'left', 'right'] : ['top', 'left', 'right', 'bottom']}>
+    {focused ? <StatusBar style="dark" /> : null}
     <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.content}>
       <View style={styles.top}>
-        {route.name === 'CustomerSearch' && navigation.canGoBack() ? <Pressable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={() => navigation.goBack()} style={styles.back}><MaterialCommunityIcons name="arrow-left" size={22} color={P.ink} /></Pressable> : null}
+        {route.name === 'CustomerSearch' && navigation.canGoBack() ? <Pressable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={() => navigation.goBack()} style={styles.back}><MaterialCommunityIcons name="arrow-left" size={20} color={P.ink} /></Pressable> : null}
         <Text style={styles.topTitle}>푸드트럭 찾기</Text>
         <Pressable accessibilityRole="button" accessibilityLabel="지도에서 푸드트럭 찾기" onPress={() => navigation.navigate('CustomerTabs', { screen: 'CustomerMap' })} style={styles.mapIcon}><MaterialCommunityIcons name="map-outline" size={24} color={P.ink} /></Pressable>
       </View>
 
-      <View style={[styles.hero, compact && styles.heroCompact, winter && styles.heroWinter]}>
+      {!params?.initialQuery?.trim() ? <View style={[styles.hero, compact && styles.heroCompact, winter && styles.heroWinter]}><ChristmasBackdrop scene="search" shade={0} /><ChristmasHeroTrim />
         <View style={styles.heroCopy}><ChristmasTrim />
           <Text style={[styles.eyebrow, winter && styles.eyebrowWinter]}>{winter ? "❄ WARM WINTER FOOD TOUR" : "FIND YOUR LITTLE JOY"}</Text>
           <Text style={[styles.heroTitle, compact && styles.heroTitleCompact, winter && styles.whiteWinter]}>{winter ? <>오늘은 어디서{'\n'}겨울 간식 먹을까?</> : <>오늘은 어디서{'\n'}뭐 먹을까?</>}</Text>
           <Text style={[styles.heroDescription, winter && styles.descWinter]}>{winter ? <>눈 내리는 골목,{'\n'}산타 트쿠와 찾아봐!</> : <>골목의 맛있는 발견,{'\n'}트쿠와 함께 찾아봐!</>}</Text>
         </View>
         <Image accessibilityLabel="트럭세권 공식 트쿠" source={winter ? getChristmasPose('search') : trukuAssets.standard.fullbody} resizeMode="contain" style={[styles.mascot, compact && styles.mascotCompact]} />
-      </View>
+      </View> : null}
 
       <View style={styles.searchBox}>
         <MaterialCommunityIcons name="magnify" size={23} color={P.orange} />
@@ -102,28 +110,28 @@ export function CustomerSearchScreen() {
       </ScrollView>
 
       <View style={styles.resultHeading}>
-        <View>
+        <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={styles.resultEyebrow}>NEARBY FOOD TRUCKS</Text>
           <Text style={styles.resultsTitle}>{query.trim() ? `'${query.trim()}' 검색 결과` : '지금 발견할 푸드트럭'}</Text>
           <Text style={styles.resultSub}>오늘의 맛을 골라봐</Text>
         </View>
-        <Text style={styles.count}>{filtered.length}곳 · MOCK</Text>
+        <Text style={styles.count}>{filtered.length}곳</Text>
       </View>
 
       <View style={styles.list}>
         {filtered.length ? filtered.map((truck) => <ResultCard key={truck.id} truck={truck} onOpen={() => navigation.navigate('TruckDetail', { truckId: truck.id })} />) :
           <StatusView tone="empty" title="검색 결과가 없어요" description="다른 메뉴나 푸드트럭 이름을 입력하거나 카테고리를 바꿔 보세요." actionLabel="검색 초기화" onAction={() => { setQuery(''); setCategory('전체') }} />}
       </View>
-      <Text style={styles.notice}>매장·사진·영업 정보는 디자인 검수용 Mock이며 실제 영업 상태가 아닙니다.</Text>
+      <Text style={styles.notice}>매장·영업 정보는 예시입니다.</Text>
     </ScrollView>
   </SafeAreaView>
 }
 
 const styles = StyleSheet.create({
   safe: { flex:1, backgroundColor:P.ivory },
-  content: { gap:17, paddingHorizontal:18, paddingBottom:40 },
+  content: { gap:17, paddingHorizontal:18, paddingBottom:24 },
   top: { minHeight:55, flexDirection:'row', alignItems:'center', justifyContent:'space-between', gap:8 },
-  back: { width:40,height:40,alignItems:'center',justifyContent:'center',borderRadius:20,backgroundColor:P.paper },
+  back: { width:44,height:44,alignItems:'center',justifyContent:'center',borderRadius:20,backgroundColor:P.paper },
   topTitle: { flex:1,color:P.ink,fontSize:18,fontWeight:'900',letterSpacing:-0.7 },
   mapIcon: { width:44,height:44,alignItems:'center',justifyContent:'center',borderRadius:22,backgroundColor:P.paper },
   hero: { height:184,borderRadius:24,backgroundColor:'#FFDFB8',overflow:'hidden',flexDirection:'row',position:'relative' },
@@ -133,7 +141,7 @@ const styles = StyleSheet.create({
   whiteWinter: { color: P.ink },
   descWinter: { color: P.secondary },
   // Intentionally no large decorative hero circle: food and Truku are the focal points.
-  heroCopy: { width:'67%',zIndex:2,paddingTop:23,paddingLeft:19 },
+  heroCopy: { minWidth: 0, width:'67%',zIndex:2,paddingTop:23,paddingLeft:19 },
   eyebrow: { color:'#B85B21',fontSize:8,letterSpacing:1.1,fontWeight:'900' },
   heroTitle: { color:P.ink,fontSize:25,lineHeight:31,letterSpacing:-1.1,marginTop:8,fontWeight:'900' },
   heroTitleCompact: { fontSize:21,lineHeight:27 },
@@ -141,7 +149,7 @@ const styles = StyleSheet.create({
   mascot: { position:'absolute',right:-6,bottom:-11,width:155,height:175,zIndex:1 },
   mascotCompact: { width:138,height:158 },
   searchBox: { height:58,flexDirection:'row',alignItems:'center',gap:12,paddingHorizontal:17,borderRadius:18,backgroundColor:P.paper,borderWidth:1,borderColor:P.border,...premiumShadow },
-  input: { flex:1,color:P.ink,fontSize:14,fontWeight:'700' },
+  input: { flex:1,minWidth:0,color:P.ink,fontSize:14,fontWeight:'700' },
   filters: { gap:8,paddingVertical:2 },
   filter: { minHeight:41,justifyContent:'center',paddingHorizontal:18,borderRadius:24,backgroundColor:P.paper,borderWidth:1,borderColor:P.border },
   filterSelected: { backgroundColor:P.orange,borderColor:P.orange },

@@ -20,7 +20,7 @@ export interface MapProvider {
 export function resolveMapProvider(mode: string | undefined, hasNativeBridge = false): MapProvider {
   if (mode !== 'kakao') {
     return {
-      capability: { kind: 'mock', configured: true, reason: '개발용 Mock 지도' },
+      capability: { kind: 'mock', configured: true, reason: '지도 연결 준비 중' },
       renderMode: 'fixture-canvas',
     }
   }

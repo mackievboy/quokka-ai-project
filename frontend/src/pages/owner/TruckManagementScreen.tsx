@@ -48,16 +48,16 @@ export function TruckManagementScreen() {
         <Image source={imageUri ? { uri: imageUri } : require('../../assets/quokka-foodtruck-hero.png')} style={styles.image} />
         <View style={styles.editBadge}><MaterialCommunityIcons name="camera" size={20} color={colors.white} /><Text style={styles.editText}>사진 변경</Text></View>
       </Pressable>
-      {uploadState === 'uploading' ? <Text style={styles.info}>이미지 업로드 진행 데모…</Text> : null}{uploadState === 'failed' ? <Text style={styles.error}>이미지 업로드에 실패했습니다. 다시 선택해 주세요.</Text> : null}{permissionError ? <View style={styles.permission}><Text style={styles.error}>사진 권한이 거부되었습니다.</Text><AppButton label="앱 설정 열기" variant="ghost" onPress={() => void Linking.openSettings()} /></View> : null}
+      {uploadState === 'uploading' ? <Text style={styles.info}>이미지 준비 중…</Text> : null}{uploadState === 'failed' ? <Text style={styles.error}>이미지 업로드에 실패했습니다. 다시 선택해 주세요.</Text> : null}{permissionError ? <View style={styles.permission}><Text style={styles.error}>사진 권한이 거부되었습니다.</Text><AppButton label="앱 설정 열기" variant="ghost" onPress={() => void Linking.openSettings()} /></View> : null}
       <AppCard style={styles.form}>
         <FormField label="상호명" value={name} onChangeText={setName} error={errors.name} />
         <View><Text style={styles.fieldLabel}>대표 카테고리</Text><View style={styles.chips}>{['한식', '분식', '디저트', '음료'].map((item) => <Chip key={item} label={item} selected={category === item} onPress={() => { setCategory(item); setSaveState('idle') }} />)}</View></View>
         <FormField label="한 줄 소개" value={description} onChangeText={setDescription} multiline error={errors.description} />
-        <FormField label="대표 영업 지역" value={area} onChangeText={setArea} error={errors.area} helper="공식 지역 catalog가 없어 현재는 자유 입력 Mock입니다." />
+        <FormField label="대표 영업 지역" value={area} onChangeText={setArea} error={errors.area} helper="영업 지역을 직접 입력해 주세요." />
       </AppCard>
-      {saveState === 'saved' ? <Text style={styles.saved}>✓ 앱 로컬 상태에 데모 저장되었습니다.</Text> : null}{saveFailed ? <Text style={styles.error}>저장에 실패했습니다. 입력 내용은 유지됩니다.</Text> : null}
+      {saveState === 'saved' ? <Text style={styles.saved}>✓ 이 기기에 저장했습니다.</Text> : null}{saveFailed ? <Text style={styles.error}>저장에 실패했습니다. 입력 내용은 유지됩니다.</Text> : null}
       <AppButton loading={saveState === 'saving'} disabled={saveState === 'saving'} label="변경 내용 저장" onPress={() => void save()} />
-      {__DEV__ ? <View style={styles.dev}><AppButton style={styles.devButton} label="업로드 실패" variant="ghost" onPress={() => setUploadState('failed')} /><AppButton style={styles.devButton} label="저장 실패" variant="ghost" onPress={() => { setSaveState('idle'); setSaveFailed(true) }} /></View> : null}
+      {(__DEV__ && process.env.EXPO_PUBLIC_SHOW_DEV_TOOLS === '1') ? <View style={styles.dev}><AppButton style={styles.devButton} label="업로드 실패" variant="ghost" onPress={() => setUploadState('failed')} /><AppButton style={styles.devButton} label="저장 실패" variant="ghost" onPress={() => { setSaveState('idle'); setSaveFailed(true) }} /></View> : null}
     </AppScreen>
   )
 }

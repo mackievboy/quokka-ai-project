@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native'
 
 import { AppButton } from '../../components/AppButton'
-import { premiumPhotography } from '../../assets/premium/mockPhotography'
+import { useMockPhotography } from '../../features/seasonal/christmasMockPhotography'
 import { AppCard } from '../../components/AppCard'
 import { AppScreen } from '../../components/AppScreen'
 import { StatusView } from '../../components/StatusView'
@@ -13,12 +13,13 @@ import type { RootStackParamList } from '../../navigation/types'
 import { colors, radius, spacing } from '../../styles/theme'
 
 export function AdManagementScreen() {
+  const premiumPhotography = useMockPhotography()
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
   const { advertisements } = useAppState()
   const [showEmpty, setShowEmpty] = useState(false)
-  return <AppScreen eyebrow="OWNER / AD LIBRARY" title="광고 관리" subtitle="저장한 데모 광고를 확인하고 공유할 수 있습니다.">
-    {__DEV__ ? <AppButton variant="ghost" label={showEmpty ? '개발 모드: 광고 목록 보기' : '개발 모드: 빈 목록 보기'} onPress={() => setShowEmpty((value) => !value)} /> : null}
-    {showEmpty || advertisements.length === 0 ? <StatusView tone="empty" title="저장한 광고가 없어요" description="첫 광고를 만들어 결과를 승인하면 이곳에 표시됩니다." actionLabel="광고 만들기" onAction={() => navigation.navigate('OwnerAdCreator')} /> : <View style={styles.list}>{advertisements.map((ad) => <Pressable accessibilityRole="button" key={ad.id} onPress={() => navigation.navigate('OwnerAdDetail', { adId: ad.id })}><AppCard style={styles.card}><Image source={ad.imageUri ? { uri: ad.imageUri } : premiumPhotography.menu('redbean')} style={styles.image} /><View style={styles.copy}><View style={styles.badge}><Text style={styles.badgeText}>저장됨 · MOCK</Text></View><Text style={styles.title}>{ad.title}</Text><Text style={styles.meta}>{ad.createdAt} · {ad.featuredName}</Text><Text style={styles.caption} numberOfLines={2}>{ad.instagramCaption}</Text></View></AppCard></Pressable>)}</View>}
+  return <AppScreen eyebrow="OWNER / AD LIBRARY" title="광고 관리" subtitle="저장한 광고 초안을 확인하고 공유할 수 있습니다.">
+    {(__DEV__ && process.env.EXPO_PUBLIC_SHOW_DEV_TOOLS === '1') ? <AppButton variant="ghost" label={showEmpty ? '개발 모드: 광고 목록 보기' : '개발 모드: 빈 목록 보기'} onPress={() => setShowEmpty((value) => !value)} /> : null}
+    {showEmpty || advertisements.length === 0 ? <StatusView tone="empty" title="저장한 광고가 없어요" description="첫 광고를 만들어 결과를 승인하면 이곳에 표시됩니다." actionLabel="광고 만들기" onAction={() => navigation.navigate('OwnerAdCreator')} /> : <View style={styles.list}>{advertisements.map((ad) => <Pressable accessibilityRole="button" key={ad.id} onPress={() => navigation.navigate('OwnerAdDetail', { adId: ad.id })}><AppCard style={styles.card}><Image source={ad.imageUri ? { uri: ad.imageUri } : premiumPhotography.menu('redbean')} style={styles.image} /><View style={styles.copy}><View style={styles.badge}><Text style={styles.badgeText}>저장됨</Text></View><Text style={styles.title}>{ad.title}</Text><Text style={styles.meta}>{ad.createdAt} · {ad.featuredName}</Text><Text style={styles.caption} numberOfLines={2}>{ad.instagramCaption}</Text></View></AppCard></Pressable>)}</View>}
     <AppButton label="새 광고 만들기" onPress={() => navigation.navigate('OwnerAdCreator')} />
     <Text style={styles.notice}>통계·SNS 자동 게시·실제 이미지 다운로드는 연결되지 않았습니다.</Text>
   </AppScreen>

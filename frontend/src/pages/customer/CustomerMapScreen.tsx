@@ -1,6 +1,8 @@
+import { ChristmasHeroTrim } from '../../components/ChristmasBackdrop'
+import { useSeasonalTheme } from '../../features/seasonal/SeasonalTheme'
 import { ChristmasTrim } from '../../components/ChristmasTrim'
 import { MaterialCommunityIcons } from '@expo/vector-icons'
-import { useNavigation } from '@react-navigation/native'
+import { useIsFocused, useNavigation } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { StatusBar } from 'expo-status-bar'
 import * as Location from 'expo-location'
@@ -24,6 +26,8 @@ const pinPositions = [
 ] as const
 
 export function CustomerMapScreen() {
+  const winter = useSeasonalTheme().season === 'christmas'
+  const focused = useIsFocused()
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
   const [locationState, setLocationState] = useState<LocationState>('idle')
   const [region, setRegion] = useState('성수동')
@@ -47,8 +51,8 @@ export function CustomerMapScreen() {
 
   return (
     <View style={styles.screen}>
-      <StatusBar style="dark" />
-      <View style={[styles.map, layers && styles.mapAlternate]} accessibilityLabel="실제 지도가 아닌 위치 탐색 데모">
+      {focused ? <StatusBar style="dark" /> : null}
+      <View style={[styles.map, layers && styles.mapAlternate]} accessibilityLabel="위치 탐색 예시">
         <View style={styles.parkOne} /><View style={styles.parkTwo} /><View style={styles.water} />
         {[0, 1, 2, 3, 4, 5].map((row) => <View key={`h-${row}`} style={[styles.roadHorizontal, { top: 62 + row * 69, transform: [{ rotate: row % 2 ? '-5deg' : '3deg' }] }]} />)}
         {[0, 1, 2, 3].map((column) => <View key={`v-${column}`} style={[styles.roadVertical, { left: 36 + column * 98, transform: [{ rotate: column % 2 ? '9deg' : '-7deg' }] }]} />)}
@@ -64,7 +68,8 @@ export function CustomerMapScreen() {
         {locationState === 'granted' ? <View style={styles.me}><View style={styles.meDot} /></View> : null}
 
         <SafeAreaView edges={['top', 'left', 'right']} style={styles.headerSafe} pointerEvents="box-none">
-          <View style={styles.header}>
+          <View style={[styles.header, winter && styles.winterHeader]}>
+            <ChristmasHeroTrim />
             <View style={styles.search}>
               <MaterialCommunityIcons name="magnify" size={21} color={premiumColors.ink} />
               <TextInput accessibilityLabel="지역 직접 검색" value={region} onChangeText={setRegion} placeholder="이 지역에서 다시 검색" placeholderTextColor={premiumColors.inkMuted} style={styles.input} />
@@ -73,7 +78,7 @@ export function CustomerMapScreen() {
               <MaterialCommunityIcons name="tune-variant" size={21} color={premiumColors.ink} />
             </Pressable>
           </View>
-          <View style={styles.mockBadge}><Text style={styles.mockBadgeText}>❄ WINTER MAP · 실제 지도 미연결</Text></View>
+          <View style={styles.mockBadge}><Text style={styles.mockBadgeText}>{winter ? '❄ WINTER MAP · 지도 연결 준비 중' : '지도 연결 준비 중'}</Text></View>
         </SafeAreaView>
 
         <Pressable accessibilityRole="button" accessibilityLabel="내 위치 사용" onPress={() => void requestLocation()} style={styles.locateButton}>
@@ -83,8 +88,8 @@ export function CustomerMapScreen() {
         <View style={styles.bottomPanel}>
           <View style={styles.handle} />
           <View style={styles.panelHeader}>
-            <View><Text style={styles.panelEyebrow}>❄ WINTER · NEAR {region || '지역 미지정'}</Text><Text style={styles.panelTitle}>주변 푸드트럭 {foodTrucks.length}곳</Text></View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}><ChristmasTrim /><TrukuIllustration mood="location" christmasPose="map" size={35} /><Text style={styles.demoText}>DEMO</Text></View>
+            <View><Text style={styles.panelEyebrow}>{winter ? '❄ WINTER · NEAR ' : 'NEAR '}{region || '지역 미지정'}</Text><Text style={styles.panelTitle}>주변 푸드트럭 {foodTrucks.length}곳</Text></View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}><ChristmasTrim /><TrukuIllustration mood="location" christmasPose="map" size={35} /></View>
           </View>
           <Text accessibilityLiveRegion="polite" style={styles.providerNotice}>{locationMessage}</Text>
           {selectedTruck ? <PremiumTruckCard compact truck={selectedTruck} onPress={() => navigation.navigate('TruckDetail', { truckId: selectedTruck.id })} /> : null}
@@ -96,7 +101,7 @@ export function CustomerMapScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: premiumColors.canvas },
-  map: { flex: 1, overflow: 'hidden', backgroundColor: '#ECE9E1' },
+  map: { flex: 1, minHeight: 0, overflow: 'hidden', backgroundColor: '#ECE9E1' },
   mapAlternate: { backgroundColor: '#E8ECE7' },
   roadHorizontal: { position: 'absolute', left: -80, right: -80, height: 20, borderWidth: 1, borderColor: '#DED9CE', backgroundColor: '#FAF9F5' },
   roadVertical: { position: 'absolute', top: -60, bottom: 190, width: 18, borderWidth: 1, borderColor: '#DED9CE', backgroundColor: '#FAF9F5' },
@@ -104,6 +109,7 @@ const styles = StyleSheet.create({
   parkTwo: { position: 'absolute', top: 330, left: -22, width: 132, height: 92, transform: [{ rotate: '8deg' }], backgroundColor: '#D8E1D1' },
   water: { position: 'absolute', left: -30, right: -40, top: '61%', height: 75, transform: [{ rotate: '-8deg' }], backgroundColor: '#D7E6E8' },
   headerSafe: { position: 'absolute', top: 0, left: 0, right: 0, paddingHorizontal: premiumSpacing.lg },
+  winterHeader: { backgroundColor: '#1F4D3A', padding: 10, paddingTop: 19, borderRadius: 18, borderColor: '#D4AD69', borderWidth: 1 },
   header: { flexDirection: 'row', gap: premiumSpacing.sm },
   search: { flex: 1, minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: premiumSpacing.sm, paddingHorizontal: premiumSpacing.md, borderWidth: 1, borderColor: premiumColors.borderSoft, borderRadius: premiumRadius.control, backgroundColor: 'rgba(255,255,255,0.96)', ...premiumShadow },
   input: { flex: 1, color: premiumColors.ink, fontSize: 13, fontWeight: '600' },

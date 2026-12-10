@@ -11,7 +11,7 @@ export function WinterAccent({ compact = false, mood = 'hello', christmasPose }:
   return <View style={[styles.card, compact && styles.compact]}>
     <ChristmasTrim />
     <View style={styles.copy}>
-      <Text style={styles.eyebrow}>TRUKU'S CHRISTMAS STREET</Text>
+      <Text style={styles.eyebrow}>tuku와 함께하는 크리스마스</Text>
       {!compact ? <Text style={styles.title}>골목마다 따뜻한 겨울 한 입</Text> : null}
     </View>
     <TrukuIllustration mood={mood} christmasPose={christmasPose} size={compact ? 39 : 62} />
