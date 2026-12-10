@@ -1,0 +1,126 @@
+{
+  "x024_archive_gets": {
+    "asset_count": 8,
+    "backend_ids": "synthetic",
+    "post": "BRIEF_REQUIRED",
+    "receipt": {
+      "binding": {
+        "backend_store_id": "00000000-0000-4000-8000-000000000001",
+        "backend_job_id": "00000000-0000-4000-8000-000000000002",
+        "input_snapshot_sha256": "194b6676aaa4bc576d2c50a45ec444111f84869a706909654088627d08ffd9dc",
+        "photo_asset_id": "00000000-0000-4000-8000-000000000003",
+        "source_sha256": "53fa888447ee481adb4361a15f3bd164e19eb72225f5fe35e7c31c6c75984aee",
+        "image_job_id": "pair",
+        "image_parent_job_id": null,
+        "image_revision": 1,
+        "owner_sha256": "7151c7278e04ddd179784e4c6f8bb78d48ecf04aa5817a7b7bf1b3431f8007b1"
+      },
+      "image_status": "rendered",
+      "channels": {
+        "sns": {
+          "status": "rendered",
+          "attempt": 1,
+          "retry_safe": false
+        },
+        "landing": {
+          "status": "rendered",
+          "attempt": 1,
+          "retry_safe": false
+        },
+        "thumbnail": {
+          "status": "rendered",
+          "attempt": 1
+        }
+      },
+      "needs_reconciliation": false,
+      "assets": {
+        "app-512.jpg": {
+          "channel": "thumbnail",
+          "attempt": 1,
+          "content_type": "image/jpeg",
+          "byte_length": 76929,
+          "sha256": "46fc93b330459a641a70149f3377048963f65d6ac83e895c64709386de0a65dd",
+          "width": 512,
+          "height": 512,
+          "derived_from_sha256": "d87d2f4f1a76e17c36b3ec50ecd0111972d28d7c567a511d8b4d62a72813f04e"
+        },
+        "artwork.svg": {
+          "channel": "sns",
+          "attempt": 1,
+          "content_type": "image/svg+xml",
+          "byte_length": 4100514,
+          "sha256": "6050a5547763b7fd79de28eed0a0224d40f1ee8b437d15edf9dd38b909a951b8"
+        },
+        "base-art.png": {
+          "channel": "sns",
+          "attempt": 1,
+          "content_type": "image/png",
+          "byte_length": 3043258,
+          "sha256": "c980653703aa47201696549d86f6029724c8c741595ec4737f7a48b785560376",
+          "width": 1122,
+          "height": 1687
+        },
+        "final.png": {
+          "channel": "sns",
+          "attempt": 1,
+          "content_type": "image/png",
+          "byte_length": 3121538,
+          "sha256": "d87d2f4f1a76e17c36b3ec50ecd0111972d28d7c567a511d8b4d62a72813f04e",
+          "width": 1122,
+          "height": 1687
+        },
+        "information-fields.json": {
+          "channel": "sns",
+          "attempt": 1,
+          "content_type": "application/json",
+          "byte_length": 448,
+          "sha256": "6888090725768edcefd7e63f4d9bc5c78d7aff6c44de2209430cafb06c70fa0a"
+        },
+        "information.svg": {
+          "channel": "sns",
+          "attempt": 1,
+          "content_type": "image/svg+xml",
+          "byte_length": 42731,
+          "sha256": "a4265dd2dd63b30c697405096fe4fba89d7dd99105f9a6b3035d15d00a7e6042"
+        },
+        "landing-result.json": {
+          "channel": "landing",
+          "attempt": 1,
+          "content_type": "application/json",
+          "byte_length": 1193,
+          "sha256": "c3d691151e4c577b2d40b0c5d6500608d2a8514ca900443ac8d2cacc0d69eaae"
+        },
+        "landing.png": {
+          "channel": "landing",
+          "attempt": 1,
+          "content_type": "image/png",
+          "byte_length": 2877659,
+          "sha256": "f63a844cd76ea5c3951dba7b9312eefd713622ec63b71448ebf4b2abdb0f5ca5",
+          "width": 1122,
+          "height": 1402
+        }
+      },
+      "storage_confirmation": "not_observed"
+    }
+  },
+  "examples_matched_actual_responses": [
+    "status_rendered",
+    "content_handoff"
+  ],
+  "mock_checks": [
+    "wrong_store_or_photo",
+    "wrong_job_parent_revision_or_digest",
+    "stale_attempt",
+    "same_receipt",
+    "partial_success",
+    "cancel_pending_or_confirmed",
+    "interrupted_reconciliation",
+    "failed_edit_parent_preserved",
+    "stale_content_handoff",
+    "file_hash_mime_length_dimensions",
+    "thumbnail_provenance",
+    "brief_required_provenance_and_issue_checked"
+  ],
+  "generation_calls": 0,
+  "backend_or_r2_network_calls": 0
+}

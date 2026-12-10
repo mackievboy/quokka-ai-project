@@ -1,0 +1,714 @@
+{
+  "image_path_prefix": "/stores/{image_scope}/internal/research/image-operations/v1/jobs",
+  "examples": {
+    "submit_shape": {
+      "evidence": "Contract illustration. Replace photo_base64 with the approved original and confirm its SHA-256. The Brief is synthetic. Do not submit this as an archive replay.",
+      "method": "POST",
+      "path": "/pair",
+      "body": {
+        "job": {
+          "business": {
+            "date": "12월 12일(토)",
+            "mark": "트럭세권 예시 정보",
+            "place": "한빛공원 입구",
+            "price": "5,000원",
+            "time": "17:00–21:00"
+          },
+          "facts": "철판에서 둥글게 부치는 빈대떡. 구워진 표면과 가장자리, 쌓인 완성품이 실물에 보인다.",
+          "product": "빈대떡",
+          "state": "ready",
+          "year": 2026,
+          "design_brief": {
+            "keep": [
+              "round outline",
+              "browned irregular edge"
+            ],
+            "visual": [
+              "golden browned patches",
+              "coarse crisp-looking edge"
+            ],
+            "appeal": "노릇하게 부친 가장자리가 먼저 눈에 들어오는 빈대떡",
+            "experience": {
+              "when": [
+                "시장을 걷다가",
+                "간식이 생각날 때",
+                "장을 보고 돌아갈 때"
+              ],
+              "who": [
+                "친구와",
+                "혼자"
+              ],
+              "feeling": [
+                "출출함",
+                "고소한 게 당김",
+                "한 장 나누고 싶은 마음"
+              ]
+            },
+            "mood": "없음"
+          }
+        },
+        "photo_base64": "<APPROVED_ORIGINAL_BASE64_WITHOUT_PREFIX>",
+        "photo_sha256": "53fa888447ee481adb4361a15f3bd164e19eb72225f5fe35e7c31c6c75984aee"
+      }
+    },
+    "status_rendered": {
+      "evidence": "Existing X-024 archive without a Brief. Stored output, not a response to the synthetic submit example.",
+      "method": "GET",
+      "path": "/pair",
+      "http_status": 200,
+      "body": {
+        "job_id": "pair",
+        "status": "rendered",
+        "source_sha256": "53fa888447ee481adb4361a15f3bd164e19eb72225f5fe35e7c31c6c75984aee",
+        "revision": 1,
+        "owner_sha256": "7151c7278e04ddd179784e4c6f8bb78d48ecf04aa5817a7b7bf1b3431f8007b1",
+        "parent_job_id": null,
+        "channels": {
+          "landing": {
+            "alt": "붉은 바탕에 ‘노릇할 때, 한 장’과 ‘빈대떡’이 크림색 손글씨로 적혀 있다. 아래에는 은색 받침에 쌓인 빈대떡과 그 앞에 비스듬히 기댄 한 장의 노릇한 표면이 보인다.",
+            "business": {
+              "date": "12월 12일(토)",
+              "mark": "트럭세권 예시 정보",
+              "place": "한빛공원 입구",
+              "price": "5,000원",
+              "time": "17:00–21:00"
+            },
+            "channel": "landing",
+            "concept": "시장의 철판 앞에서 건네는 한마디를 붉은 간판에 옮겼다. 겹쳐 놓은 빈대떡 앞에 한 장을 비스듬히 세워 노릇하게 부쳐진 면과 도톰한 가장자리가 한눈에 보이게 했다.",
+            "copy": "노릇할 때, 한 장\n빈대떡",
+            "design": {
+              "businessInfo": "날짜, 시간, 장소, 가격과 예시 정보 표시는 프론트엔드의 영업 데이터에서 가져와 텍스트로 렌더링한다.",
+              "height": 1402,
+              "imageStyle": {
+                "display": "block",
+                "height": "auto",
+                "width": "100%"
+              },
+              "layout": "모바일에서는 포스터 전체를 보여주고 바로 아래에 방문 정보를 배치한다. 넓은 화면에서는 포스터 옆에 방문 정보를 배치한다.",
+              "palette": {
+                "cream": "#FFE5AD",
+                "dark": "#30190F",
+                "red": "#B90F08"
+              },
+              "width": 1122
+            },
+            "engine_version": "X-024-art1-rc1",
+            "files": [
+              "landing.png",
+              "landing-result.json"
+            ],
+            "generation_calls": 0,
+            "mode": "archive",
+            "product": "빈대떡",
+            "source_sha256": "53fa888447ee481adb4361a15f3bd164e19eb72225f5fe35e7c31c6c75984aee",
+            "status": "rendered",
+            "attempt": 1
+          },
+          "sns": {
+            "business": {
+              "date": "12월 12일(토)",
+              "mark": "트럭세권 예시 정보",
+              "place": "한빛공원 입구",
+              "price": "5,000원",
+              "time": "17:00–21:00"
+            },
+            "channel": "sns",
+            "concept": "토요일 저녁 시장의 철판 앞, 뒤집개가 빈대떡 한 장을 막 들어 올린 순간을 담았다. 거친 붉은 붓글씨 아래로 노릇하게 구워진 표면과 도톰한 가장자리를 크게 보여 주고, 시장 간판을 닮은 하단 띠에 장소와 가격, 영업 일시를 담았다.",
+            "copy": "가장자리부터 노릇해지는 저녁\n빈대떡\n한빛공원 입구\n5,000원\n12월 12일(토)\n17:00–21:00\n트럭세권 예시 정보",
+            "engine_version": "X-024-art1-rc1",
+            "files": [
+              "final.png",
+              "artwork.svg",
+              "information.svg",
+              "information-fields.json",
+              "base-art.png",
+              "app-512.jpg"
+            ],
+            "generation_calls": 0,
+            "mode": "archive",
+            "original_business": {
+              "date": "12월 12일(토)",
+              "mark": "트럭세권 예시 정보",
+              "place": "한빛공원 입구",
+              "price": "5,000원",
+              "time": "17:00–21:00"
+            },
+            "original_printed": {
+              "date": "12월 12일(토)",
+              "mark": "트럭세권 예시 정보",
+              "place": "한빛공원 입구",
+              "price": "5,000원",
+              "time": "17:00–21:00"
+            },
+            "printed_business": {
+              "date": "12월 12일(토)",
+              "mark": "트럭세권 예시 정보",
+              "place": "한빛공원 입구",
+              "price": "5,000원",
+              "time": "17:00–21:00"
+            },
+            "product": "빈대떡",
+            "revision": 1,
+            "source_sha256": "53fa888447ee481adb4361a15f3bd164e19eb72225f5fe35e7c31c6c75984aee",
+            "status": "rendered",
+            "attempt": 1
+          },
+          "thumbnail": {
+            "status": "rendered",
+            "files": [
+              "app-512.jpg"
+            ]
+          }
+        },
+        "artifacts": {
+          "app-512.jpg": {
+            "byte_length": 76929,
+            "derived_from_sha256": "d87d2f4f1a76e17c36b3ec50ecd0111972d28d7c567a511d8b4d62a72813f04e",
+            "height": 512,
+            "media_type": "image/jpeg",
+            "sha256": "46fc93b330459a641a70149f3377048963f65d6ac83e895c64709386de0a65dd",
+            "size": 76929,
+            "width": 512
+          },
+          "artwork.svg": {
+            "byte_length": 4100514,
+            "media_type": "image/svg+xml",
+            "sha256": "6050a5547763b7fd79de28eed0a0224d40f1ee8b437d15edf9dd38b909a951b8",
+            "size": 4100514
+          },
+          "base-art.png": {
+            "byte_length": 3043258,
+            "height": 1687,
+            "media_type": "image/png",
+            "sha256": "c980653703aa47201696549d86f6029724c8c741595ec4737f7a48b785560376",
+            "size": 3043258,
+            "width": 1122
+          },
+          "final.png": {
+            "byte_length": 3121538,
+            "height": 1687,
+            "media_type": "image/png",
+            "sha256": "d87d2f4f1a76e17c36b3ec50ecd0111972d28d7c567a511d8b4d62a72813f04e",
+            "size": 3121538,
+            "width": 1122
+          },
+          "information-fields.json": {
+            "byte_length": 448,
+            "media_type": "application/json",
+            "sha256": "6888090725768edcefd7e63f4d9bc5c78d7aff6c44de2209430cafb06c70fa0a",
+            "size": 448
+          },
+          "information.svg": {
+            "byte_length": 42731,
+            "media_type": "image/svg+xml",
+            "sha256": "a4265dd2dd63b30c697405096fe4fba89d7dd99105f9a6b3035d15d00a7e6042",
+            "size": 42731
+          },
+          "landing-result.json": {
+            "byte_length": 1193,
+            "media_type": "application/json",
+            "sha256": "c3d691151e4c577b2d40b0c5d6500608d2a8514ca900443ac8d2cacc0d69eaae",
+            "size": 1193
+          },
+          "landing.png": {
+            "byte_length": 2877659,
+            "height": 1402,
+            "media_type": "image/png",
+            "sha256": "f63a844cd76ea5c3951dba7b9312eefd713622ec63b71448ebf4b2abdb0f5ca5",
+            "size": 2877659,
+            "width": 1122
+          }
+        },
+        "published": false
+      }
+    },
+    "status_partial_hold": {
+      "evidence": "Mock with archived SNS files and a held landing channel.",
+      "method": "GET",
+      "path": "/pair",
+      "http_status": 200,
+      "body": {
+        "job_id": "pair",
+        "status": "partial",
+        "source_sha256": "53fa888447ee481adb4361a15f3bd164e19eb72225f5fe35e7c31c6c75984aee",
+        "revision": 1,
+        "owner_sha256": "7151c7278e04ddd179784e4c6f8bb78d48ecf04aa5817a7b7bf1b3431f8007b1",
+        "parent_job_id": null,
+        "channels": {
+          "landing": {
+            "status": "hold",
+            "attempt": 1,
+            "reason": "NO_SAVED_RESULT",
+            "retry_safe": false
+          },
+          "sns": {
+            "business": {
+              "date": "12월 12일(토)",
+              "mark": "트럭세권 예시 정보",
+              "place": "한빛공원 입구",
+              "price": "5,000원",
+              "time": "17:00–21:00"
+            },
+            "channel": "sns",
+            "concept": "토요일 저녁 시장의 철판 앞, 뒤집개가 빈대떡 한 장을 막 들어 올린 순간을 담았다. 거친 붉은 붓글씨 아래로 노릇하게 구워진 표면과 도톰한 가장자리를 크게 보여 주고, 시장 간판을 닮은 하단 띠에 장소와 가격, 영업 일시를 담았다.",
+            "copy": "가장자리부터 노릇해지는 저녁\n빈대떡\n한빛공원 입구\n5,000원\n12월 12일(토)\n17:00–21:00\n트럭세권 예시 정보",
+            "engine_version": "X-024-art1-rc1",
+            "files": [
+              "final.png",
+              "artwork.svg",
+              "information.svg",
+              "information-fields.json",
+              "base-art.png",
+              "app-512.jpg"
+            ],
+            "generation_calls": 0,
+            "mode": "archive",
+            "original_business": {
+              "date": "12월 12일(토)",
+              "mark": "트럭세권 예시 정보",
+              "place": "한빛공원 입구",
+              "price": "5,000원",
+              "time": "17:00–21:00"
+            },
+            "original_printed": {
+              "date": "12월 12일(토)",
+              "mark": "트럭세권 예시 정보",
+              "place": "한빛공원 입구",
+              "price": "5,000원",
+              "time": "17:00–21:00"
+            },
+            "printed_business": {
+              "date": "12월 12일(토)",
+              "mark": "트럭세권 예시 정보",
+              "place": "한빛공원 입구",
+              "price": "5,000원",
+              "time": "17:00–21:00"
+            },
+            "product": "빈대떡",
+            "revision": 1,
+            "source_sha256": "53fa888447ee481adb4361a15f3bd164e19eb72225f5fe35e7c31c6c75984aee",
+            "status": "rendered",
+            "attempt": 1
+          },
+          "thumbnail": {
+            "status": "rendered",
+            "files": [
+              "app-512.jpg"
+            ]
+          }
+        },
+        "artifacts": {
+          "app-512.jpg": {
+            "byte_length": 76929,
+            "derived_from_sha256": "d87d2f4f1a76e17c36b3ec50ecd0111972d28d7c567a511d8b4d62a72813f04e",
+            "height": 512,
+            "media_type": "image/jpeg",
+            "sha256": "46fc93b330459a641a70149f3377048963f65d6ac83e895c64709386de0a65dd",
+            "size": 76929,
+            "width": 512
+          },
+          "artwork.svg": {
+            "byte_length": 4100514,
+            "media_type": "image/svg+xml",
+            "sha256": "6050a5547763b7fd79de28eed0a0224d40f1ee8b437d15edf9dd38b909a951b8",
+            "size": 4100514
+          },
+          "base-art.png": {
+            "byte_length": 3043258,
+            "height": 1687,
+            "media_type": "image/png",
+            "sha256": "c980653703aa47201696549d86f6029724c8c741595ec4737f7a48b785560376",
+            "size": 3043258,
+            "width": 1122
+          },
+          "final.png": {
+            "byte_length": 3121538,
+            "height": 1687,
+            "media_type": "image/png",
+            "sha256": "d87d2f4f1a76e17c36b3ec50ecd0111972d28d7c567a511d8b4d62a72813f04e",
+            "size": 3121538,
+            "width": 1122
+          },
+          "information-fields.json": {
+            "byte_length": 448,
+            "media_type": "application/json",
+            "sha256": "6888090725768edcefd7e63f4d9bc5c78d7aff6c44de2209430cafb06c70fa0a",
+            "size": 448
+          },
+          "information.svg": {
+            "byte_length": 42731,
+            "media_type": "image/svg+xml",
+            "sha256": "a4265dd2dd63b30c697405096fe4fba89d7dd99105f9a6b3035d15d00a7e6042",
+            "size": 42731
+          }
+        },
+        "published": false
+      }
+    },
+    "status_partial_failed_retryable": {
+      "evidence": "Mock safe landing failure with archived SNS bytes preserved.",
+      "method": "GET",
+      "path": "/pair",
+      "http_status": 200,
+      "body": {
+        "job_id": "pair",
+        "status": "partial",
+        "source_sha256": "53fa888447ee481adb4361a15f3bd164e19eb72225f5fe35e7c31c6c75984aee",
+        "revision": 1,
+        "owner_sha256": "7151c7278e04ddd179784e4c6f8bb78d48ecf04aa5817a7b7bf1b3431f8007b1",
+        "parent_job_id": null,
+        "channels": {
+          "landing": {
+            "status": "failed",
+            "attempt": 1,
+            "reason": "MOCK_CONFIRMED_FAILURE",
+            "retry_safe": true
+          },
+          "sns": {
+            "business": {
+              "date": "12월 12일(토)",
+              "mark": "트럭세권 예시 정보",
+              "place": "한빛공원 입구",
+              "price": "5,000원",
+              "time": "17:00–21:00"
+            },
+            "channel": "sns",
+            "concept": "토요일 저녁 시장의 철판 앞, 뒤집개가 빈대떡 한 장을 막 들어 올린 순간을 담았다. 거친 붉은 붓글씨 아래로 노릇하게 구워진 표면과 도톰한 가장자리를 크게 보여 주고, 시장 간판을 닮은 하단 띠에 장소와 가격, 영업 일시를 담았다.",
+            "copy": "가장자리부터 노릇해지는 저녁\n빈대떡\n한빛공원 입구\n5,000원\n12월 12일(토)\n17:00–21:00\n트럭세권 예시 정보",
+            "engine_version": "X-024-art1-rc1",
+            "files": [
+              "final.png",
+              "artwork.svg",
+              "information.svg",
+              "information-fields.json",
+              "base-art.png",
+              "app-512.jpg"
+            ],
+            "generation_calls": 0,
+            "mode": "archive",
+            "original_business": {
+              "date": "12월 12일(토)",
+              "mark": "트럭세권 예시 정보",
+              "place": "한빛공원 입구",
+              "price": "5,000원",
+              "time": "17:00–21:00"
+            },
+            "original_printed": {
+              "date": "12월 12일(토)",
+              "mark": "트럭세권 예시 정보",
+              "place": "한빛공원 입구",
+              "price": "5,000원",
+              "time": "17:00–21:00"
+            },
+            "printed_business": {
+              "date": "12월 12일(토)",
+              "mark": "트럭세권 예시 정보",
+              "place": "한빛공원 입구",
+              "price": "5,000원",
+              "time": "17:00–21:00"
+            },
+            "product": "빈대떡",
+            "revision": 1,
+            "source_sha256": "53fa888447ee481adb4361a15f3bd164e19eb72225f5fe35e7c31c6c75984aee",
+            "status": "rendered",
+            "attempt": 1
+          },
+          "thumbnail": {
+            "status": "rendered",
+            "files": [
+              "app-512.jpg"
+            ]
+          }
+        },
+        "artifacts": {
+          "app-512.jpg": {
+            "byte_length": 76929,
+            "derived_from_sha256": "d87d2f4f1a76e17c36b3ec50ecd0111972d28d7c567a511d8b4d62a72813f04e",
+            "height": 512,
+            "media_type": "image/jpeg",
+            "sha256": "46fc93b330459a641a70149f3377048963f65d6ac83e895c64709386de0a65dd",
+            "size": 76929,
+            "width": 512
+          },
+          "artwork.svg": {
+            "byte_length": 4100514,
+            "media_type": "image/svg+xml",
+            "sha256": "6050a5547763b7fd79de28eed0a0224d40f1ee8b437d15edf9dd38b909a951b8",
+            "size": 4100514
+          },
+          "base-art.png": {
+            "byte_length": 3043258,
+            "height": 1687,
+            "media_type": "image/png",
+            "sha256": "c980653703aa47201696549d86f6029724c8c741595ec4737f7a48b785560376",
+            "size": 3043258,
+            "width": 1122
+          },
+          "final.png": {
+            "byte_length": 3121538,
+            "height": 1687,
+            "media_type": "image/png",
+            "sha256": "d87d2f4f1a76e17c36b3ec50ecd0111972d28d7c567a511d8b4d62a72813f04e",
+            "size": 3121538,
+            "width": 1122
+          },
+          "information-fields.json": {
+            "byte_length": 448,
+            "media_type": "application/json",
+            "sha256": "6888090725768edcefd7e63f4d9bc5c78d7aff6c44de2209430cafb06c70fa0a",
+            "size": 448
+          },
+          "information.svg": {
+            "byte_length": 42731,
+            "media_type": "image/svg+xml",
+            "sha256": "a4265dd2dd63b30c697405096fe4fba89d7dd99105f9a6b3035d15d00a7e6042",
+            "size": 42731
+          }
+        },
+        "published": false
+      }
+    },
+    "retry_landing": {
+      "evidence": "Existing Image route shape. New attempt applies to landing only.",
+      "method": "POST",
+      "path": "/pair/channels/landing/retry",
+      "body": {
+        "previous_attempt": 1,
+        "retry_id": "landing-retry-01"
+      },
+      "http_status": 202
+    },
+    "cancel": {
+      "evidence": "Existing Image route shape. 202 acknowledges the request.",
+      "method": "POST",
+      "path": "/pair/cancel",
+      "http_status": 202
+    },
+    "revision_request": {
+      "evidence": "Existing Image route shape. Use a new Image ID and the parent SVG SHA-256.",
+      "method": "POST",
+      "path": "/pair/revisions/pair-rev2",
+      "body": {
+        "base_revision": 1,
+        "base_svg_sha256": "6050a5547763b7fd79de28eed0a0224d40f1ee8b437d15edf9dd38b909a951b8",
+        "allow_generation": false,
+        "changes": {
+          "place": "새빛문화공원 동문",
+          "time": "11:30–20:30"
+        }
+      },
+      "http_status": 202
+    },
+    "revision_response": {
+      "evidence": "Illustrative shortened GET response with verified hashes from the prior saved edit. IDs are illustrative. Use the full server response for the validator.",
+      "method": "GET",
+      "path": "/pair-rev2",
+      "http_status": 200,
+      "body": {
+        "job_id": "pair-rev2",
+        "parent_job_id": "pair",
+        "revision": 2,
+        "status": "rendered",
+        "published": false,
+        "channels": {
+          "sns": {
+            "status": "rendered",
+            "attempt": 1,
+            "generation_calls": 0
+          },
+          "landing": {
+            "status": "rendered",
+            "attempt": 1
+          },
+          "thumbnail": {
+            "status": "rendered",
+            "files": [
+              "app-512.jpg"
+            ]
+          }
+        },
+        "artifacts": {
+          "final.png": {
+            "sha256": "490aa2fa6b0addd53d77b476af847dd4c0c42b6bc82b836393dc5b0a8307fdf3"
+          },
+          "app-512.jpg": {
+            "sha256": "4edb8357988eacd732774dca392aea77ca68c3cde9895b37c354de50aa58ff94"
+          },
+          "landing.png": {
+            "sha256": "f63a844cd76ea5c3951dba7b9312eefd713622ec63b71448ebf4b2abdb0f5ca5"
+          },
+          "base-art.png": {
+            "sha256": "c980653703aa47201696549d86f6029724c8c741595ec4737f7a48b785560376"
+          }
+        }
+      }
+    },
+    "content_handoff": {
+      "evidence": "Existing archived Image result. The final PNG is below the size limit. The absent Brief keeps post_ready false.",
+      "method": "GET",
+      "path": "/pair/content-handoff",
+      "http_status": 200,
+      "body": {
+        "job_id": "pair",
+        "revision": 1,
+        "status": "rendered",
+        "product": "빈대떡",
+        "business": {
+          "date": "12월 12일(토)",
+          "mark": "트럭세권 예시 정보",
+          "place": "한빛공원 입구",
+          "price": "5,000원",
+          "time": "17:00–21:00"
+        },
+        "design_brief": null,
+        "post_ready": false,
+        "post_block_reason": "BRIEF_REQUIRED",
+        "channels": {
+          "sns": {
+            "status": "rendered",
+            "copy": "가장자리부터 노릇해지는 저녁\n빈대떡\n한빛공원 입구\n5,000원\n12월 12일(토)\n17:00–21:00\n트럭세권 예시 정보",
+            "concept": "토요일 저녁 시장의 철판 앞, 뒤집개가 빈대떡 한 장을 막 들어 올린 순간을 담았다. 거친 붉은 붓글씨 아래로 노릇하게 구워진 표면과 도톰한 가장자리를 크게 보여 주고, 시장 간판을 닮은 하단 띠에 장소와 가격, 영업 일시를 담았다.",
+            "copy_scope": "original_engine_label",
+            "artifacts": {
+              "final.png": {
+                "byte_length": 3121538,
+                "height": 1687,
+                "media_type": "image/png",
+                "sha256": "d87d2f4f1a76e17c36b3ec50ecd0111972d28d7c567a511d8b4d62a72813f04e",
+                "size": 3121538,
+                "width": 1122
+              },
+              "artwork.svg": {
+                "byte_length": 4100514,
+                "media_type": "image/svg+xml",
+                "sha256": "6050a5547763b7fd79de28eed0a0224d40f1ee8b437d15edf9dd38b909a951b8",
+                "size": 4100514
+              },
+              "information.svg": {
+                "byte_length": 42731,
+                "media_type": "image/svg+xml",
+                "sha256": "a4265dd2dd63b30c697405096fe4fba89d7dd99105f9a6b3035d15d00a7e6042",
+                "size": 42731
+              },
+              "information-fields.json": {
+                "byte_length": 448,
+                "media_type": "application/json",
+                "sha256": "6888090725768edcefd7e63f4d9bc5c78d7aff6c44de2209430cafb06c70fa0a",
+                "size": 448
+              },
+              "base-art.png": {
+                "byte_length": 3043258,
+                "height": 1687,
+                "media_type": "image/png",
+                "sha256": "c980653703aa47201696549d86f6029724c8c741595ec4737f7a48b785560376",
+                "size": 3043258,
+                "width": 1122
+              },
+              "app-512.jpg": {
+                "byte_length": 76929,
+                "derived_from_sha256": "d87d2f4f1a76e17c36b3ec50ecd0111972d28d7c567a511d8b4d62a72813f04e",
+                "height": 512,
+                "media_type": "image/jpeg",
+                "sha256": "46fc93b330459a641a70149f3377048963f65d6ac83e895c64709386de0a65dd",
+                "size": 76929,
+                "width": 512
+              }
+            },
+            "post_image_eligible": true
+          },
+          "landing": {
+            "status": "rendered",
+            "copy": "노릇할 때, 한 장\n빈대떡",
+            "concept": "시장의 철판 앞에서 건네는 한마디를 붉은 간판에 옮겼다. 겹쳐 놓은 빈대떡 앞에 한 장을 비스듬히 세워 노릇하게 부쳐진 면과 도톰한 가장자리가 한눈에 보이게 했다.",
+            "copy_scope": "original_engine_label",
+            "artifacts": {
+              "landing.png": {
+                "byte_length": 2877659,
+                "height": 1402,
+                "media_type": "image/png",
+                "sha256": "f63a844cd76ea5c3951dba7b9312eefd713622ec63b71448ebf4b2abdb0f5ca5",
+                "size": 2877659,
+                "width": 1122
+              },
+              "landing-result.json": {
+                "byte_length": 1193,
+                "media_type": "application/json",
+                "sha256": "c3d691151e4c577b2d40b0c5d6500608d2a8514ca900443ac8d2cacc0d69eaae",
+                "size": 1193
+              }
+            },
+            "alt": "붉은 바탕에 ‘노릇할 때, 한 장’과 ‘빈대떡’이 크림색 손글씨로 적혀 있다. 아래에는 은색 받침에 쌓인 빈대떡과 그 앞에 비스듬히 기댄 한 장의 노릇한 표면이 보인다.",
+            "design": {
+              "businessInfo": "날짜, 시간, 장소, 가격과 예시 정보 표시는 프론트엔드의 영업 데이터에서 가져와 텍스트로 렌더링한다.",
+              "height": 1402,
+              "imageStyle": {
+                "display": "block",
+                "height": "auto",
+                "width": "100%"
+              },
+              "layout": "모바일에서는 포스터 전체를 보여주고 바로 아래에 방문 정보를 배치한다. 넓은 화면에서는 포스터 옆에 방문 정보를 배치한다.",
+              "palette": {
+                "cream": "#FFE5AD",
+                "dark": "#30190F",
+                "red": "#B90F08"
+              },
+              "width": 1122
+            }
+          }
+        }
+      }
+    },
+    "errors": {
+      "different_input_same_id": {
+        "http_status": 409,
+        "body": {
+          "error": "JOB_INPUT_CONFLICT"
+        }
+      },
+      "stale_revision_base": {
+        "http_status": 409,
+        "body": {
+          "error": "INVALID_REVISION_BASE"
+        }
+      },
+      "unsafe_retry": {
+        "http_status": 409,
+        "body": {
+          "error": "RETRY_NOT_CONFIRMED_SAFE"
+        }
+      },
+      "missing_asset": {
+        "http_status": 404,
+        "body": {
+          "error": "ARTIFACT_NOT_AVAILABLE"
+        }
+      }
+    }
+  },
+  "image_to_storage_candidate": {
+    "evidence": "Proposed metadata only. Backend IDs are synthetic and R2 was not called.",
+    "binding": {
+      "backend_store_id": "00000000-0000-4000-8000-000000000001",
+      "backend_job_id": "00000000-0000-4000-8000-000000000002",
+      "input_snapshot_sha256": "194b6676aaa4bc576d2c50a45ec444111f84869a706909654088627d08ffd9dc",
+      "photo_asset_id": "00000000-0000-4000-8000-000000000003",
+      "source_sha256": "53fa888447ee481adb4361a15f3bd164e19eb72225f5fe35e7c31c6c75984aee",
+      "image_job_id": "pair",
+      "image_parent_job_id": null,
+      "image_revision": 1,
+      "owner_sha256": "7151c7278e04ddd179784e4c6f8bb78d48ecf04aa5817a7b7bf1b3431f8007b1"
+    },
+    "asset_name": "app-512.jpg",
+    "asset": {
+      "channel": "thumbnail",
+      "attempt": 1,
+      "content_type": "image/jpeg",
+      "byte_length": 76929,
+      "sha256": "46fc93b330459a641a70149f3377048963f65d6ac83e895c64709386de0a65dd",
+      "width": 512,
+      "height": 512,
+      "derived_from_sha256": "d87d2f4f1a76e17c36b3ec50ecd0111972d28d7c567a511d8b4d62a72813f04e"
+    },
+    "storage_confirmation": "not_observed"
+  }
+}
