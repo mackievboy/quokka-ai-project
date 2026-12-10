@@ -19,11 +19,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.generators.ad_copy import AdClient, AdGenerationError, OpenAIAdClient, generate_ad
-from app.generators.carousel_caption import CarouselCaptionClient, generate_carousel_caption
 from app.schemas import (
     AdRequest,
-    CarouselCaptionRequest,
-    CarouselCaptionResponse,
     ErrorDetail,
     ErrorResponse,
     GenerateResponse,
@@ -187,33 +184,6 @@ def generate(
         content=result.content,
         # 검사기는 소문자 code를 쓰고, API 응답에서는 오류 code와 같은 대문자 표기로 바꾼다.
         issues=[IssueItem(field=i.field, code=i.code.upper(), message=i.message) for i in issues],
-        meta=GenerationMeta(
-            model=result.model,
-            elapsed_seconds=result.elapsed_seconds,
-            input_tokens=result.input_tokens,
-            output_tokens=result.output_tokens,
-        ),
-    )
-
-
-@app.post(
-    "/generate/carousel-caption",
-    response_model=CarouselCaptionResponse,
-    responses={
-        400: {"model": ErrorResponse},
-        422: {"description": "사용하지 않음: 입력 오류는 400 INVALID_REQUEST로 돌려준다"},
-        500: {"model": ErrorResponse},
-        503: {"model": ErrorResponse},
-    },
-)
-def generate_carousel(
-    request: CarouselCaptionRequest,
-    client_factory: Annotated[Callable[[], CarouselCaptionClient], Depends(get_ad_client_factory)],
-) -> CarouselCaptionResponse:
-    """Backend가 정한 지역 광고 묶음의 공통 캐러셀 본문을 생성한다."""
-    result = generate_carousel_caption(request, client_factory())
-    return CarouselCaptionResponse(
-        caption=result.content.caption,
         meta=GenerationMeta(
             model=result.model,
             elapsed_seconds=result.elapsed_seconds,

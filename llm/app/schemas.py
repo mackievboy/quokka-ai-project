@@ -239,27 +239,6 @@ class AdRequest(BaseModel):
     today: TodayBusiness  # 오늘 영업 정보 (사장님 입력)
 
 
-class CarouselCaptionItem(BaseModel):
-    """지역 캐러셀에 포함할 광고의 확정 정보와 개별 게시글."""
-
-    model_config = _INPUT_CONFIG
-
-    store_name: Annotated[str, Field(min_length=1, max_length=STORE_NAME_MAX)]
-    place: Annotated[str, Field(min_length=1, max_length=PLACE_MAX)]
-    business_hours: Annotated[str, Field(min_length=1, max_length=100)]
-    menu_name: Annotated[str, Field(min_length=1, max_length=MENU_NAME_MAX)]
-    individual_caption: Annotated[str, Field(min_length=1, max_length=2200)]
-
-
-class CarouselCaptionRequest(BaseModel):
-    """Backend가 게시 묶음을 정한 뒤 LLM에 넘기는 캐러셀 글 입력."""
-
-    model_config = _INPUT_CONFIG
-
-    region: Annotated[str, Field(min_length=1, max_length=PLACE_MAX)]
-    items: Annotated[list[CarouselCaptionItem], Field(min_length=2, max_length=10)]
-
-
 # ---------------------------------------------------------------------------
 # 출력 스키마: LLM이 만드는 결과 (OpenAI structured output)
 #
@@ -337,19 +316,6 @@ class GenerationMeta(BaseModel):
 class GenerateResponse(BaseModel):
     content: AdContent
     issues: list[IssueItem]
-    meta: GenerationMeta
-
-
-class CarouselCaptionContent(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    caption: Annotated[str, Field(min_length=1, max_length=CAPTION_MAX)] = Field(
-        description="지역 캐러셀 게시물의 공통 본문. 매장별 확정 정보는 포함하지 않는다"
-    )
-
-
-class CarouselCaptionResponse(BaseModel):
-    caption: str
     meta: GenerationMeta
 
 
