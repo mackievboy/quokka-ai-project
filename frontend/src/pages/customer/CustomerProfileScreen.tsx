@@ -65,7 +65,7 @@ export function CustomerProfileScreen() {
         <View style={styles.profile}>
           <View style={styles.avatar}><MaterialCommunityIcons name="account-outline" size={42} color={premiumColors.inkMuted} /></View>
           <Text style={styles.name}>{account?.displayName.replace('테스트 사용자', '예시 사용자') ?? '소비자 님'}</Text>
-          <Text style={styles.caption}>{account ? `${account.provider === 'kakao' ? '카카오' : '네이버'} 예시 계정으로 이용 중` : '로그인 없이 둘러보는 중이에요'}</Text>
+          <Text style={styles.caption}>{account ? `${account.provider === 'kakao' ? '카카오' : '네이버'} 계정으로 이용 중` : '로그인 없이 둘러보는 중이에요'}</Text>
         </View>
 
         <View style={styles.menu}>

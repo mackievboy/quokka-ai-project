@@ -25,8 +25,8 @@ export function AdDetailScreen({ navigation, route }: Props) {
     <View style={styles.preview}><Image source={ad.imageUri ? { uri: ad.imageUri } : premiumPhotography.menu('redbean')} style={styles.image} /><View style={styles.overlay}><Text style={styles.title}>{ad.title}</Text><Text style={styles.promo}>{ad.promoCopy}</Text></View></View>
     <AppCard><Text style={styles.section}>게시글</Text><Text style={styles.body}>{ad.instagramCaption}</Text><Text style={styles.tags}>{ad.hashtags.join(' ')}</Text></AppCard>
     <AppButton label="광고 문구 수정" variant="secondary" onPress={() => navigation.navigate('OwnerAdResult', { existingAdId: ad.id, draft: { featuredName: ad.featuredName, price: ad.price, description: ad.description, imageUri: ad.imageUri, tone: ad.tone, promotion: ad.promotion } })} />
-    <View style={styles.row}><AppButton style={styles.button} label="링크 복사" variant="secondary" onPress={() => { void Clipboard.setStringAsync(`quokkafoodtruck://ads/${ad.id}`); Alert.alert('복사 완료', '앱 내부 링크를 복사했습니다.') }} /><AppButton style={styles.button} label="Android 공유" onPress={() => void Share.share({ message: shareText })} /></View>
-    <AppButton label="광고 이미지 다운로드" variant="ghost" onPress={() => Alert.alert('다운로드 준비 중', '실제 이미지 파일 생성·저장은 Backend 이미지 API와 파일 권한 계약 후 연결합니다.')} />
+    <View style={styles.row}><AppButton style={styles.button} label="링크 복사" variant="secondary" onPress={() => { void Clipboard.setStringAsync(`quokkafoodtruck://ads/${ad.id}`); Alert.alert('복사 완료', '앱 내부 링크를 복사했습니다.') }} /><AppButton style={styles.button} label="공유" onPress={() => void Share.share({ message: shareText })} /></View>
+    <AppButton label="광고 이미지 다운로드" variant="ghost" onPress={() => Alert.alert('다운로드 준비 중', '이미지 다운로드는 아직 이용할 수 없습니다.')} />
     <AppButton label="광고 삭제" variant="ghost" onPress={() => setConfirmDelete(true)} />
     <ConfirmModal visible={confirmDelete} danger title="광고를 삭제할까요?" description="이 기기의 광고 목록에서 삭제하며 복구할 수 없습니다." confirmLabel="삭제" onCancel={() => setConfirmDelete(false)} onConfirm={() => { deleteAdvertisement(ad.id); setConfirmDelete(false); navigation.replace('OwnerTabs', { screen: 'OwnerAds' }) }} />
   </AppScreen>

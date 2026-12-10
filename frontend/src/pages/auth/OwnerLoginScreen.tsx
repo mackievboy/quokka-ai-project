@@ -80,21 +80,17 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
         <Text style={styles.description}>로그인 후에도 소비자로 탐색할 수 있고, 푸드트럭 운영을 원하면 별도로 점주 등록을 신청합니다.</Text>
       </View>
       <View style={styles.buttons}>
-        <Pressable accessibilityRole="button" accessibilityLabel="카카오로 계속하기" accessibilityState={{ disabled: phase === 'loading' }} disabled={phase === 'loading'} style={[styles.provider, styles.kakao, phase === 'loading' && styles.disabledAction]} onPress={() => continueWithKakao()}>
+        <Pressable accessibilityRole="button" accessibilityLabel={authProviderKind === 'mock' ? '미리보기로 계속하기' : '카카오로 계속하기'} accessibilityState={{ disabled: phase === 'loading' }} disabled={phase === 'loading'} style={[styles.provider, styles.kakao, phase === 'loading' && styles.disabledAction]} onPress={() => continueWithKakao()}>
           <MaterialCommunityIcons name="chat" size={21} color={colors.brown} />
-          <Text style={styles.providerText}>카카오로 계속하기</Text>
+          <Text style={styles.providerText}>{authProviderKind === 'mock' ? '미리보기로 계속하기' : '카카오로 계속하기'}</Text>
         </Pressable>
       </View>
       <Pressable accessibilityRole="button" accessibilityState={{ disabled: true }} disabled style={[styles.provider, styles.disabledProvider, styles.naver]}><MaterialCommunityIcons name="alpha-n-box" size={21} color="#FFFFFF" /><Text style={[styles.providerText, styles.naverText]}>네이버 로그인 · 후속 지원 예정</Text></Pressable>
       {phase === 'loading' ? <View style={styles.phase}><ActivityIndicator color={colors.orange} /><Text style={styles.phaseText}>계정 준비 중…</Text></View> : null}
-      {phase === 'failed' ? <Text accessibilityLiveRegion="polite" style={styles.error}>{authError ?? '로그인에 실패했습니다. 실제 OAuth는 연결되지 않았습니다.'}</Text> : null}
+      {phase === 'failed' ? <Text accessibilityLiveRegion="polite" style={styles.error}>{authError ?? '로그인에 실패했습니다. 다시 시도해 주세요.'}</Text> : null}
       {phase === 'cancelled' ? <Text accessibilityLiveRegion="polite" style={styles.error}>로그인이 취소되었습니다. 소비자 탐색은 계속할 수 있습니다.</Text> : null}
       {phase === 'idle' && (authPhase === 'expired' || authPhase === 'error') && authError ? <Text accessibilityLiveRegion="polite" style={styles.error}>{authError}</Text> : null}
       {(__DEV__ && process.env.EXPO_PUBLIC_SHOW_DEV_TOOLS === '1') ? <View style={styles.devActions}><Pressable disabled={phase === 'loading'} onPress={() => continueWithKakao('secondary')}><Text style={styles.devLink}>테스트 계정 B로 로그인</Text></Pressable><Pressable onPress={() => { cancelPendingLogin(); setPhase('failed') }}><Text style={styles.devLink}>실패 상태</Text></Pressable><Pressable onPress={() => { cancelPendingLogin(); setPhase('cancelled') }}><Text style={styles.devLink}>취소 상태</Text></Pressable></View> : null}
-      <View style={styles.mockBox}>
-        <Text style={styles.mockTitle}>계정 이용 안내</Text>
-        <Text style={styles.mock}>{authProviderKind === 'mock' ? '현재 예시 계정으로 이용할 수 있어요. 실제 소셜 인증으로 자동 전환하지 않습니다.' : 'Supabase 카카오 OAuth 모드입니다. Redirect URI와 Development Build 설정이 필요합니다.'}</Text>
-      </View>
       <Pressable accessibilityRole="button" onPress={continueAsGuest}><Text style={styles.customer}>로그인 없이 계속 둘러보기</Text></Pressable>
       </ScrollView>
     </SafeAreaView>

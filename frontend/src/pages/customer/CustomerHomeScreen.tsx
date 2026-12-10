@@ -224,7 +224,7 @@ export function CustomerHomeScreen() {
         <View style={styles.sectionHeader}>
           <View style={styles.sectionCopy}><Text style={[styles.eyebrow, winter && styles.winterEyebrow]}>NEAR YOU</Text>
             <Text style={[styles.sectionTitle, compact && styles.sectionTitleSmall, winter && styles.winterWhite]}>{backendMode ? '공개 푸드트럭' : winter ? '따뜻한 겨울 푸드트럭' : '지금 가까운 푸드트럭'}</Text>
-            <Text style={[styles.sectionSubtitle, winter && styles.winterSubtitle]}>{backendMode ? 'Backend가 공개한 매장을 확인해 보세요' : winter ? '오늘의 겨울 간식, 트쿠가 골라줄게' : '동네에서 발견하는 맛있는 순간'}</Text>
+            {!backendMode ? <Text style={[styles.sectionSubtitle, winter && styles.winterSubtitle]}>{winter ? '오늘의 겨울 간식, 트쿠가 골라줄게' : '동네에서 발견하는 맛있는 순간'}</Text> : null}
           </View>
           <Image accessibilityLabel={winter ? '겨울 축제를 좋아하는 트쿠' : '신이 난 트쿠'} source={getPose(truku, winter ? 'excited' : 'excited')} resizeMode="contain" style={styles.sectionMascot} />
         </View>
@@ -291,7 +291,7 @@ export function CustomerHomeScreen() {
         </ImageBackground>
       </Pressable>
       </> : null}
-      <Text style={[styles.mockNotice, winter && styles.winterSubtitle, { marginHorizontal: side }]}>{backendMode ? '공개 Backend가 전달한 매장·영업 정보입니다.' : '매장·영업 정보는 예시이며 실제 영업 정보와 다를 수 있어요.'}</Text>
+      {!backendMode ? <Text style={[styles.mockNotice, winter && styles.winterSubtitle, { marginHorizontal: side }]}>매장·영업 정보는 예시이며 실제 영업 정보와 다를 수 있어요.</Text> : null}
     </ScrollView>
   </View>
 }

@@ -75,21 +75,21 @@ export function OwnerApplicationStatusScreen({ navigation }: Props) {
       <AppCard style={styles.statusCard}>
         <TrukuIllustration mood={isSuccess ? 'excited' : isError ? 'resting' : 'hello'} christmasPose={current.christmasPose} size={164} />
         <View style={[styles.icon, isSuccess && styles.successIcon, isError && styles.rejectIcon]}><MaterialCommunityIcons name={statusIcons[ownerApplicationStatus]} size={24} color={isSuccess ? colors.green : isError ? colors.danger : colors.orange} /></View>
-        <StatusBadge label={current.label} tone={current.tone} />
-        <Text style={styles.title}>{current.title}</Text>
-        <Text style={styles.description}>{current.description}</Text>
-        {ownerApplicationStatus === 'approved' ? <Text style={styles.approvalSource}>{ownerApprovalSource === 'administrator' ? '관리자 예외 심사 승인' : '정상 자동 승인'}</Text> : null}
+        <StatusBadge label={ownerApplicationStatus === 'approved' ? '미리보기 승인 완료' : current.label} tone={current.tone} />
+        <Text style={styles.title}>{ownerApplicationStatus === 'approved' ? '점주 화면 미리보기' : current.title}</Text>
+        <Text style={styles.description}>{ownerApplicationStatus === 'approved' ? '점주 화면을 미리 볼 수 있어요. 실제 운영 권한은 별도로 필요합니다.' : current.description}</Text>
+        {ownerApplicationStatus === 'approved' ? <Text style={styles.approvalSource}>{ownerApprovalSource === 'administrator' ? '미리보기 승인' : '미리보기 승인'}</Text> : null}
       </AppCard>
 
-      {reason ? <AppCard style={styles.reasonBox}><Text style={styles.reasonTitle}>{ownerApplicationStatus === 'supplement-requested' ? '보완 요청 내용' : ownerApplicationStatus === 'rejected' ? '반려 사유' : '검증 안내'}</Text><Text style={styles.reasonText}>{reason}</Text><Text style={styles.reasonHint}>실제 외부 검증 결과가 아닙니다.</Text></AppCard> : null}
+      {reason ? <AppCard style={styles.reasonBox}><Text style={styles.reasonTitle}>{ownerApplicationStatus === 'supplement-requested' ? '보완 요청 내용' : ownerApplicationStatus === 'rejected' ? '반려 사유' : '검증 안내'}</Text><Text style={styles.reasonText}>{reason}</Text><Text style={styles.reasonHint}>미리보기 결과입니다.</Text></AppCard> : null}
 
       {ownerApplication ? <AppCard style={styles.summary}>
         <Text style={styles.summaryTitle}>등록 사업자 정보</Text>
         <Text style={styles.summaryText}>{ownerApplication.businessName}</Text>
-        <Text style={styles.summaryMeta}>사업자등록번호 · {ownerApplication.businessNumber.replace(/(\d{3})(\d{2})(\d{5})/, '$1-$2-$3')} (가상)</Text>
+        <Text style={styles.summaryMeta}>사업자등록번호 · {ownerApplication.businessNumber.replace(/(\d{3})(\d{2})(\d{5})/, '$1-$2-$3')}</Text>
         <Text style={styles.summaryMeta}>푸드트럭 · {ownerApplication.truckName} / {ownerApplication.category}</Text>
         <Text style={styles.summaryMeta}>영업 지역 · {ownerApplication.operatingArea}</Text>
-        <Text style={styles.storageHint}>실서비스 원본은 Backend 암호화 저장과 권한 검사를 거쳐 조회합니다.</Text>
+        <Text style={styles.storageHint}>미리보기 정보이며 실제 등록 내역이 아닙니다.</Text>
       </AppCard> : null}
 
       {ownerApplicationHistory.length ? <AppCard><Text style={styles.summaryTitle}>처리 이력</Text>{ownerApplicationHistory.slice(-6).reverse().map((item, index) => <View key={`${item.status}-${item.at}-${index}`} style={styles.historyRow}><Text style={styles.historyStatus}>{ownerStatusPresentation[item.status].label}</Text><Text style={styles.historyTime}>{new Date(item.at).toLocaleString('ko-KR')}</Text></View>)}</AppCard> : null}

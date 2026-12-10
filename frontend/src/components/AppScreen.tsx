@@ -18,13 +18,14 @@ interface AppScreenProps extends PropsWithChildren {
   eyebrow?: string
   right?: ReactNode
   scroll?: boolean
+  hideWinterAccent?: boolean
   subtitle?: string
   title?: string
   contentContainerStyle?: ScrollViewProps['contentContainerStyle']
 }
 
 export function AppScreen({
-  children, eyebrow, right, scroll = true, subtitle, title, contentContainerStyle,
+  children, eyebrow, right, scroll = true, subtitle, title, contentContainerStyle, hideWinterAccent = false,
 }: AppScreenProps) {
   const { season } = useSeasonalTheme()
   const route = useRoute()
@@ -36,7 +37,7 @@ export function AppScreen({
   const holiday = season === 'christmas'
   const content = (
     <>
-      {holiday && !(title || eyebrow || right) ? <WinterAccent compact christmasPose={resolveChristmasScreenPose(title, eyebrow)} /> : null}
+      {holiday && !hideWinterAccent && !(title || eyebrow || right) ? <WinterAccent compact christmasPose={resolveChristmasScreenPose(title, eyebrow)} /> : null}
       {(title || eyebrow || right) ? (
         <View style={[styles.header, holiday && styles.holidayHeader]}>
 

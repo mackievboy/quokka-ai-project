@@ -107,7 +107,7 @@ export function CustomerMapScreen() {
               <MaterialCommunityIcons name="tune-variant" size={21} color={premiumColors.ink} />
             </Pressable>
           </View>
-          <View style={styles.mockBadge}><Text style={styles.mockBadgeText}>{backendMode ? '공개 좌표 · Mock 지도 Provider' : winter ? '❄ WINTER MAP · 지도 연결 준비 중' : '지도 연결 준비 중'}</Text></View>
+          <View style={styles.mockBadge}><Text style={styles.mockBadgeText}>지도 미리보기</Text></View>
         </SafeAreaView>
 
         <Pressable accessibilityRole="button" accessibilityLabel="내 위치 사용" onPress={() => void requestLocation()} style={styles.locateButton}>
@@ -120,7 +120,7 @@ export function CustomerMapScreen() {
             <View><Text style={styles.panelEyebrow}>{winter ? '❄ WINTER · NEAR ' : 'NEAR '}{region || '지역 미지정'}</Text><Text style={styles.panelTitle}>주변 푸드트럭 {backendMode ? publicStores.items.length : foodTrucks.length}곳</Text></View>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}><ChristmasTrim /><TrukuIllustration mood="location" christmasPose="map" size={35} /></View>
           </View>
-          <Text accessibilityLiveRegion="polite" style={styles.providerNotice}>{backendMode ? '서버 공개 좌표를 Mock 지도 위에 표시합니다. 실제 Kakao 지도 전환은 Provider 준비 후 적용됩니다.' : locationMessage}</Text>
+          {locationState === 'denied' || locationState === 'gps-off' ? <Text accessibilityLiveRegion="polite" style={styles.providerNotice}>{locationMessage}</Text> : null}
           {backendMode && publicStores.error ? <PublicReadStatus error={publicStores.error} onRetry={publicStores.reload} /> : null}
           {backendMode && !publicStores.loading && !publicStores.error && publicStores.items.length === 0 ? <Text style={styles.providerNotice}>현재 지도에 표시할 공개 푸드트럭이 없어요.</Text> : null}
           {backendMode ? selectedPublicStore ? <PremiumPublicTruckCard compact store={selectedPublicStore} onPress={() => navigation.navigate('TruckDetail', { truckId: selectedPublicStore.id })} /> : null : selectedTruck ? <PremiumTruckCard compact truck={selectedTruck} onPress={() => navigation.navigate('TruckDetail', { truckId: selectedTruck.id })} /> : null}

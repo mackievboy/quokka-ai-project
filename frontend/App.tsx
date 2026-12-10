@@ -121,7 +121,7 @@ function OwnerTabNavigator() {
   const { hasOwnerAccess, ownerApiMode, backendOwnerStores, refreshBackendOwnerStores } = useAppState()
   const { season } = useSeasonalTheme()
   if (!hasOwnerAccess) return <OwnerAccessRequiredScreen />
-  if (ownerApiMode === 'backend') return <AppScreen eyebrow="OWNER · BACKEND" title="관리 매장" subtitle="서버에서 확인한 관리 매장입니다.">{backendOwnerStores.map(store => <View key={store.id} style={{ paddingVertical: 12 }}><Text style={{ color: colors.brown, fontWeight: '700' }}>{store.name}</Text></View>)}<StatusView tone="locked" title="광고 접수 연결 준비 중" description="관리 메뉴·영업 회차 계약이 확정되기 전에는 실제 광고 접수 및 매장 수정 기능을 제공하지 않습니다." /><AppButton variant="ghost" label="관리 매장 새로고침" onPress={refreshBackendOwnerStores} /></AppScreen>
+  if (ownerApiMode === 'backend') return <AppScreen eyebrow="OWNER STUDIO" title="관리 매장" subtitle="관리할 수 있는 매장을 확인하세요.">{backendOwnerStores.map(store => <View key={store.id} style={{ paddingVertical: 12 }}><Text style={{ color: colors.brown, fontWeight: '700' }}>{store.name}</Text></View>)}<StatusView tone="locked" title="광고 접수 연결 준비 중" description="광고 접수와 매장 수정은 아직 이용할 수 없습니다." /><AppButton variant="ghost" label="관리 매장 새로고침" onPress={refreshBackendOwnerStores} /></AppScreen>
   return (
     <OwnerTabs.Navigator screenOptions={ownerTabScreenOptions(season === 'christmas', bottom)}>
       <OwnerTabs.Screen name="OwnerDashboard" component={OwnerDashboardScreen} options={{ title: '홈' }} />

@@ -126,7 +126,6 @@ export function CustomerSearchScreen() {
         <Text style={styles.count}>{backendMode ? publicStores.items.length : filtered.length}곳</Text>
       </View>
 
-      {backendMode ? <Text style={styles.catalogNotice}>카테고리 catalog가 아직 제공되지 않아 실제 모드에서는 전체 검색만 사용할 수 있어요.</Text> : null}
       <View style={styles.list}>
         {backendMode ? <>
           {publicStores.loading ? <Text style={styles.backendNotice}>공개 푸드트럭을 불러오는 중이에요.</Text> : null}
@@ -137,7 +136,7 @@ export function CustomerSearchScreen() {
         </> : filtered.length ? filtered.map((truck) => <ResultCard key={truck.id} truck={truck} onOpen={() => navigation.navigate('TruckDetail', { truckId: truck.id })} />) :
           <StatusView tone="empty" title="검색 결과가 없어요" description="다른 메뉴나 푸드트럭 이름을 입력하거나 카테고리를 바꿔 보세요." actionLabel="검색 초기화" onAction={() => { setQuery(''); setCategory('전체') }} />}
       </View>
-      <Text style={styles.notice}>{backendMode ? '공개 Backend가 전달한 정보만 표시합니다.' : '매장·영업 정보는 예시입니다.'}</Text>
+      {!backendMode ? <Text style={styles.notice}>매장·영업 정보는 예시입니다.</Text> : null}
     </ScrollView>
   </SafeAreaView>
 }

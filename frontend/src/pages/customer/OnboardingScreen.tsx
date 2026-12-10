@@ -1,12 +1,12 @@
 import { useSeasonalTheme } from '../../features/seasonal/SeasonalTheme'
-import { ChristmasBackdrop, ChristmasHeroTrim } from '../../components/ChristmasBackdrop'
+import { ChristmasHeroTrim } from '../../components/ChristmasBackdrop'
 import { ChristmasTrim } from '../../components/ChristmasTrim'
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import { useIsFocused } from '@react-navigation/native'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { StatusBar } from 'expo-status-bar'
 import { useRef, useState } from 'react'
-import { PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native'
+import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native'
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { AppButton } from '../../components/AppButton'
 import { TrukuIllustration, type TrukuMood } from '../../components/TrukuIllustration'
@@ -61,19 +61,6 @@ export function OnboardingScreen({ navigation }: Props) {
     else move(1)
   }
 
-  const swipe = PanResponder.create({
-    onMoveShouldSetPanResponderCapture: (_, g) =>
-      g.numberActiveTouches === 1 &&
-      Math.abs(g.dx) > 12 &&
-      Math.abs(g.dx) > Math.abs(g.dy) * 1.5,
-    onPanResponderRelease: (_, g) => {
-      if (Math.abs(g.dx) > 55 &&
-          Math.abs(g.dx) > Math.abs(g.dy) * 1.5) {
-        move(g.dx < 0 ? 1 : -1)
-      }
-    },
-  })
-
   return <SafeAreaView style={styles.screen} edges={['top', 'bottom', 'left', 'right']}>
     {focused ? <StatusBar style="dark" /> : null}
     <View style={styles.frame}>
@@ -81,10 +68,10 @@ export function OnboardingScreen({ navigation }: Props) {
         <View style={styles.brand}><Text style={styles.brandName}>트럭세권</Text><Text style={styles.brandCaption}>{winter ? 'WINTER 2026' : 'TRUCKSEKWON'}</Text></View>
         <Pressable accessibilityRole="button" accessibilityLabel="온보딩 건너뛰기" onPress={finish} style={styles.skipButton}><Text style={styles.skip}>건너뛰기</Text></Pressable>
       </View>
-      <View style={{ flex: 1, minHeight: 0, ...(Platform.OS === 'web' ? { touchAction: 'pan-y' as const } : {}) }} {...swipe.panHandlers}>
+      <View style={{ flex: 1, minHeight: 0 }}>
       <ScrollView ref={body} style={styles.body} contentContainerStyle={styles.bodyContent} showsVerticalScrollIndicator={false}>
         <View style={[styles.visual, { height: visualHeight }]}>
-          <ChristmasBackdrop scene="onboarding" /><ChristmasHeroTrim /><ChristmasTrim corner />
+          <ChristmasHeroTrim /><ChristmasTrim corner />
           <View style={styles.mascotLabel}><Text style={styles.mascotText}>tuku</Text></View>
           <TrukuIllustration mood={slide.mood} christmasPose={slide.pose} size={Math.max(1, Math.min(210, visualHeight - 18, cardWidth - 20))} />
         </View>
@@ -116,7 +103,7 @@ const styles = StyleSheet.create({
   brandCaption: { color: '#A45B39', fontSize: 9, fontWeight: '800', letterSpacing: 1.2, marginTop: 2 },
   skipButton: { minHeight: 44, paddingHorizontal: 8, justifyContent: 'center' }, skip: { color: colors.brownSoft, fontSize: 13, fontWeight: '700' },
   body: { flex: 1, minHeight: 0 }, bodyContent: { gap: 20, paddingBottom: 12 },
-  visual: { position: 'relative', alignItems: 'center', justifyContent: 'flex-end', paddingBottom: 6, overflow: 'hidden', borderRadius: 22, borderWidth: 1, borderColor: '#E8D0AE', backgroundColor: '#FFEAD1' },
+  visual: { position: 'relative', alignItems: 'center', justifyContent: 'flex-end', paddingBottom: 6, overflow: 'hidden', borderRadius: 22, borderWidth: 1, borderColor: '#E8D0AE', backgroundColor: '#FFF8F1' },
   mascotLabel: { position: 'absolute', left: 12, top: 16, borderRadius: 12, backgroundColor: '#FFF8EEDD', paddingHorizontal: 9, paddingVertical: 4 }, mascotText: { color: '#244C3B', fontSize: 11, fontWeight: '800' },
   copy: { gap: 9, paddingHorizontal: 2 }, eyebrow: { color: colors.orangeDark, fontSize: 12, fontWeight: '900' },
   title: { color: colors.brown, fontSize: 26, lineHeight: 34, fontWeight: '900', letterSpacing: -0.8 }, compactTitle: { fontSize: 23, lineHeight: 30 },

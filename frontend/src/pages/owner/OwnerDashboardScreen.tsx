@@ -1,13 +1,11 @@
 import { useSeasonalTheme } from '../../features/seasonal/SeasonalTheme'
-import { ChristmasBackdrop, ChristmasHeroTrim } from '../../components/ChristmasBackdrop'
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import { useNavigation } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
-import { Pressable, StyleSheet, Text, View } from 'react-native'
+import { Image, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native'
 
 import { AppCard } from '../../components/AppCard'
 import { AppScreen } from '../../components/AppScreen'
-import { DeveloperConnectionStatus } from '../../components/DeveloperConnectionStatus'
 import { TrukuIllustration } from '../../components/TrukuIllustration'
 import type { RootStackParamList } from '../../navigation/types'
 import { colors, radius, spacing } from '../../styles/theme'
@@ -21,30 +19,26 @@ const shortcuts = [
 
 export function OwnerDashboardScreen() {
   const winter = useSeasonalTheme().season === 'christmas'
+  const { width } = useWindowDimensions()
+  const heroHeight = Math.max(150, Math.min(260, Math.round((width - 40) / 2.1)))
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
 
   return (
-    <AppScreen>
-      <View style={[styles.header, winter && styles.winterHero]}><ChristmasBackdrop scene="ownerWorkspace" shade={0.63} /><ChristmasHeroTrim />
-        <View style={styles.heading}>
+    <AppScreen hideWinterAccent>
+      <View style={[styles.header, winter && styles.winterHero, winter && { height: heroHeight }]}>
+        {winter ? <Image source={require('../../assets/owner-winter-hero-card.jpg')} resizeMode="cover" accessible={false} style={styles.heroArtwork} /> : null}
+        <View style={styles.heroTop}>
           <Text style={[styles.eyebrow, winter && styles.winterEyebrow]}>OWNER STUDIO</Text>
-          <Text accessibilityRole="header" style={[styles.title, winter && styles.winterTitle]} textBreakStrategy="highQuality">
-            안녕하세요,{`\n`}쿼카 푸드트럭 님
-          </Text>
-          <Text style={[styles.subtitle, winter && styles.winterSub]}>운영 현황을 한눈에 확인해 보세요.</Text>
+          <View style={styles.headerActions}>
+            {!winter ? <TrukuIllustration mood="hello" size={54} /> : null}
+            <Pressable accessibilityLabel="점주 프로필 및 설정" accessibilityRole="button" hitSlop={8} onPress={() => navigation.navigate('OwnerProfileSettings')} style={({ pressed }) => [styles.settingsButton, winter && styles.winterSettings, pressed && styles.settingsButtonPressed]}>
+              <MaterialCommunityIcons name="cog-outline" size={23} color={winter ? '#FFFDF8' : colors.brown} />
+            </Pressable>
+          </View>
         </View>
-        <View style={styles.headerActions}>
-          <TrukuIllustration mood="hello" size={54} />
-          <Pressable
-            accessibilityHint="점주 프로필과 계정 설정 화면으로 이동합니다."
-            accessibilityLabel="점주 프로필 및 설정"
-            accessibilityRole="button"
-            hitSlop={8}
-            onPress={() => navigation.navigate('OwnerProfileSettings')}
-            style={({ pressed }) => [styles.settingsButton, pressed && styles.settingsButtonPressed]}
-          >
-            <MaterialCommunityIcons name="cog-outline" size={23} color={colors.brown} />
-          </Pressable>
+        <View style={styles.heading}>
+          <Text accessibilityRole="header" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.65} style={[styles.title, winter && styles.winterTitle]}>안녕하세요, 쿼카 푸드트럭 님</Text>
+          <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7} style={[styles.subtitle, winter && styles.winterSub]}>운영 현황을 한눈에 확인해 보세요.</Text>
         </View>
       </View>
       <View style={styles.metrics}>
@@ -65,24 +59,26 @@ export function OwnerDashboardScreen() {
         <View style={styles.noticeCopy}><Text style={styles.noticeTitle}>내일 영업 일정이 등록되어 있습니다.</Text><Text style={styles.noticeText}>서울숲 가족마당 · 11:00–17:00</Text></View>
         <MaterialCommunityIcons name="chevron-right" size={22} color={colors.brownSoft} />
       </AppCard></Pressable>
-      {(__DEV__ && process.env.EXPO_PUBLIC_SHOW_DEV_TOOLS === '1') ? <DeveloperConnectionStatus /> : null}
-      {__DEV__ ? <AppCard style={styles.admin}><Text style={styles.adminTitle}>운영 관리</Text><Text style={styles.adminText}>관리자 신청 검토 화면도 함께 확인할 수 있어요.</Text><Pressable onPress={() => navigation.navigate('AdminDashboard')}><Text style={styles.adminLink}>관리자 화면 열기 →</Text></Pressable></AppCard> : null}
+      {(__DEV__ && process.env.EXPO_PUBLIC_SHOW_DEV_TOOLS === '1') ? <AppCard style={styles.admin}><Text style={styles.adminTitle}>운영 관리</Text><Text style={styles.adminText}>관리자 신청 검토 화면도 함께 확인할 수 있어요.</Text><Pressable onPress={() => navigation.navigate('AdminDashboard')}><Text style={styles.adminLink}>관리자 화면 열기 →</Text></Pressable></AppCard> : null}
     </AppScreen>
   )
 }
 
 const styles = StyleSheet.create({
-  winterHero: { backgroundColor: '#1F4D3A', borderColor: '#D4AD69', borderWidth: 1, minHeight: 180 },
-  winterTitle: { color: '#FFFDF8' },
-  winterSub: { color: '#F4E9D6' },
+  winterHero: { backgroundColor: '#142418', borderColor: '#D4AD69', borderWidth: 1, flexShrink: 0, width: '100%', justifyContent: 'space-between' },
+  heroArtwork: { ...StyleSheet.absoluteFill, width: '100%', height: '100%' },
+  winterTitle: { color: '#FFFDF8', textShadowColor: '#101D13', textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 5 },
+  winterSub: { color: '#FFF8EE', textShadowColor: '#101D13', textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 4 },
   winterEyebrow: { color: '#F3D49A' },
-  header: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md, padding: 19, overflow: 'hidden', borderRadius: 26, borderWidth: 1, borderColor: '#F1D8BE', backgroundColor: '#FFEAD3' },
-  heading: { flex: 1, minWidth: 0 },
+  header: { gap: spacing.sm, padding: 16, overflow: 'hidden', borderRadius: 26, borderWidth: 1, borderColor: '#F1D8BE', backgroundColor: '#FFEAD3' },
+  heroTop: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', zIndex: 1 },
+  heading: { minWidth: 0, zIndex: 1 },
   headerActions: { flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
   eyebrow: { color: colors.orange, marginBottom: spacing.xs, fontSize: 12, fontWeight: '800' },
-  title: { flexShrink: 1, color: colors.brown, fontSize: 24, fontWeight: '900', letterSpacing: -0.9, lineHeight: 31 },
+  title: { flexShrink: 1, color: colors.brown, fontSize: 22, fontWeight: '900', letterSpacing: -0.7, lineHeight: 29 },
   subtitle: { color: colors.brownSoft, marginTop: spacing.sm, fontSize: 14, lineHeight: 21 },
   settingsButton: { width: 46, height: 46, flexShrink: 0, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.line, borderRadius: 23, backgroundColor: colors.white },
+  winterSettings: { backgroundColor: '#14241899', borderColor: '#FFFFFF66' },
   settingsButtonPressed: { opacity: 0.78, transform: [{ scale: 0.97 }] },
   metrics: { flexDirection: 'row', gap: spacing.md },
   metric: { flex: 1, minHeight: 120 },

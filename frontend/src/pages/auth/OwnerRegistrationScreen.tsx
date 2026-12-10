@@ -55,7 +55,7 @@ export function OwnerRegistrationScreen({ navigation }: Props) {
   }, [account?.id, ownerApiMode])
 
   if (!account) {
-    return <AppScreen eyebrow="OWNER ONBOARDING" title="점주 등록 신청"><StatusView tone="locked" title="카카오 로그인이 필요합니다" description="소비자 탐색은 로그인 없이 이용할 수 있고, 점주 등록은 예시 계정으로 로그인한 뒤 진행합니다." actionLabel="카카오 로그인" onAction={() => navigation.replace('OwnerLogin', { intent: 'owner-application' })} /></AppScreen>
+    return <AppScreen eyebrow="OWNER ONBOARDING" title="점주 등록 신청"><StatusView tone="locked" title="카카오 로그인이 필요합니다" description="소비자 탐색은 로그인 없이 이용할 수 있고, 점주 등록은 로그인 후 진행합니다." actionLabel="카카오 로그인" onAction={() => navigation.replace('OwnerLogin', { intent: 'owner-application' })} /></AppScreen>
   }
 
   if (ownerApiMode === 'backend' ? hasOwnerAccess : isOwnerApproved(ownerApplicationStatus)) {
@@ -98,7 +98,7 @@ export function OwnerRegistrationScreen({ navigation }: Props) {
           setVerificationMessage('사업자 진위확인 성공. 실제 매장 관리 권한 부여는 별도 절차입니다.')
         } catch (error) {
           if (controller.signal.aborted) return
-          setVerificationMessage(error instanceof ApiClientError && error.kind === 'timeout' ? '사업자 확인 요청 시간이 초과되었습니다.' : '사업자 정보를 확인하지 못했습니다. Mock으로 전환하지 않습니다.')
+          setVerificationMessage(error instanceof ApiClientError && error.kind === 'timeout' ? '사업자 확인 요청 시간이 초과되었습니다.' : '사업자 정보를 확인하지 못했습니다. 다시 시도해 주세요.')
         } finally { if (verificationRef.current === controller) { verificationRef.current = null; setSubmitting(false) } }
       } else setStep(1)
     }
@@ -107,7 +107,7 @@ export function OwnerRegistrationScreen({ navigation }: Props) {
 
   const submit = () => {
     if (submitLockRef.current) return
-    if (ownerApiMode === 'backend') { setVerificationMessage('점주 등록·매장 권한 부여 API가 확정되지 않아 실제 신청을 접수하지 않았습니다.'); return }
+    if (ownerApiMode === 'backend') { setVerificationMessage('현재 점주 등록 신청을 접수할 수 없습니다.'); return }
     submitLockRef.current = true
     setSubmitting(true)
     submitOwnerApplication({
@@ -125,16 +125,15 @@ export function OwnerRegistrationScreen({ navigation }: Props) {
   const stepLabels = ['사업자 정보', '푸드트럭 정보', '입력 확인']
 
   return (
-    <AppScreen eyebrow="OWNER APPLICATION" title="점주 등록 신청" subtitle={ownerApiMode === 'backend' ? '사업자 진위확인과 매장 관리 권한 부여는 별도 단계입니다.' : '사업자와 푸드트럭 정보를 입력해 주세요. 현재 Mock 검증 모드입니다.'}>
+    <AppScreen eyebrow="OWNER APPLICATION" title="점주 등록 신청" subtitle={ownerApiMode === 'backend' ? '사업자 진위확인과 매장 관리 권한 부여는 별도 단계입니다.' : '사업자와 푸드트럭 정보를 입력해 주세요.'}>
       <View style={styles.progress}>{stepLabels.map((label, index) => <View key={label} style={styles.progressItem}><View style={[styles.stepCircle, index <= step && styles.stepCircleActive]}><Text style={[styles.stepNumber, index <= step && styles.stepNumberActive]}>{index + 1}</Text></View><Text style={[styles.stepLabel, index === step && styles.stepLabelActive]}>{label}</Text></View>)}</View>
 
       {step === 0 ? <AppCard style={styles.form}>
         <Text style={styles.sectionTitle}>사업자 기본 정보</Text>
-        <FormField label="대표자 이름" value={representativeName} onChangeText={setRepresentativeName} placeholder="가상 이름만 입력" error={errors.representativeName} helper={ownerApiMode === 'backend' ? '담당자가 승인한 검증용 정보만 입력해 주세요.' : '실제 개인정보가 아닌 예시 정보를 입력해 주세요.'} />
+        <FormField label="대표자 이름" value={representativeName} onChangeText={setRepresentativeName} placeholder="대표자 이름" error={errors.representativeName} helper={ownerApiMode === 'backend' ? '담당자가 승인한 검증용 정보만 입력해 주세요.' : '실제 개인정보가 아닌 예시 정보를 입력해 주세요.'} />
         <FormField label="사업자등록번호" keyboardType="number-pad" maxLength={10} value={businessNumber} onChangeText={(value) => setBusinessNumber(value.replace(/\D/g, ''))} placeholder="숫자 10자리" error={errors.businessNumber} helper={ownerApiMode === 'backend' ? '담당자가 승인한 검증용 번호만 입력해 주세요.' : `예시 번호 ${MOCK_BUSINESS_NUMBER}을 사용해 주세요. 실제 번호는 입력하지 마세요.`} />
         {ownerApiMode === 'backend' ? <FormField label="개업일자" keyboardType="number-pad" maxLength={8} value={openingDate} onChangeText={(value) => setOpeningDate(value.replace(/\D/g, ''))} placeholder="YYYYMMDD" error={errors.openingDate} helper="진위확인 요청에만 사용하며 화면 상태에 영구 저장하지 않습니다." /> : null}
-        {ownerApiMode === 'mock' ? <FormField label="상호명" value={businessName} onChangeText={setBusinessName} placeholder="가상 상호명만 입력" error={errors.businessName} helper={`예시 상호 ${MOCK_BUSINESS_NAME}만 저장합니다.`} /> : null}
-        <View style={styles.infoBox}><Text style={styles.infoTitle}>실서비스 저장 원칙</Text><Text style={styles.infoText}>사업자번호와 운영 정보는 Backend·PostgreSQL에서 암호화·권한 통제 후 저장합니다. 공개 소비자 API·로그·광고 생성 요청에는 포함하지 않습니다.</Text></View>
+        {ownerApiMode === 'mock' ? <FormField label="상호명" value={businessName} onChangeText={setBusinessName} placeholder="상호명" error={errors.businessName} helper={`예시 상호 ${MOCK_BUSINESS_NAME}만 저장합니다.`} /> : null}
       </AppCard> : null}
 
       {step === 1 ? <AppCard style={styles.form}>
@@ -143,7 +142,7 @@ export function OwnerRegistrationScreen({ navigation }: Props) {
         <View style={styles.group}><Text style={styles.label}>대표 카테고리</Text><View style={styles.chips}>{['한식', '분식', '디저트', '음료'].map((item) => <Chip key={item} label={item} selected={category === item} onPress={() => setCategory(item)} />)}</View></View>
         <FormField label="주요 영업 지역" value={operatingArea} onChangeText={setOperatingArea} placeholder="예: 서울숲·성수동 일대" error={errors.operatingArea} />
         <FormField label="푸드트럭 소개" optional multiline value={description} onChangeText={setDescription} placeholder="판매 메뉴와 트럭의 특징을 알려주세요." />
-        <View style={styles.policyBox}><Text style={styles.policyTitle}>사업자등록증 원본은 수집하지 않아요</Text><Text style={styles.policyText}>현재 팀 정책에 따라 등록증 이미지 선택·보관 기능을 제공하지 않습니다. 예외 확인 방식은 Backend·보안 계약 후 정합니다.</Text></View>
+        <View style={styles.policyBox}><Text style={styles.policyTitle}>사업자등록증 원본은 수집하지 않아요</Text><Text style={styles.policyText}>사업자등록증 사진을 제출할 필요가 없습니다.</Text></View>
       </AppCard> : null}
 
       {step === 2 ? <>

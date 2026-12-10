@@ -39,7 +39,7 @@ export function CustomerFavoritesScreen() {
           <Text style={[styles.subtitle, winter && styles.winterSubtitle]}>다시 찾고 싶은 거리의 맛을 한곳에 모았어요.</Text></View>{winter ? <TrukuIllustration mood="favorite" christmasPose="favorite" size={54} /> : null}
         </View>
         {!winter ? <View style={styles.savedTrukuBanner}><ChristmasBackdrop scene="profile" style={{opacity: 0.25}} /><ChristmasHeroTrim /><ChristmasTrim corner /><TrukuIllustration mood="favorite" christmasPose="gift" size={75} /><View style={styles.savedTrukuCopy}><Text style={styles.savedTrukuEyebrow}>{winter ? "트쿠의 겨울 추천" : "트쿠의 추천"}</Text><Text style={styles.savedTrukuTitle}>트쿠와 함께 모은 골목의 맛</Text><Text style={styles.savedTrukuSub}>좋아하는 푸드트럭을 다시 만나봐.</Text></View></View> : null}
-        <View style={styles.summaryRow}>
+        <View style={[styles.summaryRow, winter && styles.winterSummaryRow]}>
           <Text style={styles.summary}>{favoriteCount}개의 저장된 매장</Text>
 
         </View>
@@ -82,6 +82,7 @@ const styles = StyleSheet.create({
   title: { color: premiumColors.ink, marginTop: 3, fontSize: 28, fontWeight: '900', letterSpacing: -1 },
   subtitle: { color: premiumColors.inkMuted, marginTop: premiumSpacing.xs, fontSize: 12, lineHeight: 18 },
   summaryRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: premiumSpacing.sm, borderTopWidth: 1, borderTopColor: premiumColors.borderSoft },
+  winterSummaryRow: { borderTopWidth: 0, paddingTop: 0 },
   summary: { color: premiumColors.ink, fontSize: 13, fontWeight: '800' },
   mock: { color: premiumColors.inkMuted, fontSize: 8, fontWeight: '900', letterSpacing: 1 },
   list: { gap: premiumSpacing.md },

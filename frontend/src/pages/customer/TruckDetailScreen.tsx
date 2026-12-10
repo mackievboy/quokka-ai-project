@@ -86,7 +86,6 @@ function BackendTruckDetail({ navigation, storeId }: { navigation: Props['naviga
           <Pressable accessibilityRole="button" disabled={!hasCoordinates} onPress={() => void openDirections()} style={[styles.secondaryButton, !hasCoordinates && styles.disabledButton]}><MaterialCommunityIcons name="navigation-variant-outline" size={18} color={premiumColors.ink} /><Text style={styles.secondaryButtonText}>길찾기</Text></Pressable>
           <Pressable accessibilityRole="button" onPress={() => toggleFavorite(detail.id)} style={styles.primaryButton}><MaterialCommunityIcons name={liked ? 'heart' : 'heart-outline'} size={18} color={premiumColors.white} /><Text style={styles.primaryButtonText}>{liked ? '찜 해제' : '찜하기'}</Text></Pressable>
         </View>
-        <Text style={styles.mockNotice}>공개 Backend가 전달한 정보만 표시합니다.</Text>
       </View>
     </ScrollView>
   </SafeAreaView>

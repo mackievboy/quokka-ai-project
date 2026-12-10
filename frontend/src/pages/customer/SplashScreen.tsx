@@ -1,4 +1,4 @@
-import { ChristmasBackdrop, ChristmasHeroTrim } from '../../components/ChristmasBackdrop'
+import { ChristmasHeroTrim } from '../../components/ChristmasBackdrop'
 import { useSeasonalTheme } from '../../features/seasonal/SeasonalTheme'
 import { ChristmasTrim } from '../../components/ChristmasTrim'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
@@ -17,17 +17,25 @@ type Props = NativeStackScreenProps<RootStackParamList, 'Splash'>
 
 export function SplashScreen({ navigation }: Props) {
   const focused = useIsFocused()
-  const winter = useSeasonalTheme().season === 'christmas'
-  const { hasCompletedOnboarding } = useAppState()
+  const { startupReady, hasCompletedOnboarding } = useAppState()
   useEffect(() => {
-    const timer = setTimeout(() => { if (navigation.isFocused()) navigation.replace((hasCompletedOnboarding && !(__DEV__ && process.env.EXPO_PUBLIC_FORCE_ONBOARDING === '1')) ? 'CustomerTabs' : 'Onboarding') }, 1100)
+    if (!startupReady || !focused) return
+    const timer = setTimeout(() => {
+      if (navigation.isFocused()) navigation.replace(hasCompletedOnboarding && !(__DEV__ && process.env.EXPO_PUBLIC_FORCE_ONBOARDING === '1') ? 'CustomerTabs' : 'Onboarding')
+    }, 1100)
     return () => clearTimeout(timer)
-  }, [hasCompletedOnboarding, navigation])
+  }, [startupReady, focused, hasCompletedOnboarding, navigation])
+  return <SplashVisual />
+}
+
+export function SplashVisual() {
+  const focused = useIsFocused()
+  const winter = useSeasonalTheme().season === 'christmas'
 
   return (
     <View style={styles.screen}>
-      {focused ? <StatusBar style={winter ? "light" : "dark"} /> : null}
-      <ChristmasBackdrop scene="splash" shade={0.65} /><ChristmasHeroTrim />
+      {focused ? <StatusBar style="dark" /> : null}
+      <ChristmasHeroTrim />
       <ChristmasTrim /><TrukuIllustration mood="hello" size={210} />
       <View style={styles.brandRow}><MaterialCommunityIcons name="truck" size={32} color={colors.orange} /><Text style={[styles.brand, winter && styles.winterText]}>트럭세권</Text></View>
       <Text style={[styles.brandAccent, winter && styles.winterGold]}>{winter ? 'TRUCKSEKWON · CHRISTMAS 2026' : 'TRUCKSEKWON'}</Text>
@@ -38,8 +46,8 @@ export function SplashScreen({ navigation }: Props) {
 }
 
 const styles = StyleSheet.create({
-  winterText: { color: '#FFFDF8', textAlign: 'center' },
-  winterGold: { color: '#F3D49A' },
+  winterText: { color: '#244C3B', textAlign: 'center' },
+  winterGold: { color: '#A45B39' },
   screen: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32, backgroundColor: '#FFF7ED' },
   brandRow: { flexDirection: 'row', alignItems: 'center', gap: 9, marginTop: 6 },
   brand: { color: colors.brown, fontSize: 31, lineHeight: 38, fontWeight: '900', letterSpacing: -1.2 },
