@@ -6,11 +6,19 @@ Meta로 나갈 요청의 순서·내용과 응답 처리를 확인한다. 요청
 """
 
 import traceback
+from datetime import datetime
 from urllib.parse import parse_qs
 
 import httpx2
 import pytest
 
+from app.generators.caption import (
+    CaptionError,
+    CarouselPost,
+    PostStore,
+    build_single_caption,
+    carousel_caption_builder,
+)
 from app.publishing.instagram import (
     IMAGE_REJECTION_SUBCODES,
     CarouselImageFailure,
@@ -28,6 +36,7 @@ from app.publishing.instagram import (
     PublishResult,
     PublishUncertainError,
 )
+from app.schemas import KST
 
 TOKEN = "FAKE_TOKEN_MUST_NOT_LEAK"
 USER = "17840000000000001"
@@ -721,3 +730,70 @@ def test_대조는_상태만_조회하고_PUBLISHED가_아니면_실패로_단�
     assert result == PublishReconciliation(container_id="300", status_code=code)
     assert result.published is published
     assert meta.calls() == [("GET", "/300?fields=status_code")]  # 게시 요청 없음
+
+
+# ---- 4단계: 사진을 뺀 뒤 그 사진들에 맞춘 게시글 (게시글 함수) ----
+
+
+def store_post(i: int, tags: int = 3) -> CarouselPost:
+    store = PostStore(
+        f"가게{i}", f"장소{i}", datetime(2026, 12, 16, 17, tzinfo=KST), datetime(2026, 12, 16, 22, tzinfo=KST)
+    )
+    return CarouselPost(
+        store=store, short_post=f"짧은 글{i}", post=f"가게{i} 게시글", hashtags=tuple(f"#태그{i}{n}" for n in range(tags))
+    )
+
+
+def test_게시글_함수는_사진을_뺀_뒤_남은_사진_위치로_한_번_부른다() -> None:
+    calls: list[tuple[int, ...]] = []
+
+    def caption(included: tuple[int, ...]) -> str:
+        calls.append(included)
+        return f"포함 {included}"
+
+    meta = FakeMeta(
+        ok_id("201"), meta_error(400, 36003, 2207009), ok_id("203"),
+        status("FINISHED"), status("FINISHED"),
+        ok_id("300"), status("FINISHED"), ok_id("999"),
+    )
+    meta.client().post_carousel(URLS, caption)
+    assert calls == [(0, 2)]
+    assert meta.form(5) == {"media_type": "CAROUSEL", "children": "201,203", "caption": "포함 (0, 2)"}
+
+
+def test_빠진_사진의_가게는_Meta로_보내는_게시글에도_없다() -> None:
+    meta = FakeMeta(
+        ok_id("201"), ok_id("202"), ok_id("203"),
+        status("FINISHED"), status("ERROR"), status("FINISHED"),
+        ok_id("300"), status("FINISHED"), ok_id("999"),
+    )
+    meta.client().post_carousel(URLS, carousel_caption_builder([store_post(i) for i in range(3)], "마포구"))
+    sent = meta.form(6)["caption"]
+    assert "가게0" in sent and "가게2" in sent
+    assert "가게1" not in sent and "짧은 글1" not in sent
+
+
+def test_한_장만_남으면_그_가게_1곳_글로_보낸다() -> None:
+    posts = [store_post(0), store_post(1)]
+    meta = FakeMeta(
+        meta_error(400, 9004, 2207052), ok_id("202"),
+        status("FINISHED"),
+        ok_id("400"), status("FINISHED"), ok_id("999"),
+    )
+    result = meta.client().post_carousel(URLS[:2], carousel_caption_builder(posts, "마포구"))
+    assert result.single_image_fallback and result.included_indexes == (1,)
+    assert meta.form(3) == {
+        "image_url": URLS[1],
+        "caption": build_single_caption("가게1 게시글", posts[1].store, posts[1].hashtags),
+    }
+
+
+def test_한_장만_남았는데_그_가게_글이_한도를_넘으면_게시_요청을_보내지_않는다() -> None:
+    posts = [store_post(0, tags=6), store_post(1)]  # 0번 가게 해시태그 6개: 혼자 올리면 5개 한도를 넘는다
+    build = carousel_caption_builder(posts, "마포구")  # 둘을 묶은 글은 지역 해시태그 4개라 통과
+    meta = FakeMeta(ok_id("201"), meta_error(400, 9004, 2207052), status("FINISHED"))
+    with pytest.raises(CaptionError) as info:
+        meta.client().post_carousel(URLS[:2], build)
+    assert [issue.code for issue in info.value.issues] == ["too_many_hashtags"]
+    assert len(meta.requests) == 3  # 사진 2장 만들기·상태 확인뿐. 단일 컨테이너·게시 요청 없음
+    assert publish_count(meta) == 0

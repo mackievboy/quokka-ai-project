@@ -7,6 +7,7 @@ import pytest
 
 from app.publishing.checks import (
     CAPTION_MAX,
+    HASHTAGS_MAX,
     IMAGE_MAX_BYTES,
     check_caption,
     check_image,
@@ -107,7 +108,7 @@ def test_https가_아니거나_계정_정보가_있으면_문제(url: str) -> No
 
 
 def test_게시글_한도_안이면_통과() -> None:
-    caption = "오늘 영업합니다 " + " ".join(f"#태그{i}" for i in range(30)) + " @truck_a"
+    caption = "오늘 영업합니다 " + " ".join(f"#태그{i}" for i in range(5)) + " @truck_a"
     assert check_caption(caption) == []
 
 
@@ -116,9 +117,11 @@ def test_게시글_길이() -> None:
     assert codes(check_caption("가" * (CAPTION_MAX + 1))) == ["caption_too_long"]
 
 
-def test_해시태그_31개는_문제() -> None:
-    caption = " ".join(f"#붕어{i}" for i in range(31))
-    assert codes(check_caption(caption)) == ["too_many_hashtags"]
+def test_해시태그는_게시물_하나에_5개까지() -> None:
+    """Instagram 2025-12 변경: 게시물·릴스·캐러셀 모두 5개 (Meta API 문서는 아직 30개)."""
+    assert HASHTAGS_MAX == 5
+    assert check_caption(" ".join(f"#붕어{i}" for i in range(5))) == []
+    assert codes(check_caption(" ".join(f"#붕어{i}" for i in range(6)))) == ["too_many_hashtags"]
 
 
 def test_글_안의_샵과_이메일은_세지_않는다() -> None:
@@ -132,5 +135,5 @@ def test_at태그_21개는_문제() -> None:
 
 
 def test_여러_문제는_모두_알려준다() -> None:
-    caption = "가" * CAPTION_MAX + " " + " ".join(f"#t{i}" for i in range(31))
+    caption = "가" * CAPTION_MAX + " " + " ".join(f"#t{i}" for i in range(6))
     assert codes(check_caption(caption)) == ["caption_too_long", "too_many_hashtags"]

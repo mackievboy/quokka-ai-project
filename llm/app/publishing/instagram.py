@@ -2,6 +2,7 @@
 
 1단계: Meta Graph API로 사진 1장 게시와 캐러셀 게시를 실제로 수행한다.
 2단계: 남은 게시 한도 조회(get_publishing_limit).
+4단계: 캐러셀 게시글을 사진을 뺀 뒤 최종 포함 사진에 맞춰 만들 수 있게 게시글 함수(CaptionBuilder)를 받는다.
 5단계: 캐러셀에서 사진 탓으로 준비되지 않은 이미지만 빼고 다시 묶으며, 게시 결과 불명은 상태 조회로 대조한다.
 
 흐름 (Meta 문서 2026-12-09 확인, Graph API v27.0)
@@ -67,6 +68,9 @@ READ_TIMEOUT_SECONDS = 60.0
 # 캐러셀 사진 수. Meta 문서끼리 최대 10장/20장으로 어긋나서 작은 쪽(10장)을 쓴다.
 CAROUSEL_MIN = 2
 CAROUSEL_MAX = 10
+
+# 캐러셀 게시글을 최종 포함 이미지 위치(받은 순서)로 만드는 함수. 4단계 caption.carousel_caption_builder가 만든다.
+CaptionBuilder = Callable[[tuple[int, ...]], str]
 
 # 사진 컨테이너 만들기에서 "이 사진 때문"이라고 Meta가 알려 주는 거절 (오류 하위 코드, HTTP 400).
 # 여기 없는 거절(토큰·권한·한도·계정 제한·일시 장애·처음 보는 코드)은 사진 탓으로 보지 않는다.
@@ -354,15 +358,18 @@ class InstagramClient:
         self.wait_until_ready(container_id, deadline=deadline)
         return self.publish(container_id, deadline=deadline)
 
-    def post_carousel(self, image_urls: Sequence[str], caption: str) -> PublishResult:
+    def post_carousel(self, image_urls: Sequence[str], caption: "str | CaptionBuilder") -> PublishResult:
         """사진 2~10장을 묶어 게시한다. 사진 탓으로 준비되지 않은 사진은 빼고 결과에 적는다(모듈 설명의 5단계 기준)."""
         return self.post_carousel_with_partial_failures(image_urls, caption)
 
     def post_carousel_with_partial_failures(
-        self, image_urls: Sequence[str], caption: str
+        self, image_urls: Sequence[str], caption: "str | CaptionBuilder"
     ) -> PublishResult:
         """사진 탓으로 실패한 이미지를 빼고 다시 묶고, 1장만 남으면 단일 게시로 바꾼다.
 
+        - caption: 게시글 그대로, 또는 '최종 포함 이미지 위치 → 게시글' 함수(4단계 caption.carousel_caption_builder).
+          함수면 사진을 뺀 뒤에 불러서, 빠진 사진의 가게가 글에 남지 않는다. 함수가 오류를 내면 묶음·게시 요청을
+          보내지 않는다(올라간 것 없음).
         - 사진 탓이 아닌 실패는 남은 요청을 보내지 않고 원래 오류를 그대로 낸다(올라간 것 없음).
         - 모든 사진이 사진 탓으로 빠지면 CarouselPreparationError (failures에 위치별 이유).
         - 게시 요청이 불명확하면 PublishUncertainError에 포함·제외 이미지를 담아 낸다. 다시 게시하지 않는다.
@@ -423,13 +430,14 @@ class InstagramClient:
         prepared.sort(key=lambda item: item[0])  # 처리가 끝난 순서가 아니라 받은 순서대로 묶는다
         included = tuple(index for index, _, _ in prepared)
         single = len(prepared) == 1
+        text = caption(included) if callable(caption) else caption  # 최종 포함 사진에 맞춘 게시글
         if single:
             # 캐러셀 사진 컨테이너는 혼자 게시할 수 없고 게시글도 붙일 수 없어, 그 사진으로 새로 만든다
             _, url, _ = prepared[0]
-            container_id = self.create_image_container(url, caption=caption, deadline=deadline)
+            container_id = self.create_image_container(url, caption=text, deadline=deadline)
         else:
             children = [child for _, _, child in prepared]
-            container_id = self.create_carousel_container(children, caption, deadline=deadline)
+            container_id = self.create_carousel_container(children, text, deadline=deadline)
         self.wait_until_ready(container_id, deadline=deadline)
         try:
             result = self.publish(container_id, deadline=deadline)

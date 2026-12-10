@@ -103,14 +103,21 @@ def _format_day(moment: datetime) -> str:
     return f"{moment.month}월 {moment.day}일({WEEKDAYS[moment.weekday()]})"
 
 
-def _format_hours(today: TodayBusiness) -> str:
-    # 예: 11월 27일(금) 17:00~22:00
-    #     자정을 넘으면 11월 27일(금) 22:00 ~ 11월 28일(토) 02:00
-    start = today.start_at.astimezone(KST)
-    end = today.end_at.astimezone(KST)
+def format_business_hours(start_at: datetime, end_at: datetime) -> str:
+    """영업 시간 표기 (한국 시간). 프롬프트와 인스타 게시글(caption.py)이 같은 모양을 쓴다.
+
+    예: 11월 27일(금) 17:00~22:00
+        자정을 넘으면 11월 27일(금) 22:00 ~ 11월 28일(토) 02:00
+    """
+    start = start_at.astimezone(KST)
+    end = end_at.astimezone(KST)
     if start.date() == end.date():
         return f"{_format_day(start)} {start:%H:%M}~{end:%H:%M}"
     return f"{_format_day(start)} {start:%H:%M} ~ {_format_day(end)} {end:%H:%M}"
+
+
+def _format_hours(today: TodayBusiness) -> str:
+    return format_business_hours(today.start_at, today.end_at)
 
 
 def render_prompts(request: AdRequest) -> Prompts:
