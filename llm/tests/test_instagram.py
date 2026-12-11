@@ -1352,3 +1352,90 @@ def test_대조도_계정이_다르면_조회하지_않는다() -> None:
         publisher(meta).reconcile("300", account_id="1")
     assert info.value.code == "ACCOUNT_MISMATCH"
     assert meta.requests == []
+
+# ---- #75 Backend 리뷰 반영: 보낸 뒤 스트림 오류, 끝 시각을 넘긴 준비 성공 ----
+
+
+class _BrokenStream(httpx2.SyncByteStream):
+    """응답 본문을 읽는 순간 (원하면 감시 타이머를 울리고) 스트림 오류를 낸다. 요청은 이미 보낸 뒤다."""
+
+    def __init__(self, fire_timer: bool) -> None:
+        self.fire_timer = fire_timer
+
+    def __iter__(self):
+        if self.fire_timer:
+            FakeTimer.made[0].fire()
+        raise httpx2.StreamClosed()
+
+
+@pytest.mark.parametrize("fire_timer", [True, False], ids=["타이머가 울린 뒤", "타이머 없이"])
+def test_게시_요청을_보낸_뒤_응답_스트림_오류는_uncertain이다(fire_timer: bool) -> None:
+    meta = FakeMeta(status("FINISHED"), httpx2.Response(200, stream=_BrokenStream(fire_timer)))
+    outcome = publisher(meta).publish_prepared("300", account_id=USER)
+    assert outcome.result == "uncertain"
+    assert outcome.media_publish_sent is True
+    assert publish_count(meta) == 1
+
+
+def test_게시_전에_타이머가_연결을_닫았으면_보내지_않은_것이다() -> None:
+    """남은 시간 확인을 지난 직후, 보내기 전에 타이머가 연결을 닫음: httpx2가 보내기 전에 RuntimeError를 낸다."""
+    meta = FakeMeta(status("FINISHED"))
+    client = publisher(meta)
+    real_timeout = client._timeout
+
+    def timeout_then_timer_rings(step, deadline, container_id):
+        result = real_timeout(step, deadline, container_id)
+        if step == "게시":
+            FakeTimer.made[0].fire()
+        return result
+
+    client._timeout = timeout_then_timer_rings  # type: ignore[method-assign]
+    with pytest.raises(PublishNotSentError) as info:
+        client.publish_prepared("300", account_id=USER)
+    assert info.value.code == "META_UNAVAILABLE"
+    assert publish_count(meta) == 0
+
+
+def test_상태_조회_응답_스트림_오류는_연결_실패로_본다() -> None:
+    meta = FakeMeta(httpx2.Response(200, stream=_BrokenStream(False)))
+    with pytest.raises(InstagramNetworkError):
+        meta.client().get_status("300")
+
+
+def test_준비_마지막_응답과_타이머가_겹치면_성공으로_답하지_않는다() -> None:
+    def finished_while_timer_rings() -> tuple[int, dict]:
+        FakeTimer.made[0].fire()  # 마지막 FINISHED 응답이 오는 순간 끝 시각이 된다
+        return status("FINISHED")
+
+    meta = FakeMeta(ok_id("400"), finished_while_timer_rings)
+    with pytest.raises(DeadlineExceededError) as info:
+        prepare(preparer(meta), URLS[:1])
+    assert info.value.step == "준비 마감"
+    assert info.value.container_id == "400"
+    assert publish_count(meta) == 0
+    assert info.value.execution_finished_at is not None
+
+
+def test_준비가_끝_시각을_넘겨_끝나면_타이머가_안_울려도_성공으로_답하지_않는다() -> None:
+    meta = FakeMeta(ok_id("400"), status("FINISHED"))
+
+    def late_finished() -> tuple[int, dict]:
+        meta.now = 961  # 가짜 타이머는 울리지 않았지만 시계는 끝 시각(960초)을 넘었다
+        return status("FINISHED")
+
+    meta.replies[1] = late_finished
+    with pytest.raises(DeadlineExceededError) as info:
+        prepare(preparer(meta), URLS[:1])
+    assert info.value.execution_finished_at == START + timedelta(seconds=961)
+
+
+def test_준비가_끝_시각에_딱_맞춰_끝나면_성공이다() -> None:
+    meta = FakeMeta(ok_id("400"), status("FINISHED"))
+
+    def finished_on_time() -> tuple[int, dict]:
+        meta.now = 960
+        return status("FINISHED")
+
+    meta.replies[1] = finished_on_time
+    result = prepare(preparer(meta), URLS[:1])
+    assert result.execution_finished_at == DEADLINE
