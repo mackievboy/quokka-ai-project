@@ -51,3 +51,49 @@ class FakeAdClient:
         if self.error is not None:
             raise self.error
         return ClientReply(text=self.text, model="fake", input_tokens=0, output_tokens=0)
+
+
+# BriefDraft 모양에 맞는 예시 기획서 초안 (꿀떡트럭 예시 입력 기준)
+SAMPLE_BRIEF_DRAFT = {
+    "product": "국내산 쌀떡에 불닭 양념과 치즈를 듬뿍 올린 떡볶이입니다.",
+    "unique": [{"text": "떡볶이 떡으로 국내산 쌀떡을 쓴다.", "basis": "묘사"}],
+    "owner_appeals": [{"text": "쌀떡의 말랑하고 쫄깃한 식감", "basis": "묘사"}],
+    "food_appeals": [{"text": "매운 불닭 양념을 고소한 치즈가 부드럽게 감싸는 맛", "basis": "음식 이해"}],
+    "hero_appeal": "매운 불닭 양념을 고소한 치즈가 부드럽게 감싸는 맛",
+    "visual_appeals": [
+        {"text": "떡을 들어 올릴 때 길게 늘어나는 치즈", "shows": "치즈의 고소하고 부드러운 맛", "basis": "묘사"}
+    ],
+    "mood": {"ko": "매콤함을 치즈가 감싸는 포근함", "en": "cozy, spicy"},
+}
+
+
+class FakeStructuredClient:
+    """두 단계 흐름용 가짜 클라이언트. 정해 둔 JSON 글을 돌려주거나 정해 둔 에러를 낸다.
+
+    calls에 받은 프롬프트(StructuredPrompts)를 쌓아 두어, 무엇이 전달됐는지 확인할 수 있다.
+    """
+
+    def __init__(self, text: str | None = None, *, error: Exception | None = None) -> None:
+        self.text = json.dumps(SAMPLE_BRIEF_DRAFT, ensure_ascii=False) if text is None else text
+        self.error = error
+        self.calls: list = []
+
+    def complete(self, prompts) -> ClientReply:
+        self.calls.append(prompts)
+        if self.error is not None:
+            raise self.error
+        return ClientReply(text=self.text, model="fake", input_tokens=0, output_tokens=0)
+
+
+class ScriptedStructuredClient:
+    """호출마다 차례로 다른 JSON 글을 돌려주는 가짜 클라이언트 (게시글: 생성 → 심사 → 편집)."""
+
+    def __init__(self, texts: list[str]) -> None:
+        self.texts = list(texts)
+        self.calls: list = []
+
+    def complete(self, prompts) -> ClientReply:
+        self.calls.append(prompts)
+        if not self.texts:
+            raise AssertionError("준비한 응답보다 호출이 많습니다")
+        return ClientReply(text=self.texts.pop(0), model="fake", input_tokens=10, output_tokens=5)

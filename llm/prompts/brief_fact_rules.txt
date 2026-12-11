@@ -1,0 +1,5 @@
+맛, 식감, 가게 특징은 unique_features, owner_appeals, food_appeals에 적힌 것만 사실로 쓴다.
+메뉴 이름과 가격은 menu_board에 적힌 그대로만 쓴다.
+입력에 없는 재료, 토핑, 원산지, 만드는 방식, 양, 크기, 효능, 인기, 순위는 쓰지 않는다.
+today.promotion이 null이면 할인·이벤트·혜택을 쓰지 않는다.
+장소와 시간은 today에 적힌 그대로만 쓴다.
