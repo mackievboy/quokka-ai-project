@@ -164,11 +164,11 @@ export function OwnerRegistrationScreen({ navigation }: Props) {
         <FormField label="대표자 이름" value={representativeName} onChangeText={setRepresentativeName} placeholder="대표자 이름" error={errors.representativeName} helper={ownerApiMode === 'backend' ? '담당자가 승인한 검증용 정보만 입력해 주세요.' : '실제 개인정보가 아닌 예시 정보를 입력해 주세요.'} />
         <FormField label="사업자등록번호" keyboardType="number-pad" maxLength={10} value={businessNumber} onChangeText={(value) => setBusinessNumber(value.replace(/\D/g, ''))} placeholder="숫자 10자리" error={errors.businessNumber} helper={ownerApiMode === 'backend' ? '담당자가 승인한 검증용 번호만 입력해 주세요.' : `예시 번호 ${MOCK_BUSINESS_NUMBER}을 사용해 주세요. 실제 번호는 입력하지 마세요.`} />
         {ownerApiMode === 'backend' ? <FormField label="개업일자" keyboardType="number-pad" maxLength={8} value={openingDate} onChangeText={(value) => setOpeningDate(value.replace(/\D/g, ''))} placeholder="YYYYMMDD" error={errors.openingDate} helper="진위확인 요청에만 사용하며 화면 상태에 영구 저장하지 않습니다." /> : null}
-        {ownerApiMode === 'mock' ? <FormField label="상호명" value={businessName} onChangeText={setBusinessName} placeholder="상호명" error={errors.businessName} helper={`예시 상호 ${MOCK_BUSINESS_NAME}만 저장합니다.`} /> : null}
       </AppCard> : null}
 
       {step === 1 ? <AppCard style={styles.form}>
         <Text style={styles.sectionTitle}>푸드트럭 정보</Text>
+        <FormField label="상호명" value={businessName} onChangeText={setBusinessName} placeholder="예: 트루 푸드트럭" error={errors.businessName} helper={ownerApiMode === 'mock' ? `예시 상호 ${MOCK_BUSINESS_NAME}만 저장합니다.` : '관리할 매장의 상호명을 입력해 주세요.'} />
         <FormField label="푸드트럭 이름" value={truckName} onChangeText={setTruckName} placeholder="예: 행복 붕어빵 트럭" error={errors.truckName} />
         <View style={styles.group}><Text style={styles.label}>대표 카테고리</Text><View style={styles.chips}>{['한식', '분식', '디저트', '음료'].map((item) => <Chip key={item} label={item} selected={category === item} onPress={() => setCategory(item)} />)}</View></View>
         <FormField label="주요 영업 지역" value={operatingArea} onChangeText={setOperatingArea} placeholder="예: 서울숲·성수동 일대" error={errors.operatingArea} />
@@ -180,7 +180,7 @@ export function OwnerRegistrationScreen({ navigation }: Props) {
         <AppCard style={styles.review}>
           <Text style={styles.sectionTitle}>신청 정보를 확인해 주세요</Text>
           {[
-            ['대표자', '검증 완료 · 입력값 미보관'],
+            ['대표자', ownerApiMode === 'backend' ? '검증 완료 · 입력값 미보관' : '예시 정보 · Mock'],
             ['사업자등록번호', `${maskBusinessNumber(businessNumber)} · 검증 입력`],
             ['상호명', businessName],
             ['푸드트럭', truckName],

@@ -17,6 +17,7 @@
     "test:premium-consumer-ui": "node scripts/validate-premium-consumer-ui.cjs",
     "test:owner-api-integration": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/validate-owner-api-integration.cjs",
     "test:owner-registration-backend": "node scripts/validate-owner-registration-backend.cjs",
+    "test:map-runtime": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/validate-map-runtime.cjs",
     "test:auth-integration": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/validate-auth-integration.cjs",
     "doctor": "npx expo-doctor",
     "export:android": "expo export --platform android --output-dir dist/android"
