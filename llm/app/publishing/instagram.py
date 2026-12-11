@@ -31,15 +31,21 @@
 - 클라이언트가 직접 만든 HTTP 연결은 close() 또는 with 문으로 닫는다. 밖에서 넘긴 연결은 넘긴 쪽이 닫는다.
   닫기 실패는 InstagramCloseError다. with 블록 안에서 이미 오류가 났으면 그 오류를 덮지 않는다.
 
-캐러셀에서 이미지를 빼는 기준 (5단계, Meta 오류 코드·IG Container 문서 2026-12-10 확인)
-- 빼는 것은 그 사진 때문이라고 볼 수 있는 경우만이다.
-  · 사진 컨테이너 만들기를 Meta가 이미지 문제로 거절: HTTP 400이고 (code, subcode) 짝이 문서와 같을 때
-    (IMAGE_REJECTIONS). 일시 장애 표시(is_transient=true)가 붙은 거절은 다시 하면 될 수도 있어 빼지 않는다.
-  · 사진 컨테이너 상태가 ERROR
-  · 다른 사진은 FINISHED인데 이 사진만 max_wait가 지나도록 IN_PROGRESS
-- 그 밖의 실패는 사진 탓이 아니다: 토큰·권한·호출 한도·게시 한도·계정 제한·Meta 일시 장애·네트워크·
+캐러셀에서 이미지를 빼는 기준 (#74 4·5절 합의, Meta 오류 코드 문서 2026-12-11 확인)
+- 빼는 것은 사진 내용 문제가 Meta code로 확인된 경우 하나다.
+  · 사진 컨테이너 만들기를 Meta가 사진 내용 문제(크기·형식·비율·종류)로 거절: HTTP 400이고 (code, subcode)
+    짝이 문서와 같을 때(IMAGE_REJECTIONS). 일시 장애 표시(is_transient=true)가 붙은 거절은 빼지 않는다.
+- 다음은 사진 탓인지 알 수 없으므로 빼지 않고 준비 전체를 멈춘다(PreparationStoppedError, 문제 사진 위치를 담음).
+  · Meta가 사진을 가져오지 못함(IMAGE_FETCH_FAILURES): IMAGE_FETCH_FAILED. 주소 만료·전달 문제일 수 있다.
+  · 사진 컨테이너 상태가 ERROR(원인 code 없음): IMAGE_CONTAINER_FAILED
+  · 다른 사진은 FINISHED인데 이 사진만 max_wait가 지나도록 IN_PROGRESS: CONTAINER_NOT_READY
+- 그 밖의 실패도 사진 탓이 아니다: 토큰·권한·호출 한도·게시 한도·계정 제한·Meta 일시 장애·네트워크·
   상태 조회 실패·처음 보는 상태값·준비된 사진 없이 시간 초과·전체 마감.
   이때는 남은 요청을 보내지 않고 원래 오류를 그대로 낸다. 게시 요청 전이라 올라간 것은 없다.
+
+게시 요청 거절로 보는 code (#74 4절, 6단계 제안 — Backend 확인 필요)
+- PUBLISH_LIMIT_REJECTIONS → PUBLISH_LIMIT_REACHED, PUBLISH_REJECTIONS → PUBLISH_REJECTED (publish_rejection_code).
+  HTTP 400·일시 장애 표시 없음·짝 일치일 때만이다. 나머지 거절·5xx·처음 보는 code는 결과 불명이다.
 - 묶는 순서는 받은 순서 그대로다. Meta 처리 속도에 따라 바뀌지 않는다.
 - 한 장만 남으면 그 사진으로 단일 게시 컨테이너를 새로 만든다(캐러셀 사진 컨테이너는 혼자 게시할 수 없다).
 - 게시글은 사진을 뺀 뒤 최종 포함 사진 위치로 글 함수를 불러 만든다(4단계). 빠진 사진의 가게 글은 남지 않는다.
@@ -83,11 +89,36 @@ CaptionBuilder = Callable[[tuple[int, ...]], str]
 # 계정 제한·일시 장애·처음 보는 코드)은 사진 탓으로 보지 않는다.
 IMAGE_REJECTIONS = frozenset(
     {
-        (9004, 2207052),  # 주소에서 미디어를 받지 못함 (주소가 틀렸거나 공개되지 않음)
         (36000, 2207004),  # 이미지가 너무 큼 (8MiB)
         (36001, 2207005),  # 지원하지 않는 이미지 형식
         (36003, 2207009),  # 가로:세로 비율이 4:5 ~ 1.91:1 밖
         (100, 2207023),  # 미디어 종류를 알 수 없음
+    }
+)
+
+# 사진 컨테이너 만들기에서 Meta가 사진을 가져오지 못했다는 거절 (HTTP 400 + 짝). 주소 만료·전달 문제일 수 있어
+# 사진 탓으로 단정하지 않는다. 그 사진을 빼지 않고 준비 전체를 멈춘다(IMAGE_FETCH_FAILED, #74 4·5절).
+# 일시 장애 표시가 있어도 멈춘다(멈추는 쪽이 안전하다).
+IMAGE_FETCH_FAILURES = frozenset(
+    {
+        (9004, 2207052),  # 주소에서 미디어를 받지 못함 (주소가 틀렸거나 공개되지 않음)
+        (24, 2207006),  # 미디어를 찾지 못함 (권한·토큰 문제일 수도 있음)
+        (-2, 2207003),  # 미디어 내려받기 시간 초과
+    }
+)
+
+# 최종 컨테이너 만들기에서 게시글이 너무 길다는 거절 (2,200자·해시태그·@태그). CAPTION_INVALID로 돌려준다.
+CAPTION_REJECTIONS = frozenset({(36004, 2207010)})
+
+# 게시 요청(media_publish)에 대한 거절 중 '올라가지 않았다'가 Meta 문서로 확인되는 것만 (HTTP 400 + 짝,
+# 일시 장애 표시 없음). 여기 없는 code는 모두 결과 불명으로 본다(#74 4절 '게시 거절은 좁게 본다').
+PUBLISH_LIMIT_REJECTIONS = frozenset({(9, 2207042)})  # 하루 게시 한도 초과 → PUBLISH_LIMIT_REACHED
+PUBLISH_REJECTIONS = frozenset(  # → PUBLISH_REJECTED
+    {
+        (4, 2207051),  # 스팸으로 판단돼 게시가 막힘
+        (25, 2207050),  # 인스타 계정 제한
+        (9007, 2207027),  # 컨테이너가 아직 게시할 수 있는 상태가 아님
+        (-2, 2207020),  # 컨테이너 만료
     }
 )
 
@@ -185,6 +216,33 @@ class PublishUncertainError(InstagramError):
         self.single_image_fallback = single_image_fallback
 
 
+class PreparationStoppedError(InstagramError):
+    """특정 사진 때문에 준비 전체를 멈춤. 그 사진을 빼지 않는다(#74 4·5절). 게시 요청 전이라 올라간 것은 없다.
+
+    code
+      IMAGE_FETCH_FAILED      Meta가 사진을 가져오지 못함 (IMAGE_FETCH_FAILURES). http_status·meta_code·meta_subcode를 담는다
+      IMAGE_CONTAINER_FAILED  사진 컨테이너가 원인 code 없이 ERROR가 됨
+      CONTAINER_NOT_READY     다른 사진은 준비됐는데 이 사진들만 max_wait가 지나도록 처리 중
+    indexes: 문제 사진의 위치 (받은 순서, 0부터). 원인은 Backend가 판단한다.
+    """
+
+    def __init__(
+        self,
+        code: str,
+        indexes: tuple[int, ...],
+        *,
+        http_status: int | None = None,
+        meta_code: int | None = None,
+        meta_subcode: int | None = None,
+    ) -> None:
+        super().__init__(f"{code}: 사진 {', '.join(map(str, indexes))} 때문에 준비를 멈췄습니다")
+        self.code = code
+        self.indexes = indexes
+        self.http_status = http_status
+        self.meta_code = meta_code
+        self.meta_subcode = meta_subcode
+
+
 class CarouselPreparationError(InstagramError):
     """캐러셀에 쓸 이미지를 준비하지 못해 게시하지 않음."""
 
@@ -268,9 +326,9 @@ class CarouselImageFailure:
     """캐러셀에서 뺀 이미지 하나.
 
     reason
-      image_rejected          사진 컨테이너 만들기를 Meta가 이미지 문제로 거절 (http_status·meta_code·meta_subcode)
-      container_error         사진 컨테이너 상태가 ERROR
-      container_wait_timeout  다른 사진은 준비됐는데 이 사진만 max_wait 동안 처리 중
+      image_rejected  사진 컨테이너 만들기를 Meta가 사진 내용 문제로 거절 (http_status·meta_code·meta_subcode)
+    사진을 빼는 경우는 이것 하나다. 사진을 가져오지 못함·ERROR 상태·이 사진만 늦음은 빼지 않고
+    준비 전체를 멈춘다(PreparationStoppedError, #74 4·5절).
     """
 
     index: int
@@ -397,6 +455,15 @@ class InstagramClient:
             try:
                 child = self.create_image_container(url, carousel_item=True, deadline=deadline)
             except InstagramApiError as error:
+                if _is_fetch_failure(error):
+                    # 사진을 가져오지 못함: 주소·전달 문제일 수 있어 빼지 않고 준비 전체를 멈춘다
+                    raise PreparationStoppedError(
+                        "IMAGE_FETCH_FAILED",
+                        (index,),
+                        http_status=error.http_status,
+                        meta_code=error.code,
+                        meta_subcode=error.subcode,
+                    ) from None
                 if not _is_image_rejection(error):
                     raise  # 토큰·권한·한도·일시 장애 등: 남은 사진도 같은 이유로 실패하므로 여기서 멈춘다
                 failures.append(
@@ -421,8 +488,8 @@ class InstagramClient:
                     prepared.append((index, url, child))
                 elif status == "IN_PROGRESS":
                     still[child] = (index, url)
-                elif status == "ERROR":  # Meta가 이 사진을 처리하지 못함
-                    failures.append(CarouselImageFailure(index, "container_error"))
+                elif status == "ERROR":  # 원인 code 없이 처리 실패: 사진 탓인지 알 수 없어 준비 전체를 멈춘다
+                    raise PreparationStoppedError("IMAGE_CONTAINER_FAILED", (index,))
                 else:  # EXPIRED·PUBLISHED·처음 보는 값: 방금 만든 사진 컨테이너에서 나올 상태가 아니다
                     raise ContainerNotReadyError(child, status)
             if not still:
@@ -432,9 +499,8 @@ class InstagramClient:
             if wake > deadline or (waited_too_long and not prepared):
                 # 전체 마감이거나 준비된 사진이 하나도 없으면 사진 탓이 아니라 게시 1건의 시간 초과다
                 raise ContainerNotReadyError(next(iter(still)), "IN_PROGRESS", timed_out=True)
-            if waited_too_long:  # 다른 사진은 준비됐는데 이 사진들만 남음
-                failures.extend(CarouselImageFailure(index, "container_wait_timeout") for index, _ in still.values())
-                break
+            if waited_too_long:  # 다른 사진은 준비됐는데 이 사진들만 남음: 원인을 알 수 없어 빼지 않고 멈춘다
+                raise PreparationStoppedError("CONTAINER_NOT_READY", tuple(sorted(i for i, _ in still.values())))
             pending = still
             self._sleep(self._poll_interval)
 
@@ -691,3 +757,29 @@ def _is_image_rejection(error: InstagramApiError) -> bool:
     if error.is_transient:
         return False
     return error.http_status == 400 and (error.code, error.subcode) in IMAGE_REJECTIONS
+
+
+def _is_fetch_failure(error: InstagramApiError) -> bool:
+    """Meta가 사진을 가져오지 못했다는 거절인지 (IMAGE_FETCH_FAILURES). 일시 장애 표시와 상관없이 멈춘다."""
+    return error.http_status == 400 and (error.code, error.subcode) in IMAGE_FETCH_FAILURES
+
+
+def is_caption_rejection(error: InstagramApiError) -> bool:
+    """최종 컨테이너 만들기에서 게시글이 한도를 넘었다는 거절인지 (CAPTION_REJECTIONS → CAPTION_INVALID)."""
+    return error.http_status == 400 and (error.code, error.subcode) in CAPTION_REJECTIONS
+
+
+def publish_rejection_code(error: InstagramApiError) -> str | None:
+    """게시 요청 거절이 '올라가지 않음'으로 확인되면 우리 오류 code를, 아니면 None(결과 불명)을 돌려준다.
+
+    HTTP 400이고 일시 장애 표시가 없으며 (code, subcode) 짝이 목록에 있을 때만 거절이다.
+    짝이 다르거나 처음 보는 code·5xx·일시 장애 표시는 모두 None이다(#74 4절).
+    """
+    if error.is_transient or error.http_status != 400:
+        return None
+    pair = (error.code, error.subcode)
+    if pair in PUBLISH_LIMIT_REJECTIONS:
+        return "PUBLISH_LIMIT_REACHED"
+    if pair in PUBLISH_REJECTIONS:
+        return "PUBLISH_REJECTED"
+    return None
