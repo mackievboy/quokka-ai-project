@@ -2,6 +2,7 @@
 
 POST /generate: 입력 검사 → 광고 생성 → 규칙 검사 → 결과와 문제 목록을 돌려준다.
 요청·응답 모양은 LLM 쪽 초안이며 Backend와 shared/contracts/에서 합의한 뒤 맞춘다.
+/instagram/*: 인스타 게시 API (app/publishing/api.py, 서비스 토큰 필요). 오류 처리는 그 경로 묶음 안에서 한다.
 
 실행 (llm/에서): .venv\\Scripts\\python -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --env-file .env
 """
@@ -19,6 +20,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.generators.ad_copy import AdClient, AdGenerationError, OpenAIAdClient, generate_ad
+from app.publishing.api import router as instagram_router
 from app.schemas import (
     AdRequest,
     ErrorDetail,
@@ -149,6 +151,7 @@ class _UnexpectedErrorMiddleware:
 
 
 app.add_middleware(_UnexpectedErrorMiddleware)
+app.include_router(instagram_router)
 
 
 @app.get("/health")
