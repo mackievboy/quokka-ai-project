@@ -10,13 +10,13 @@
 
 [입력·출력 및 협의 예제](examples.json)는 파일을 다시 해석하지 않고 팀 간 바이트·필드·역할을 대조할 수 있게 구성했다. `/post` 이미지 데이터는 GitHub용 자리표시자다. 실제 SNS로 만든 2,481,455바이트 PNG 포함 요청은 로컬에서 현재 #54의 스키마로 검증했다.
 
-## LLM · 현재 Draft #54
+## LLM · X-008·009 당시의 호환 검증
 
 최종 서비스의 `/brief` 성공과 검증된 `/brief.content` 전체 전달은 필수다. `/brief` 호출이 실패하거나 HTTP 200 응답의 `issues`가 하나라도 있거나 후속 입력 검증에 실패하면 디자인 엔진 실행을 보류하고 원응답·검수 사유를 보관한다. 검증을 통과한 다섯 필드는 원래 `job_id`·실물 SHA-256과 연결한다. 기획서 원문은 유지하며 구도·조명·레이아웃·레터링 등 시각적 구현은 디자인 엔진이 결정한다. `appeal`은 상품 자체의 근거 있는 매력이고 `experience`는 구매·섭취 상황이다. `mood`의 `없음`은 지정 없음이다.
 
-`/post`의 입력은 `store`, `today`, `image:{media_type,data}`, `appeal`, `experience`다. JPEG/PNG/WebP를 사용하며 디코딩한 바이트는 최대 5 MiB다. 실제 사용한 PNG는 한도 이내였다. 초과 시 원본과 별도 JPEG/WebP를 만들고 작은 글자까지 확인한 뒤 전달하는 방안과, 확인이 어려우면 콘텐츠 단계만 보류하는 방안을 협의한다. `copy`, `concept`, `business`는 현재 요청 필드 밖이므로 버전과 채널을 붙인 별도 JSON으로 유지한다. `examples.json`의 `post_request_shape_only_do_not_send`에는 실행할 수 없는 base64 자리표시자가 있다. 형식 확인용 모의 Brief에는 `fixture-` 작업 ID를 사용한다. 기존 실제 광고와 실물 SHA-256이 같아도 보존 광고에 이 모의 Brief를 사용한 이력은 없다. 실제 #54 응답 예시는 별도 검증한다.
+`/post`의 입력은 `store`, `today`, `image:{media_type,data}`, `appeal`, `experience`다. JPEG/PNG/WebP를 사용하며 디코딩한 바이트는 최대 5 MiB다. 실제 사용한 PNG는 한도 이내였다. 초과 시 원본과 별도 JPEG/WebP를 만들고 작은 글자까지 확인한 뒤 전달하는 방안과, 확인이 어려우면 콘텐츠 단계만 보류하는 방안을 협의한다. `copy`, `concept`, `business`는 현재 요청 필드 밖이므로 버전과 채널을 붙인 별도 JSON으로 유지한다. `examples.json`의 `post_request_shape_only_do_not_send`에는 실행할 수 없는 base64 자리표시자가 있다. 형식 확인용 모의 Brief에는 `fixture-` 작업 ID를 사용한다. 기존 실제 광고와 실물 SHA-256이 같아도 보존 광고에 이 모의 Brief를 사용한 이력은 없다. 이 예제는 테스트용 입력 형태를 보여 준다. #54는 병합 없이 종료됐으며, 아래 필드와 5 MiB 제한은 당시 초안(9d02c46) 기준이다. 최신 LLM 스키마가 공개되면 별도로 대조한다.
 
-`/post` 입력 검증 또는 호출이 실패하면 기존 완성 이미지와 버전을 보존하고 게시글 단계만 보류한다. HTTP 200이라도 응답 `issues`의 항목이 하나라도 있거나 `content.image_read.fact_check`가 비어 있지 않으면 게시글 검수를 보류한다. 이미지 가격·과장·행사 관련 서버 이슈는 `issues[].field`의 `image_read.*`에 표시될 수 있다. 성공 응답도 점주 승인 전에는 게시하지 않는다. #54의 이미지 프로모션 조건 누락과 Brief→Post 문자열 검사의 미해결 리뷰를 유지한다. 보존 포스터의 `mark`는 상호 `트럭세권` 뒤에 연구 표시 `예시 정보`를 함께 인쇄했고 `/post.store.name`은 상호값 `트럭세권`이다. 보존 바이트를 변경하지 않는다. 신규 실서비스 작업의 상호는 같은 점주 확인값을 사용한다. [LLM #54](https://github.com/mackievboy/quokka-ai-project/pull/54)
+`/post` 입력 검증 또는 호출이 실패하면 기존 완성 이미지와 버전을 보존하고 게시글 단계만 보류한다. HTTP 200이라도 응답 `issues`의 항목이 하나라도 있거나 `content.image_read.fact_check`가 비어 있지 않으면 게시글 검수를 보류한다. 이미지 가격·과장·행사 관련 서버 이슈는 `issues[].field`의 `image_read.*`에 표시될 수 있다. 성공 응답도 점주 승인 전에는 게시하지 않는다. #54의 이미지 프로모션 조건 누락과 Brief→Post 문자열 검사의 미해결 리뷰를 유지한다. 보존 포스터의 `mark`는 상호 `트럭세권` 뒤에 연구 표시 `예시 정보`를 함께 인쇄했고 `/post.store.name`은 상호값 `트럭세권`이다. 보존 바이트를 변경하지 않는다. 신규 실서비스 작업의 상호는 같은 점주 확인값을 사용한다. 영업시간은 같은 시작·종료 값에서 가져오며, 보존 포스터의 줄표와 당시 LLM 문구의 물결표는 각 실험 기록대로 보존한다. 신규 출력의 표기 통일은 후속 팀 계약에서 정한다. [LLM #54](https://github.com/mackievboy/quokka-ai-project/pull/54)
 
 ## Backend · 역할 및 검토 항목
 
