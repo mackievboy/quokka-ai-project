@@ -664,6 +664,11 @@ class InstagramClient:
             return built
 
         built = self._with_watchdog(finish_in - (self._clock() - received), build)
+        # 마지막 응답과 감시 타이머가 겹치면 응답은 받았어도 끝 시각을 넘겼을 수 있다. 끝 시각을 넘긴 준비는 성공으로
+        # 답하지 않는다(#75 Backend 리뷰). 준비는 게시하지 않으므로 올라간 것은 없고, 컨테이너는 24시간 뒤 만료된다.
+        # 게시·대조·한도에는 넣지 않는다: 이미 받은 게시물 ID를 실패로 바꾸면 안 된다.
+        if self._aborted or self._now() > received_wall + timedelta(seconds=finish_in):
+            raise DeadlineExceededError("준비 마감", built.container_id)
         return PreparedPost(
             container_id=built.container_id,
             included_indexes=built.included_indexes,
@@ -978,11 +983,12 @@ class InstagramClient:
             raise PublishUncertainError(container_id, "응답 본문 해석 실패") from None
         except httpx2.TransportError:
             raise PublishUncertainError(container_id, "응답 없음") from None
-        except RuntimeError:
-            # 남은 시간 확인과 보내기 사이에 감시 타이머가 연결을 닫음: httpx2가 보내기 전에 RuntimeError를 낸다
-            if self._aborted:
+        except RuntimeError as error:
+            if self._closed_before_send(error):
+                # 남은 시간 확인과 보내기 사이에 감시 타이머가 연결을 닫음: httpx2가 보내기 전에 낸 오류다
                 raise DeadlineExceededError("게시", container_id) from None
-            raise
+            # 응답 스트림 오류(httpx2.StreamClosed 등)는 보낸 뒤에도 난다. 안 보냈다는 증거가 없으면 결과 불명이다
+            raise PublishUncertainError(container_id, "응답 읽기 실패") from None
         if 400 <= response.status_code < 500:
             self._parse("게시", response)  # 명확한 거절: 4xx는 _parse가 항상 InstagramApiError를 낸다
         media_id = _media_id(response)
@@ -1055,12 +1061,24 @@ class InstagramClient:
             if self._aborted:  # prepare 끝 시각에 감시 타이머가 연결을 닫아 끊김
                 raise DeadlineExceededError(step, container_id) from None
             raise InstagramNetworkError(step) from None
-        except RuntimeError:
-            # 남은 시간 확인과 보내기 사이에 감시 타이머가 연결을 닫으면 httpx2가 RuntimeError를 낸다(보내지 않음)
+        except RuntimeError as error:
+            # 남은 시간 확인과 보내기 사이에 감시 타이머가 연결을 닫으면 httpx2가 RuntimeError를 낸다(보내지 않음).
+            # 응답 스트림 오류(StreamError)는 연결 실패와 같이 본다. 이 함수는 게시 요청에는 쓰지 않는다.
             if self._aborted:
                 raise DeadlineExceededError(step, container_id) from None
+            if isinstance(error, httpx2.StreamError):
+                raise InstagramNetworkError(step) from None
             raise
         return self._parse(step, response)
+
+    def _closed_before_send(self, error: RuntimeError) -> bool:
+        """httpx2가 '닫힌 클라이언트라 보내지 않음'으로 낸 오류인지. 셋이 모두 맞을 때만 보내지 않은 것으로 본다.
+
+        - 정확히 RuntimeError (하위 종류인 StreamClosed 등 응답 스트림 오류는 보낸 뒤에도 난다)
+        - 감시 타이머가 울렸다
+        - 연결이 닫혀 있다
+        """
+        return type(error) is RuntimeError and self._aborted and self._http.is_closed
 
     @staticmethod
     def _parse(step: str, response: httpx2.Response) -> dict:
