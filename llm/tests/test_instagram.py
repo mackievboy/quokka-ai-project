@@ -5,6 +5,7 @@ Meta로 나갈 요청의 순서·내용과 응답 처리를 확인한다. 요청
 기다리는 시간(sleep)도 가짜라서 테스트는 바로 끝난다.
 """
 
+import threading
 import traceback
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs
@@ -35,6 +36,9 @@ from app.publishing.instagram import (
     PreparationRefusedError,
     PreparationStoppedError,
     PreparedPost,
+    PublishNotSentError,
+    PublishOutcome,
+    PublishRejectedError,
     PublishingLimit,
     PublishReconciliation,
     PublishResult,
@@ -1149,4 +1153,202 @@ def test_준비_게시글은_글_함수로만_받는다() -> None:
     meta = FakeMeta()
     with pytest.raises(TypeError):
         preparer(meta).prepare(URLS[:1], "글", deadline_at=DEADLINE, url_expires_at=URL_EXPIRES)
+    assert meta.requests == []
+
+
+# ---- 6단계 3: 준비한 컨테이너 게시 (publish_prepared)·대조 (reconcile) — #74 2·3·4절 ----
+
+
+def publisher(meta: FakeMeta) -> InstagramClient:
+    return meta.client(timer=FakeTimer)
+
+
+def test_FINISHED면_한_번_게시하고_게시물_ID를_돌려준다() -> None:
+    meta = FakeMeta(status("FINISHED"), ok_id("999"))
+    outcome = publisher(meta).publish_prepared("300", account_id=USER)
+    assert outcome == PublishOutcome("published", "300", media_id="999")
+    assert outcome.media_publish_sent is True
+    assert meta.calls() == [("GET", "/300?fields=status_code"), ("POST", f"/{USER}/media_publish")]
+    assert meta.form(1) == {"creation_id": "300"}  # 같은 컨테이너만 보낸다. 글·사진은 다시 만들지 않는다
+    (timer,) = FakeTimer.made
+    assert timer.delay == 150 and timer.cancelled and timer.joined
+
+
+def test_이미_PUBLISHED면_보내지_않고_already_published() -> None:
+    meta = FakeMeta(status("PUBLISHED"))
+    outcome = publisher(meta).publish_prepared("300", account_id=USER)
+    assert outcome == PublishOutcome("already_published", "300")
+    assert outcome.media_publish_sent is False
+    assert publish_count(meta) == 0
+
+
+def test_계정이_다르면_Meta를_부르지_않는다() -> None:
+    meta = FakeMeta()
+    with pytest.raises(PublishNotSentError) as info:
+        publisher(meta).publish_prepared("300", account_id="17840000000000999")
+    assert info.value.code == "ACCOUNT_MISMATCH"
+    assert meta.requests == []
+
+
+@pytest.mark.parametrize(
+    "state,code",
+    [("EXPIRED", "CONTAINER_EXPIRED"), ("ERROR", "CONTAINER_EXPIRED"),
+     ("IN_PROGRESS", "CONTAINER_NOT_READY"), ("SOMETHING_NEW", "CONTAINER_NOT_READY")],
+)
+def test_FINISHED가_아니면_보내지_않는다(state: str, code: str) -> None:
+    meta = FakeMeta(status(state))
+    with pytest.raises(PublishNotSentError) as info:
+        publisher(meta).publish_prepared("300", account_id=USER)
+    assert (info.value.code, info.value.status_code) == (code, state)
+    assert publish_count(meta) == 0
+
+
+@pytest.mark.parametrize(
+    "reply,code",
+    [
+        (meta_error(400, 190, 463), "META_REJECTED"),
+        (meta_error(403, 200, 0), "META_REJECTED"),
+        (meta_error(400, 2, 0, transient=True), "META_UNAVAILABLE"),
+        ((500, {"error": {"code": 2}}), "META_UNAVAILABLE"),
+        (httpx2.ConnectError("down"), "META_UNAVAILABLE"),
+        ((200, {"id": "300"}), "META_UNAVAILABLE"),  # status_code 없는 답
+    ],
+    ids=["토큰 만료", "권한 없음", "일시 장애 표시", "Meta 서버 오류", "연결 실패", "형식 오류"],
+)
+def test_보내기_전_상태_확인이_실패하면_보내지_않는다(reply: object, code: str) -> None:
+    meta = FakeMeta(reply)
+    with pytest.raises(PublishNotSentError) as info:
+        publisher(meta).publish_prepared("300", account_id=USER)
+    assert info.value.code == code
+    assert publish_count(meta) == 0
+
+
+@pytest.mark.parametrize(
+    "code,subcode,expected",
+    [(9, 2207042, "PUBLISH_LIMIT_REACHED"), (4, 2207051, "PUBLISH_REJECTED"), (25, 2207050, "PUBLISH_REJECTED")],
+    ids=["게시 한도", "스팸", "계정 제한"],
+)
+def test_확인된_code로_거절되면_거절_오류이고_다시_보내지_않는다(code: int, subcode: int, expected: str) -> None:
+    meta = FakeMeta(status("FINISHED"), meta_error(400, code, subcode))
+    with pytest.raises(PublishRejectedError) as info:
+        publisher(meta).publish_prepared("300", account_id=USER)
+    err = info.value
+    assert (err.code, err.container_id, err.http_status, err.meta_code, err.meta_subcode) == (
+        expected, "300", 400, code, subcode,
+    )
+    assert publish_count(meta) == 1
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        httpx2.ReadTimeout("timeout"),
+        (503, {"error": {"code": 2}}),
+        meta_error(400, -1, 2207001),
+        meta_error(400, 9, 2207042, transient=True),
+        httpx2.Response(400, text="<html>proxy</html>"),
+        (200, {}),
+    ],
+    ids=["응답 없음", "5xx", "처음 보는 거절", "일시 장애 표시", "프록시 HTML", "게시물 ID 없음"],
+)
+def test_보낸_뒤_결과를_모르면_uncertain이고_다시_보내지_않는다(reply: object) -> None:
+    meta = FakeMeta(status("FINISHED"), reply)
+    outcome = publisher(meta).publish_prepared("300", account_id=USER)
+    assert (outcome.result, outcome.container_id, outcome.media_id) == ("uncertain", "300", None)
+    assert outcome.media_publish_sent is True
+    assert publish_count(meta) == 1
+
+
+def test_게시_요청_도중_끝_시각에_끊기면_uncertain이다() -> None:
+    meta = FakeMeta(status("FINISHED"))
+
+    def timer_rings_during_publish() -> Exception:
+        FakeTimer.made[0].fire()
+        return httpx2.ReadError("connection closed")
+
+    meta.replies.append(timer_rings_during_publish)
+    outcome = publisher(meta).publish_prepared("300", account_id=USER)
+    assert outcome.result == "uncertain"
+    assert publish_count(meta) == 1
+
+
+def test_상태_확인_도중_끝_시각에_끊기면_보내지_않는다() -> None:
+    def timer_rings_during_status() -> Exception:
+        FakeTimer.made[0].fire()
+        return httpx2.ReadError("connection closed")
+
+    meta = FakeMeta(timer_rings_during_status)
+    with pytest.raises(PublishNotSentError) as info:
+        publisher(meta).publish_prepared("300", account_id=USER)
+    assert info.value.code == "META_UNAVAILABLE"
+    assert publish_count(meta) == 0
+
+
+def test_같은_프로세스에서_같은_컨테이너_게시가_진행_중이면_보내지_않는다() -> None:
+    """첫 게시의 상태 확인 도중에 같은 컨테이너 게시가 또 들어온 경우."""
+    second: list[object] = []
+    meta = FakeMeta()
+
+    def another_publish_arrives() -> tuple[int, dict]:
+        other = FakeMeta()
+        try:
+            publisher(other).publish_prepared("300", account_id=USER)
+        except PublishNotSentError as error:
+            second.append(error.code)
+        second.append(len(other.requests))
+        return status("FINISHED")
+
+    meta.replies.extend([another_publish_arrives, ok_id("999")])
+    outcome = publisher(meta).publish_prepared("300", account_id=USER)
+    assert outcome.result == "published"
+    assert second == ["PUBLISH_IN_PROGRESS", 0]  # 두 번째는 Meta를 부르지 않았다
+    assert publish_count(meta) == 1
+
+
+def test_게시가_끝나면_같은_컨테이너_잠금이_풀린다() -> None:
+    meta = FakeMeta(status("FINISHED"), (503, {}), status("PUBLISHED"))
+    client = publisher(meta)
+    assert client.publish_prepared("300", account_id=USER).result == "uncertain"
+    assert client.publish_prepared("300", account_id=USER).result == "already_published"
+
+
+def test_다른_컨테이너는_동시에_게시할_수_있다() -> None:
+    results: list[str] = []
+    gate = threading.Event()
+
+    def slow_status() -> tuple[int, dict]:
+        gate.wait(5)
+        return status("FINISHED")
+
+    meta_a = FakeMeta(slow_status, ok_id("901"))
+    meta_b = FakeMeta(status("FINISHED"), ok_id("902"))
+    worker = threading.Thread(target=lambda: results.append(publisher(meta_a).publish_prepared("301", account_id=USER).result))
+    worker.start()
+    results.append(publisher(meta_b).publish_prepared("302", account_id=USER).result)
+    gate.set()
+    worker.join(5)
+    assert sorted(results) == ["published", "published"]
+
+
+@pytest.mark.parametrize("bad", ["../media", "300?x=1", "", "가"])
+def test_게시할_컨테이너_ID는_숫자만_받는다(bad: str) -> None:
+    meta = FakeMeta()
+    with pytest.raises(ValueError):
+        publisher(meta).publish_prepared(bad, account_id=USER)
+    assert meta.requests == []
+
+
+@pytest.mark.parametrize("code", ["PUBLISHED", "FINISHED", "EXPIRED"])
+def test_대조는_계정을_확인하고_상태만_읽는다(code: str) -> None:
+    meta = FakeMeta(status(code))
+    result = publisher(meta).reconcile("300", account_id=USER)
+    assert result == PublishReconciliation(container_id="300", status_code=code)
+    assert meta.calls() == [("GET", "/300?fields=status_code")]
+
+
+def test_대조도_계정이_다르면_조회하지_않는다() -> None:
+    meta = FakeMeta()
+    with pytest.raises(PublishNotSentError) as info:
+        publisher(meta).reconcile("300", account_id="1")
+    assert info.value.code == "ACCOUNT_MISMATCH"
     assert meta.requests == []

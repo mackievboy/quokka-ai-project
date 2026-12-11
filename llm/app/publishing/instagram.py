@@ -58,8 +58,11 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from typing import TypeVar
 
 import httpx2
+
+_T = TypeVar("_T")
 
 # 공식 계정이 어느 로그인 방식으로 연결됐는지(토큰 종류)는 아직 확인 전이라 둘 다 허용한다.
 #   graph.facebook.com : Instagram API with Facebook Login (페이지 토큰). 게시물 삭제 API는 이쪽만 있다.
@@ -83,6 +86,10 @@ PREPARE_FINISH_SECONDS = 960.0  # 받은 때부터 반드시 답하는 시간 (B
 NEW_REQUEST_MARGIN_SECONDS = 60.0  # 끝 시각 이 시간 전부터는 새 Meta 요청을 보내지 않는다
 URL_MIN_REMAINING_SECONDS = 1200.0  # 시작 때 사진 주소가 이만큼(20분) 남아 있어야 시작한다
 CONTAINER_LIFETIME = timedelta(hours=24)  # Meta 컨테이너는 만든 뒤 24시간이 지나면 만료된다
+
+# 게시(publish_prepared)·대조(reconcile) 한 번의 LLM 쪽 상한. Backend 호출 timeout 180초(#74 4절)보다 짧게 둔다.
+# 끝나면 감시 타이머가 연결을 닫는다. 게시 요청 도중 닫히면 결과 불명이다.
+PUBLISH_FINISH_SECONDS = 150.0
 
 # 캐러셀 사진 수. Meta 문서끼리 최대 10장/20장으로 어긋나서 작은 쪽(10장)을 쓴다.
 CAROUSEL_MIN = 2
@@ -264,6 +271,51 @@ class PreparationRefusedError(InstagramError):
         self.code = code
 
 
+class PublishNotSentError(InstagramError):
+    """게시 요청(media_publish)을 보내기 전에 멈춤. 이번 호출은 게시 요청을 보내지 않았다(media_publish_sent=false).
+
+    '이번 호출'에만 해당한다. 같은 계획을 전에 보냈는지는 Backend 기록으로 판단한다(#74 4절).
+    code
+      ACCOUNT_MISMATCH     Backend가 준 account_id가 이 서버의 게시 계정과 다름
+      CONTAINER_EXPIRED    보내기 전 확인에서 컨테이너가 EXPIRED·ERROR
+      CONTAINER_NOT_READY  보내기 전 확인에서 컨테이너가 아직 FINISHED가 아님(IN_PROGRESS·처음 보는 상태)
+      PUBLISH_IN_PROGRESS  이 프로세스에서 같은 컨테이너의 게시가 이미 진행 중 (보조 잠금)
+      META_REJECTED        보내기 전 확인에서 토큰·권한 등 Meta 거절
+      META_UNAVAILABLE     보내기 전 확인에서 Meta 일시 장애·연결 실패·시간 초과
+    """
+
+    def __init__(
+        self,
+        code: str,
+        *,
+        status_code: str | None = None,
+        http_status: int | None = None,
+        meta_code: int | None = None,
+        meta_subcode: int | None = None,
+    ) -> None:
+        super().__init__(f"{code}: 게시 요청을 보내지 않았습니다")
+        self.code = code
+        self.status_code = status_code
+        self.http_status = http_status
+        self.meta_code = meta_code
+        self.meta_subcode = meta_subcode
+
+
+class PublishRejectedError(InstagramError):
+    """게시 요청을 보냈고, Meta가 '올라가지 않음'이 확인되는 code로 거절함(media_publish_sent=true).
+
+    code: PUBLISH_LIMIT_REACHED(하루 게시 한도) 또는 PUBLISH_REJECTED. 자동으로 다시 게시하지 않는다.
+    """
+
+    def __init__(self, code: str, container_id: str, *, http_status: int, meta_code: int, meta_subcode: int) -> None:
+        super().__init__(f"{code}: 컨테이너 {container_id} 게시가 거절됐습니다")
+        self.code = code
+        self.container_id = container_id
+        self.http_status = http_status
+        self.meta_code = meta_code
+        self.meta_subcode = meta_subcode
+
+
 class CarouselPreparationError(InstagramError):
     """캐러셀에 쓸 이미지를 준비하지 못해 게시하지 않음."""
 
@@ -344,6 +396,27 @@ class PreparedPost:
     prepared_at: datetime  # 최종 컨테이너를 만든 시각
     expires_at: datetime  # prepared_at + 24시간 (Meta 만료). 승인 기한은 Backend가 따로 비교한다
     execution_finished_at: datetime  # 이 호출이 보낸 Meta 요청이 모두 끝난 뒤의 LLM 서버 시각
+
+
+@dataclass(frozen=True)
+class PublishOutcome:
+    """준비된 컨테이너 게시 결과 (#74 4절 '게시 응답'). 거절·미전송은 오류(PublishRejectedError·PublishNotSentError)다.
+
+    result
+      published          올라감. media_id 있음
+      already_published  보내기 전에 보니 이미 PUBLISHED. 다시 보내지 않았고 게시물 ID는 모른다
+      uncertain          게시 요청을 보냈지만 결과를 모른다. 같은 컨테이너로 대조만 한다
+    """
+
+    result: str
+    container_id: str
+    media_id: str | None = None
+    reason: str | None = None  # uncertain일 때 사람이 읽을 이유 (Meta 원문·토큰 없음)
+
+    @property
+    def media_publish_sent(self) -> bool:
+        """이번 호출이 게시 요청을 보냈는지. already_published만 보내지 않았다."""
+        return self.result != "already_published"
 
 
 @dataclass(frozen=True)
@@ -572,16 +645,12 @@ class InstagramClient:
             if self._now() >= url_expires_at:
                 raise PreparationRefusedError("IMAGE_URL_EXPIRING")
 
-        watchdog = self._timer(finish_in - (self._clock() - received), self._abort)
-        watchdog.start()
-        try:
-            built = self._build_final_container(
-                image_urls, caption, deadline=request_deadline, check_url=check_url
-            )
+        def build() -> _BuiltContainer:
+            built = self._build_final_container(image_urls, caption, deadline=request_deadline, check_url=check_url)
             self._wait_final(built, deadline=request_deadline)
-        finally:
-            watchdog.cancel()
-            watchdog.join()  # 연결 닫기가 진행 중이면 끝날 때까지 기다린다 (그 뒤에 끝난 시각을 적는다)
+            return built
+
+        built = self._with_watchdog(finish_in - (self._clock() - received), build)
         return PreparedPost(
             container_id=built.container_id,
             included_indexes=built.included_indexes,
@@ -592,6 +661,17 @@ class InstagramClient:
             expires_at=built.created_at + CONTAINER_LIFETIME,
             execution_finished_at=self._now(),
         )
+
+    def _with_watchdog(self, seconds: float, work: Callable[[], "_T"]) -> "_T":
+        """seconds 뒤에 HTTP 연결을 닫는 감시 타이머를 켜고 work를 한다. 끝나면 타이머를 멈추고,
+        연결 닫기가 진행 중이면 끝날 때까지 기다린다(그 뒤에 끝난 시각을 적을 수 있다)."""
+        watchdog = self._timer(seconds, self._abort)
+        watchdog.start()
+        try:
+            return work()
+        finally:
+            watchdog.cancel()
+            watchdog.join()
 
     def _abort(self) -> None:
         """끝 시각에 감시 타이머가 부른다. HTTP 연결을 닫아 진행 중 요청을 끝내고, 새 요청도 막는다."""
@@ -709,6 +789,85 @@ class InstagramClient:
             "IMAGE_FETCH_FAILED", (index,), http_status=error.http_status, meta_code=error.code, meta_subcode=error.subcode
         )
 
+    def publish_prepared(self, container_id: str, *, account_id: str) -> PublishOutcome:
+        """준비해 둔 컨테이너를 게시한다 (#74 2·4절 '게시'). 게시 요청은 많아야 한 번 보낸다.
+
+        Backend가 sending을 커밋한 뒤 한 번만 부른다. 글·순서·사진은 다시 만들지 않는다.
+        보내기 전에 확인한다: account_id가 이 서버의 게시 계정과 같은지, 같은 프로세스에서 같은 컨테이너 게시가
+        진행 중이 아닌지(보조 잠금), 컨테이너가 FINISHED인지. 하나라도 아니면 보내지 않는다(PublishNotSentError).
+        - 컨테이너가 이미 PUBLISHED: 보내지 않고 already_published
+        - 보냄 → 게시물 ID 받음: published
+        - 보냄 → 확인된 거절 code(publish_rejection_code): PublishRejectedError
+        - 보냄 → 그 밖(응답 없음·5xx·처음 보는 code·끝 시각에 끊김 등): uncertain
+        이 장치들로도 정확히 한 번 게시를 보장하지는 않는다. 중복을 막는 기준은 Backend 기록이다.
+        """
+        _check_id(container_id)
+        if account_id != self._config.user_id:
+            raise PublishNotSentError("ACCOUNT_MISMATCH")
+        lock = _container_lock(container_id)
+        if not lock.acquire(blocking=False):
+            raise PublishNotSentError("PUBLISH_IN_PROGRESS")
+        try:
+            return self._with_watchdog(PUBLISH_FINISH_SECONDS, lambda: self._publish_once(container_id))
+        finally:
+            lock.release()
+
+    def _publish_once(self, container_id: str) -> PublishOutcome:
+        deadline = self._clock() + PUBLISH_FINISH_SECONDS
+        try:
+            status = self.get_status(container_id, deadline=deadline)
+        except (InstagramNetworkError, DeadlineExceededError):
+            raise PublishNotSentError("META_UNAVAILABLE") from None
+        except InstagramApiError as error:
+            unavailable = error.is_transient or error.http_status >= 500 or error.http_status < 400
+            raise PublishNotSentError(
+                "META_UNAVAILABLE" if unavailable else "META_REJECTED",
+                http_status=error.http_status,
+                meta_code=error.code,
+                meta_subcode=error.subcode,
+            ) from None
+        if status == "PUBLISHED":
+            return PublishOutcome("already_published", container_id)
+        if status in ("EXPIRED", "ERROR"):
+            raise PublishNotSentError("CONTAINER_EXPIRED", status_code=status)
+        if status != "FINISHED":
+            raise PublishNotSentError("CONTAINER_NOT_READY", status_code=status)
+        try:
+            result = self.publish(container_id, deadline=deadline)
+        except PublishUncertainError as error:
+            return PublishOutcome("uncertain", container_id, reason=error.reason)
+        except DeadlineExceededError:
+            # 상태 확인 뒤 남은 시간이 없어 게시 요청을 보내지 않았다
+            raise PublishNotSentError("META_UNAVAILABLE") from None
+        except InstagramApiError as error:
+            code = publish_rejection_code(error)
+            if code is None:  # 확인되지 않은 거절은 올라갔을 수도 있다고 본다
+                return PublishOutcome("uncertain", container_id, reason=f"HTTP {error.http_status}, 확인되지 않은 code")
+            raise PublishRejectedError(
+                code,
+                container_id,
+                http_status=error.http_status,
+                meta_code=error.code,  # type: ignore[arg-type]
+                meta_subcode=error.subcode,  # type: ignore[arg-type]
+            ) from None
+        return PublishOutcome("published", container_id, media_id=result.media_id)
+
+    def reconcile(self, container_id: str, *, account_id: str) -> PublishReconciliation:
+        """결과 불명인 컨테이너 상태를 한 번 조회한다 (#74 3절). 읽기만 하므로 여러 번 불러도 안전하다.
+
+        account_id가 이 서버의 게시 계정과 다르면 조회하지 않는다(PublishNotSentError ACCOUNT_MISMATCH).
+        """
+        _check_id(container_id)
+        if account_id != self._config.user_id:
+            raise PublishNotSentError("ACCOUNT_MISMATCH")
+        return self._with_watchdog(
+            PUBLISH_FINISH_SECONDS,
+            lambda: PublishReconciliation(
+                container_id=container_id,
+                status_code=self.get_status(container_id, deadline=self._clock() + PUBLISH_FINISH_SECONDS),
+            ),
+        )
+
     def reconcile_publish(self, container_id: str) -> PublishReconciliation:
         """게시 결과 불명인 컨테이너의 상태를 한 번 조회한다. 게시 요청은 다시 보내지 않는다.
 
@@ -807,6 +966,11 @@ class InstagramClient:
             raise PublishUncertainError(container_id, "응답 본문 해석 실패") from None
         except httpx2.TransportError:
             raise PublishUncertainError(container_id, "응답 없음") from None
+        except RuntimeError:
+            # 남은 시간 확인과 보내기 사이에 감시 타이머가 연결을 닫음: httpx2가 보내기 전에 RuntimeError를 낸다
+            if self._aborted:
+                raise DeadlineExceededError("게시", container_id) from None
+            raise
         if 400 <= response.status_code < 500:
             self._parse("게시", response)  # 명확한 거절: 4xx는 _parse가 항상 InstagramApiError를 낸다
         media_id = _media_id(response)
@@ -908,6 +1072,16 @@ class InstagramClient:
         if not isinstance(value, str) or not _ID.fullmatch(value):
             raise InstagramApiError(step, 200, meta_message="컨테이너 ID 없음")
         return value
+
+
+# 같은 프로세스 안의 컨테이너별 게시 잠금 (#74 4절 '보조 수단'). 여러 프로세스·서버나 재시작은 막지 못한다.
+_PUBLISH_LOCKS: dict[str, threading.Lock] = {}
+_PUBLISH_LOCKS_GUARD = threading.Lock()
+
+
+def _container_lock(container_id: str) -> threading.Lock:
+    with _PUBLISH_LOCKS_GUARD:
+        return _PUBLISH_LOCKS.setdefault(container_id, threading.Lock())
 
 
 def _media_id(response: httpx2.Response) -> str | None:
