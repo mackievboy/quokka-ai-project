@@ -46,7 +46,7 @@ DB preparations.ended_at은 Backend 상태 전이를 기록한 시각이며 원�
 
 ### Migration/적용 한계
 
-기존 Migration을 수정하지 않고 `202612110002_sns_publication_followup.sql`을 뒤에 추가한다. 기존 candidate의 오래된 container_error/container_wait_timeout 제외 행이 있으면 새 CHECK 적용을 실패시키므로, 임의 재분류하지 말고 적용 전에 별도 이력 검토가 필요하다. 신규 결과/준비/관측 테이블과 trigger는 sns_publish 안에만 두며 기존 public 업무 테이블에 새 trigger·권한을 추가하지 않는다. 공통 요청 상태명·전이의 변경은 후속 협의다.
+기존 Migration을 수정하지 않고 `202612110006_sns_publication_followup.sql`을 뒤에 추가한다. 기존 candidate의 오래된 container_error/container_wait_timeout 제외 행이 있으면 새 CHECK 적용을 실패시키므로, 임의 재분류하지 말고 적용 전에 별도 이력 검토가 필요하다. 신규 결과/준비/관측 테이블과 trigger는 sns_publish 안에만 두며 기존 public 업무 테이블에 새 trigger·권한을 추가하지 않는다. 공통 요청 상태명·전이의 변경은 후속 협의다.
 
 실제 승인 등록·최종 캡션 승인 범위·Meta code 검토 목록·공통 API 계약·서비스 인증·프록시 재전송 차단·NTP·실제 LLM HTTP 조립은 여전히 별도 준비 항목이다. #74 문서 승인이나 이번 내부 코드 보완을 실제 게시/DB 적용 승인으로 해석하지 않는다.
 
@@ -54,7 +54,7 @@ DB preparations.ended_at은 Backend 상태 전이를 기록한 시각이며 원�
 
 - [서비스와 내부 자료형](../app/services/sns_publication.py): 준비 결과 검증, 저장, 한 번의 전송 의도, 읽기 전용 결과 대조.
 - [SQL 저장소](../app/services/sns_publication_sql.py): 별도 시스템 역할 검사, 승인·현재 매장 데이터 재검사, 트랜잭션과 조건부 상태 변경.
-- [Migration 후보](../../supabase/migrations/202612100004_sns_publication_candidate.sql): 승인 스냅샷, 요청, 원본별 포함·제외 항목, 상태 이력. [권한 검토](../../supabase/policies/sns-publication-candidate.md)와 함께 리뷰한다.
+- [Migration 후보](../../supabase/migrations/202612110005_sns_publication_candidate.sql): 승인 스냅샷, 요청, 원본별 포함·제외 항목, 상태 이력. [권한 검토](../../supabase/policies/sns-publication-candidate.md)와 함께 리뷰한다.
 
 HTTP Router, 작업 큐, 실제 LLM 어댑터, 승인 등록 API 및 운영 환경 설정은 연결하지 않았다. 기존 앱을 실행해도 이 게시 흐름은 활성화되지 않는다. 공통 계약·다른 담당자 소스는 변경하지 않았다.
 

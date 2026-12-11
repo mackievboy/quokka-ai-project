@@ -37,7 +37,8 @@ attempt/token/계정/items를 재검증하며 만료를 Backend 승인 만료로
 영속 prepare_call_id 예약 저장소·실제 생산자 검증기·URL 발급·서비스 자격증명
 공급자의 런타임 조립은 이 파일만으로 제공되지 않는다. #76 신규 오류 코드와 시계
 오차 정책이 승인되기 전에는 이를 자동 분류하거나 공개 Router에 활성화하지 않는다.
-기존 #73/#78 Migration 번호 충돌도 이 HTTP 구현에서 변경하지 않는다.
+Migration 번호는 후속 정리에서 SNS 기본 202612110005, 후속 202612110006으로
+확정했다. SQL 본문은 보존하며 #78의 기존 적용 번호를 유지한다. 공유 DB 적용은 별도다.
 
 검증: Python 3.12의 `python -B backend/scripts/check.py`.
 HTTP 시험은 MockTransport만 사용하며 Meta·LLM·R2에 접속하지 않는다.

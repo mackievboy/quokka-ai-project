@@ -65,7 +65,7 @@ async def run(port, password, certificate):
     admin = await asyncpg.connect(user='postgres', **options)
     pools = []
     try:
-        migration = (launcher.ROOT/'supabase/migrations/202612100004_sns_publication_candidate.sql').read_text(encoding='utf-8')
+        migration = (launcher.ROOT/'supabase/migrations/202612110005_sns_publication_candidate.sql').read_text(encoding='utf-8')
         try:
             await admin.execute(migration.replace('COMMIT;', 'SELECT 1/0; COMMIT;'))
         except asyncpg.DivisionByZeroError:
@@ -75,7 +75,7 @@ async def run(port, password, certificate):
         assert await admin.fetchval("SELECT to_regnamespace('sns_publish')") is None
         assert not await admin.fetchval("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='quokka_sns_publisher')")
         await admin.execute(migration)
-        followup=(launcher.ROOT/'supabase/migrations/202612110002_sns_publication_followup.sql').read_text(encoding='utf-8')
+        followup=(launcher.ROOT/'supabase/migrations/202612110006_sns_publication_followup.sql').read_text(encoding='utf-8')
         try:
             await admin.execute(followup.replace('COMMIT;','SELECT 1/0; COMMIT;'))
         except asyncpg.DivisionByZeroError:

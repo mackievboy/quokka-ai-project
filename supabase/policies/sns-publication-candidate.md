@@ -1,6 +1,10 @@
 # SNS 게시 영속 기록 권한 검토 후보
 
-적용 원본은 [202612100004_sns_publication_candidate.sql](../migrations/202612100004_sns_publication_candidate.sql) 하나다. 이 문서는 별도 적용 SQL이 아니다. [Backend 동작과 LLM 후속 요청](../../backend/docs/sns-publication-candidate.md)을 함께 검토한다.
+번호 정리: 기본 202612110005, 후속 202612110006을 사용한다. 기존 #78 공유 적용 번호를
+보존하며 SQL 본문·해시는 바꾸지 않는다. 후속 SQL 첫 주석의 예전 선행 번호는 작성 당시
+번호이며 현재 파일 적용 의존성은 110005 → 110006이다. 공유 DB 적용은 별도 절차다.
+
+적용 원본은 [202612110005_sns_publication_candidate.sql](../migrations/202612110005_sns_publication_candidate.sql) 하나다. 이 문서는 별도 적용 SQL이 아니다. [Backend 동작과 LLM 후속 요청](../../backend/docs/sns-publication-candidate.md)을 함께 검토한다.
 
 ## 목적·적용 범위
 
@@ -46,7 +50,7 @@ Migration은 한 트랜잭션이며 충돌 시 기존 역할/객체를 덮어쓰
 
 리뷰 후 보완: 결과 증빙과 requests.state/media_id는 같은 transaction으로 저장한다. 이전 버전에서 증빙만 남은 요청은 바인딩·payload fingerprint·단일 media_id를 확인해 복구하며 외부 재게시/조회나 증빙 수정 없이 기존 상태 전이만 사용한다. 새 DB 권한/DDL은 필요하지 않다. preparations.ended_at은 DB 기록 시각이고 LLM의 실제 종료 시각 증빙으로 해석하지 않는다.
 
-`202612110002_sns_publication_followup.sql`은 기존 candidate 뒤에 적용하는 새 후보이며 아직 공유 DB에 적용하지 않았다. 기존 요청 상태는 유지하고 results의 이번 호출 결과 증빙으로 not_sent/rejected를 구분한다. 공통 상태명이나 Meta code/subcode 목록을 확정하지 않는다.
+`202612110006_sns_publication_followup.sql`은 기존 candidate 뒤에 적용하는 새 후보이며 아직 공유 DB에 적용하지 않았다. 기존 요청 상태는 유지하고 results의 이번 호출 결과 증빙으로 not_sent/rejected를 구분한다. 공통 상태명이나 Meta code/subcode 목록을 확정하지 않는다.
 
 - 신규 results/preparations/preparation_observations만 publisher 전용 SELECT·필수 INSERT/UPDATE 컬럼을 허용한다. 기존 public 테이블 권한과 기존 원본 잠금 함수를 넓히지 않는다. 매 트랜잭션 exact grant 감사에 신규 테이블을 포함한다.
 - 결과 INSERT는 실제 요청의 token·계정·컨테이너·계획 해시를 검사한다. 결과/관측은 수정·삭제할 수 없다. prepared/blocked 요청에 전송 결과를 연결할 수 없다.
