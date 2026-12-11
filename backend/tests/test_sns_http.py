@@ -1,0 +1,145 @@
+"""Private HTTP boundary tests; no service credentials or external network."""
+import json
+import unittest
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import httpx
+
+from app.services.sns_http import SNSHTTPAdapter
+from app.services.sns_publication import PublicationError, SendClaim, PublicationService
+from test_sns_publication import plan
+
+
+class SNSHTTPTests(unittest.IsolatedAsyncioTestCase):
+    def adapter(self, handler, **changes):
+        class Stream(httpx.AsyncByteStream):
+            def __init__(self, body): self.body = body
+            async def __aiter__(self): yield self.body
+        def streaming(request):
+            response = handler(request)
+            return httpx.Response(response.status_code, headers=response.headers,
+                                  stream=Stream(response.content))
+        return SNSHTTPAdapter('https://llm.invalid', **{
+            'token_provider': AsyncMock(return_value='x'*32),
+            'prepare_source': AsyncMock(),
+            'validate_prepare_request': AsyncMock(return_value=True),
+            'decode_prepare_response': AsyncMock(),
+            'transport': httpx.MockTransport(streaming), **changes})
+
+    async def test_publish_exact_claim_and_service_auth(self):
+        claim = SendClaim(plan(), uuid4())
+        def handler(request):
+            self.assertEqual(request.url.path, '/instagram/publish')
+            self.assertEqual(request.method, 'POST')
+            self.assertEqual(request.headers['authorization'], 'Bearer '+'x'*32)
+            self.assertEqual(json.loads(request.content), claim.authorization())
+            return httpx.Response(200, json={**claim.authorization(), 'result':'published', 'media_id':'789'})
+        result = await self.adapter(handler).publish(claim)
+        self.assertEqual(result.media_id, '789')
+        result.check_claim(claim)
+
+    async def test_unknown_or_already_published_never_invents_media_id(self):
+        claim = SendClaim(plan(), uuid4())
+        for outcome in ('already_published', 'uncertain'):
+            result = await self.adapter(lambda r: httpx.Response(200,
+                json={**claim.authorization(), 'result':outcome})).publish(claim)
+            self.assertIsNone(result.media_id)
+            self.assertEqual(result.media_publish_sent, outcome == 'uncertain')
+
+    async def test_all_correlation_fields_rejected(self):
+        claim = SendClaim(plan(), uuid4())
+        for field, bad in (('account_id','999'), ('container_id','999'),
+                           ('send_id',str(uuid4())), ('plan_hash','f'*64)):
+            response = {**claim.authorization(), 'result':'published', 'media_id':'789', field:bad}
+            with self.subTest(field=field), self.assertRaises(PublicationError):
+                await self.adapter(lambda r: httpx.Response(200,json=response)).publish(claim)
+
+    async def test_reconcile_only_observes_same_container(self):
+        saved = plan()
+        def handler(request):
+            self.assertEqual(request.method, 'POST')
+            self.assertEqual(request.url.path, '/instagram/reconcile')
+            self.assertEqual(json.loads(request.content),
+                dict(account_id=saved.account_id, container_id=saved.container_id))
+            return httpx.Response(200,json=dict(account_id=saved.account_id,
+                container_id=saved.container_id,status_code='PUBLISHED'))
+        result = await self.adapter(handler).lookup(saved)
+        self.assertEqual(result.status, 'PUBLISHED')
+        self.assertFalse(hasattr(result,'media_id'))
+
+    async def test_limit_strict_integers_and_arithmetic(self):
+        valid = dict(used=1,total=100,window_seconds=86400,remaining=99)
+        adapter = self.adapter(lambda r:httpx.Response(200,json=valid))
+        self.assertEqual(await adapter.limit(), valid)
+        for bad in ({**valid,'used':True},{**valid,'remaining':100}, {**valid,'window_seconds':0}):
+            with self.assertRaises(PublicationError):
+                await self.adapter(lambda r:httpx.Response(200,json=bad)).limit()
+
+    async def test_non200_redirect_invalid_json_and_oversize_fail_closed(self):
+        claim = SendClaim(plan(), uuid4())
+        for response in (
+            httpx.Response(503,json={'media_publish_sent':False}),
+            httpx.Response(302,headers={'location':'https://other.invalid'}),
+            httpx.Response(200,content=b'{"result":1,"result":2}',headers={'content-type':'application/json'}),
+            httpx.Response(200,content=b' '*65537,headers={'content-type':'application/json'}),
+            httpx.Response(200,content=b'{}',headers={'content-type':'text/html'}),
+        ):
+            calls=[]
+            def handler(request):
+                calls.append(request)
+                return response
+            with self.assertRaises(PublicationError):
+                await self.adapter(handler).publish(claim)
+            self.assertEqual(len(calls),1)
+
+    async def test_short_credential_never_sends(self):
+        transport = unittest.mock.Mock()
+        adapter = self.adapter(transport,token_provider=AsyncMock(return_value='short'))
+        with self.assertRaises(PublicationError):
+            await adapter.limit()
+        transport.assert_not_called()
+
+    async def test_transport_loss_commits_unknown_without_second_send(self):
+        claim = SendClaim(plan(),uuid4())
+        calls=[]
+        def handler(request):
+            calls.append(request)
+            raise httpx.ReadError('PRIVATE')
+        repo=AsyncMock()
+        repo.claim.side_effect=[claim,None]
+        repo.get.return_value={'state':'unknown'}
+        service=PublicationService(repo,self.adapter(handler),timeout_seconds=180,allowed_accounts=('123',))
+        with self.assertRaises(PublicationError):
+            await service.send(claim.plan.request_id)
+        repo.uncertain.assert_awaited_once_with(claim)
+        await service.send(claim.plan.request_id)
+        self.assertEqual(len(calls),1)
+        repo.record_result.assert_not_awaited()
+
+    async def test_prepare_requires_distinct_reserved_id_and_bound_reply(self):
+        from datetime import datetime,timedelta,timezone
+        from app.services.sns_preparation import PreparationSpec,PreparationLease,PreparationReply
+        saved=plan()
+        now=datetime.now(timezone.utc)
+        spec=PreparationSpec(saved.request_id,saved.account_id,saved.items,'a'*64,now+timedelta(hours=1))
+        lease=PreparationLease(spec,1,uuid4(),now+timedelta(seconds=960),
+            now+timedelta(seconds=1020),now+timedelta(seconds=1200))
+        expiry=now+timedelta(seconds=1200)
+        payload=dict(request_id=str(saved.request_id),prepare_call_id=str(uuid4()),
+            deadline_at=lease.deadline_at.isoformat(),url_expires_at=expiry.isoformat())
+        source=AsyncMock(return_value=payload)
+        decoder=AsyncMock(return_value=PreparationReply(saved.request_id,1,lease.token,'prepared',saved))
+        adapter=self.adapter(lambda r:httpx.Response(200,json=payload),
+            prepare_source=source,decode_prepare_response=decoder)
+        result=await adapter.prepare(lease,url_expires_at=expiry)
+        result.check(lease)
+        decoder.assert_awaited_once()
+        payload['prepare_call_id']=str(lease.token)
+        with self.assertRaises(PublicationError):
+            await adapter.prepare(lease,url_expires_at=expiry)
+        self.assertEqual(decoder.await_count,1)
+
+
+if __name__ == '__main__':
+    unittest.main()

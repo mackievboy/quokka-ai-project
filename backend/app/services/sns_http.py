@@ -1,0 +1,146 @@
+"""Opt-in #76 HTTP consumer. No router, credential issuance or automatic retry."""
+import asyncio
+from http.cookiejar import CookieJar
+from urllib.parse import urlsplit
+from uuid import UUID
+
+import httpx
+
+from app.services.llm_client import _NoCookies, _json
+from app.services.r2_reader import _private_request, _protect_http_logs
+from app.services.sns_publication import (
+    PublicationError, PublishReceipt, RemotePublication, canonical, require,
+)
+
+
+class SNSHTTPAdapter:
+    """Server-configured destination and async service-token supplier only.
+
+    prepare_source must load a durably reserved, distinct prepare_call_id and
+    approved frozen inputs. Producer-owned validators remain mandatory for
+    preparation; no Meta error code is independently classified here.
+    """
+
+    def __init__(self, origin, *, token_provider, prepare_source,
+                 validate_prepare_request, decode_prepare_response,
+                 max_response_bytes=65536, transport=None):
+        parsed = urlsplit(origin)
+        require(parsed.scheme == 'https' and bool(parsed.hostname)
+                and parsed.username is None and parsed.password is None
+                and parsed.path in ('', '/') and '?' not in origin and '#' not in origin
+                and not any(ord(c) <= 32 or ord(c) == 127 for c in origin),
+                'INVALID_PUBLICATION_CONFIGURATION')
+        require(all(callable(v) for v in (token_provider, prepare_source,
+                    validate_prepare_request, decode_prepare_response)),
+                'INVALID_PUBLICATION_CONFIGURATION')
+        require(type(max_response_bytes) is int and 0 < max_response_bytes <= 1048576,
+                'INVALID_PUBLICATION_CONFIGURATION')
+        self.origin = origin.rstrip('/')
+        self.token_provider = token_provider
+        self.prepare_source = prepare_source
+        self.validate_request = validate_prepare_request
+        self.decode_response = decode_prepare_response
+        self.limit_bytes = max_response_bytes
+        self.transport = transport
+
+    async def _call(self, path, payload=None, *, timeout=180):
+        marker = _private_request.set(True)
+        try:
+            token = await self.token_provider()
+            require(type(token) is str and 32 <= len(token) <= 8192
+                    and token.isascii() and all(32 < ord(c) < 127 for c in token),
+                    'SNS_SERVICE_AUTH_UNAVAILABLE')
+            body = canonical(payload) if payload is not None else None
+            async with asyncio.timeout(timeout):
+                async with httpx.AsyncClient(
+                    transport=self.transport, trust_env=False, follow_redirects=False,
+                    cookies=CookieJar(policy=_NoCookies()), timeout=timeout,
+                    limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
+                ) as client:
+                    _protect_http_logs()
+                    async with client.stream('GET' if payload is None else 'POST',
+                            self.origin + path, content=body,
+                            headers={'Authorization': 'Bearer ' + token,
+                                     'Content-Type': 'application/json',
+                                     'Accept': 'application/json', 'Accept-Encoding': 'identity'}) as response:
+                        require(response.status_code == 200, 'SNS_HTTP_RESULT_UNKNOWN')
+                        require(len(response.headers.get_list('content-type')) == 1
+                                and response.headers['content-type'].split(';')[0].strip().lower()
+                                == 'application/json', 'SNS_HTTP_RESULT_UNKNOWN')
+                        require(response.headers.get('content-encoding', 'identity') == 'identity',
+                                'SNS_HTTP_RESULT_UNKNOWN')
+                        data = bytearray()
+                        async for chunk in response.aiter_raw():
+                            require(len(data) + len(chunk) <= self.limit_bytes,
+                                    'SNS_HTTP_RESULT_UNKNOWN')
+                            data.extend(chunk)
+                        result = _json(data)
+                        require(type(result) is dict, 'SNS_HTTP_RESULT_UNKNOWN')
+                        return result
+        except asyncio.CancelledError:
+            raise
+        except PublicationError:
+            raise
+        except Exception:
+            raise PublicationError('SNS_HTTP_RESULT_UNKNOWN') from None
+        finally:
+            _private_request.reset(marker)
+
+    async def publish(self, claim):
+        claim.__post_init__()
+        value = await self._call('/instagram/publish', claim.authorization())
+        require(value.keys() <= {'result', 'account_id', 'container_id', 'send_id',
+                                 'plan_hash', 'media_id'}, 'INVALID_PUBLICATION_RESULT')
+        require(value.get('result') in ('published', 'already_published', 'uncertain'),
+                'INVALID_PUBLICATION_RESULT')
+        try:
+            receipt = PublishReceipt(value.get('media_id'), value['account_id'],
+                value['container_id'], UUID(value['send_id']), value['plan_hash'],
+                outcome=value['result'], media_publish_sent=value['result'] != 'already_published')
+            receipt.check_claim(claim)
+            return receipt
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise PublicationError('INVALID_PUBLICATION_RESULT') from None
+
+    async def lookup(self, plan):
+        plan.__post_init__()
+        value = await self._call('/instagram/reconcile',
+            dict(account_id=plan.account_id, container_id=plan.container_id))
+        require(set(value) == {'account_id', 'container_id', 'status_code'}
+                and (value['account_id'], value['container_id']) ==
+                    (plan.account_id, plan.container_id), 'INVALID_PUBLICATION_RESULT')
+        return RemotePublication(value['status_code'], value['account_id'], value['container_id'])
+
+    async def limit(self):
+        value = await self._call('/instagram/limit')
+        require(set(value) == {'used', 'total', 'window_seconds', 'remaining'}
+                and all(type(v) is int and 0 <= v <= 2147483647 for v in value.values())
+                and value['window_seconds'] > 0
+                and value['remaining'] == max(value['total'] - value['used'], 0),
+                'INVALID_PUBLICATION_RESULT')
+        return value
+
+    async def prepare(self, lease, *, url_expires_at):
+        lease.__post_init__()
+        payload = await self.prepare_source(lease, url_expires_at=url_expires_at)
+        # Owned JSON copy before validation/I/O. Never expose the DB fencing token.
+        payload = _json(canonical(payload))
+        try:
+            call_id = UUID(payload['prepare_call_id'])
+            require(call_id != lease.token
+                    and payload['request_id'] == str(lease.spec.request_id)
+                    and payload['deadline_at'] == lease.deadline_at.isoformat()
+                    and payload['url_expires_at'] == url_expires_at.isoformat(),
+                    'PREPARATION_REPLY_MISMATCH')
+            require(await self.validate_request(lease, payload) is True,
+                    'INVALID_PUBLICATION')
+            value = await self._call('/instagram/prepare', payload, timeout=1020)
+            require(value.get('request_id') == payload['request_id']
+                    and value.get('prepare_call_id') == str(call_id),
+                    'PREPARATION_REPLY_MISMATCH')
+            reply = await self.decode_response(lease, payload, value)
+            reply = reply.bounded(lease)
+            reply.check(lease)
+            return reply
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise PublicationError('INVALID_PUBLICATION_RESULT') from None
