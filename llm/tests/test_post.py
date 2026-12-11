@@ -102,6 +102,14 @@ def test_생성_프롬프트에_넣는_것():
     assert "$" not in prompts.user
 
 
+def test_기획서_분위기가_null이면_입력_없음():
+    data = post_data()
+    data["brief"]["mood"] = {"input": None, "ko": None, "en": None}
+    request = PostRequest.model_validate(data)
+    assert request.brief.mood.ko is None
+    assert "맛에서 나온 느낌: 입력 없음" in render_post_prompts(request).user
+
+
 def test_사실은_지금_입력에서_가져옴():
     # 기획서를 만든 뒤 장소가 바뀌어도 지금 입력의 장소를 쓴다
     data = post_data()

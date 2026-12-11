@@ -30,6 +30,7 @@ from app.generators.ad_copy import (
     format_business_hours,
     generate_structured,
 )
+from app.generators.prompt import BRIEF_MOOD_NONE
 from app.schemas import BriefItemInput, JudgeScore, PostDraft, PostEdit, PostJudgement, PostRequest
 from app.validators.post import CAPTION_LENGTH, EDITED_CAPTION_LENGTH, check_post_caption, check_post_extras
 from app.validators.rules import Issue
@@ -66,7 +67,7 @@ def render_post_prompts(request: PostRequest) -> StructuredPrompts:
         place=_clean(today.place),
         hours=format_business_hours(today.start_at, today.end_at),
         mood=_clean(today.mood) if today.mood else MOOD_NONE,
-        brief_mood=_clean(brief.mood.ko),
+        brief_mood=_clean(brief.mood.ko) if brief.mood.ko else BRIEF_MOOD_NONE,
         promotion=_clean(today.promotion) if today.promotion else PROMOTION_NONE,
         sns_copy=_clean(request.engine.sns_copy),
         sns_concept=_clean(request.engine.sns_concept),

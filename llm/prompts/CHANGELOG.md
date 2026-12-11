@@ -10,6 +10,25 @@
 
 ---
 
+## 기획서 v6w · 2026-12-11 · visual_appeals·mood 역할 다시 정하기, 창작 규칙을 참고 안내로
+
+**바꾼 것**
+- `brief_creative_rules.txt` (8aff6ee): 제약을 참고 안내로 바꿈. "같은 장면 아이디어를 다른 음식 광고에 반복하지 않는다" 삭제, 비유는 "과하지 않게 권장, 효과적이면 활용"으로 완화.
+- visual_appeals: 원본 보존 문구를 뺌 (`brief_creative_rules.txt` 1줄, `brief_system.txt` visual_appeals 절). visual_appeals는 엔진이 참고할 선택 아이디어이고, 비어 있으면 아무것도 넘기지 않는다. 보존·합성·생성은 이미지 파이프라인이 정한다. visual_appeals에 비유 금지는 그대로.
+- mood: "맛에서 나온 분위기" → "사장님이 원하는 광고 분위기". 입력을 먼저 존중하고 다른 분위기로 바꾸지 않는다. 다만 같은 느낌을 이 음식의 맛·식감·온도·모습에서 드러나게 써서, 음식과 동떨어진 장소·사람의 상황·소품으로 풀지 않는다. 비유는 과하지 않게. "어디에나 붙는 말" 규칙에서 mood의 분위기 말은 뺌.
+- 분위기 입력이 없으면 `mood.input`·`ko`·`en` 모두 null. LLM이 채워 보내도 코드(`build_brief`)가 null로 둔다. 검사기는 입력이 있을 때만 mood 빈 칸·사실 규칙을 본다. `/post`는 null을 "입력 없음"으로 넣는다.
+- 계약: `Brief.mood.ko`·`en`, `PostRequest.brief.mood.ko`가 null을 받는다. `brief_version` v6v → v6w.
+
+**이유**
+- 보존은 이미지 파이프라인 책임이고, mood는 사장님 의도를 옮기는 칸이다 (예: "세련되고 고급스러운"을 포근함으로 바꾸지 않음).
+- v6t에서 mood를 맛에서 가져온 이유: 사장님이 "활기차게"를 넣었을 때 음식과 상관없는 이미지가 나왔다. 그래서 느낌은 사장님 것을 지키고, 음식에 붙여 쓰게 했다.
+
+**바꾸지 않은 것**: 사실 규칙(`brief_fact_rules.txt`), 글 프롬프트, `post_user.txt`.
+
+**확인 결과**: 실제 호출 없음. 가짜 클라이언트 테스트 508개 통과. 실험 폴더 `system_brief_v6v.md`와는 이제 다름.
+
+---
+
 ## 게시글 첫 판 · 기획서 v6v · 2026-12-11 · 두 단계 흐름 2단계 (POST /post), 모든 프롬프트에서 예시 빼기
 
 **새 파일** (실험 폴더에도 같은 판: `system_post_s1.md`, `user_post_s1.md`, `system_judge_s1.md`, `system_edit_s1.md`, `system_brief_v6v.md`)

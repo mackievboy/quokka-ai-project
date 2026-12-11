@@ -109,7 +109,32 @@ def test_기획서_칸_순서():
 def test_프로모션_분위기가_없으면_null():
     request = BriefRequest.model_validate(edited(lambda d: (d["today"].pop("mood"), d["today"].pop("promotion"))))
     brief = build_brief(request, DRAFT)
-    assert brief.today.promotion is None and brief.mood.input is None
+    assert brief.today.promotion is None
+    # LLM이 ko·en을 채워 보내도 사장님 입력이 없으면 전부 null
+    assert DRAFT.mood.ko and DRAFT.mood.en
+    assert brief.mood.model_dump() == {"input": None, "ko": None, "en": None}
+    assert brief.model_dump(mode="json")["mood"] == {"input": None, "ko": None, "en": None}
+
+
+def test_분위기_입력은_그대로_보존():
+    request = BriefRequest.model_validate(edited(lambda d: d["today"].update(mood="세련되고 고급스러운")))
+    draft_ = draft(mood={"ko": "세련되고 고급스러운", "en": "elegant, luxurious"})
+    brief = build_brief(request, draft_)
+    assert brief.mood.input == "세련되고 고급스러운"
+    assert (brief.mood.ko, brief.mood.en) == ("세련되고 고급스러운", "elegant, luxurious")
+
+
+def test_기획서판_v6w():
+    assert BRIEF_VERSION == "v6w"
+
+
+def test_창작_규칙과_프롬프트에_원본_보존_지시가_없음():
+    # 보존·합성·생성은 이미지 파이프라인이 정한다. visual_appeals가 비어도 보존 지시를 붙이지 않는다
+    request = BriefRequest.model_validate(REQUEST_DATA)
+    brief = build_brief(request, draft(visual_appeals=[]))
+    assert brief.visual_appeals == []
+    assert not any("보존" in rule for rule in brief.creative_rules)
+    assert "보존" not in render_brief_prompts(request).system
 
 
 # 3. 검사
@@ -153,6 +178,18 @@ def test_0원_메뉴가_있으면_무료는_허용():
 def test_빈_칸():
     found = codes(check_brief(REQUEST, draft(product=" ", mood={"ko": "", "en": "cozy"})))
     assert ("product", "empty") in found and ("mood.ko", "empty") in found
+
+
+def test_분위기_입력이_있는데_null이면_빈_칸():
+    found = codes(check_brief(REQUEST, draft(mood={"ko": None, "en": None})))
+    assert ("mood.ko", "empty") in found and ("mood.en", "empty") in found
+
+
+def test_분위기_입력이_없으면_null도_통과하고_검사하지_않음():
+    request = BriefRequest.model_validate(edited(lambda d: d["today"].pop("mood")))
+    assert check_brief(request, draft(mood={"ko": None, "en": None})) == []
+    # 버려질 칸이므로 사실 규칙 검사도 하지 않는다
+    assert check_brief(request, draft(mood={"ko": "최고의 맛", "en": "best"})) == []
 
 
 # 4. 진짜 클라이언트 + 가짜 네트워크

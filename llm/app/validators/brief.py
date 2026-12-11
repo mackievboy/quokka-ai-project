@@ -21,9 +21,11 @@ def check_brief(request: BriefRequest, draft: BriefDraft) -> list[Issue]:
     # 빈 칸
     if not draft.product.strip():
         add("product", "empty", "product 칸이 비어 있습니다")
-    if not draft.mood.ko.strip():
+    # 분위기는 사장님이 입력했을 때만 채운다. 입력이 없으면 build_brief가 null로 둔다
+    has_mood = bool(request.today.mood)
+    if has_mood and not (draft.mood.ko or "").strip():
         add("mood.ko", "empty", "mood.ko 칸이 비어 있습니다")
-    if not draft.mood.en.strip():
+    if has_mood and not (draft.mood.en or "").strip():
         add("mood.en", "empty", "mood.en 칸이 비어 있습니다")
     for name in ("unique", "owner_appeals", "food_appeals", "visual_appeals"):
         for index, item in enumerate(getattr(draft, name)):
@@ -63,7 +65,9 @@ def check_brief(request: BriefRequest, draft: BriefDraft) -> list[Issue]:
     if featured.price is not None:  # 광고할 메뉴 가격을 비우면 LLM은 가격을 보지 못한다
         menu_prices = {menu.price for menu in request.store.menus if menu.price is not None} | {featured.price}
     has_free_menu = 0 in menu_prices
-    texts = {"product": draft.product, "hero_appeal": draft.hero_appeal, "mood.ko": draft.mood.ko}
+    texts = {"product": draft.product, "hero_appeal": draft.hero_appeal}
+    if has_mood and draft.mood.ko:
+        texts["mood.ko"] = draft.mood.ko
     for name in ("unique", "owner_appeals", "food_appeals"):
         for index, item in enumerate(getattr(draft, name)):
             texts[f"{name}[{index}].text"] = item.text

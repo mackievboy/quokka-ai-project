@@ -343,7 +343,7 @@ class ErrorResponse(BaseModel):
 #   Brief:      Backend·엔진에 주는 모양(계약). 바꾸려면 Backend·이미지 담당과 협의한다.
 # ---------------------------------------------------------------------------
 
-BRIEF_VERSION = "v6v"  # 기획서 판. 프롬프트나 규칙 줄을 바꾸면 올린다
+BRIEF_VERSION = "v6w"  # 기획서 판. 프롬프트나 규칙 줄을 바꾸면 올린다 (v6w: mood = 사장님이 원하는 분위기, 입력 없으면 null)
 BRIEF_OWNER_APPEALS_MAX = 5
 BRIEF_FOOD_APPEALS_MAX = 5
 BRIEF_VISUAL_APPEALS_MAX = 1  # 이미지 담당 제안: 사진에 없는 모습은 최대 1개, 허락일 뿐 요청이 아님
@@ -357,7 +357,7 @@ class BriefRequest(AdRequest):
     pass
 
 
-# LLM 출력 (OpenAI structured output). description은 실험(기획서 v6t~v6v)과 글자 하나까지 같게 둔다.
+# LLM 출력 (OpenAI structured output). description은 실험(기획서 v6t~v6v)과 글자 하나까지 같게 둔다. v6w에서 DraftMood만 코드에서 먼저 바꿨다(실험 판 없음).
 class BasedItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(description="내용 (한국어)")
@@ -373,8 +373,8 @@ class VisualAppeal(BaseModel):
 
 class DraftMood(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    ko: str = Field(description="맛·식감·온도에서 나온 느낌, 짧은 한국어 구")
-    en: str = Field(description="ko의 영어 형용사 1~2개")
+    ko: str | None = Field(description="사장님이 입력한 분위기의 느낌을 이 음식에 붙인 짧은 한국어 구 (입력 없음이면 null)")
+    en: str | None = Field(description="ko의 영어 형용사 1~2개 (입력 없음이면 null)")
 
 
 class BriefDraft(BaseModel):
@@ -419,8 +419,8 @@ class BriefMenuItem(BaseModel):
 
 class BriefMood(BaseModel):
     input: str | None  # 사장님이 입력한 분위기 (없으면 null)
-    ko: str
-    en: str
+    ko: str | None  # input이 null이면 null
+    en: str | None  # input이 null이면 null
 
 
 class Brief(BaseModel):
@@ -527,7 +527,7 @@ class BriefItemInput(BaseModel):
 class BriefMoodInput(BaseModel):
     model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
 
-    ko: Annotated[str, Field(min_length=1), _chars(BRIEF_MOOD_MAX)]
+    ko: Annotated[str, Field(min_length=1), _chars(BRIEF_MOOD_MAX)] | None = None  # 사장님 분위기 입력이 없으면 null
 
 
 class PostBriefInput(BaseModel):

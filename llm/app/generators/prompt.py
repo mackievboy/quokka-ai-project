@@ -86,7 +86,12 @@ def build_brief(request: BriefRequest, draft: BriefDraft) -> Brief:
             BriefMenuItem(name=menu.name, price=menu.price, featured=menu.name == featured.name)
             for menu in store.menus
         ],
-        mood=BriefMood(input=today.mood, ko=draft.mood.ko, en=draft.mood.en),
+        # 사장님이 분위기를 입력하지 않았으면 LLM이 무엇을 썼든 전부 null로 둔다
+        mood=(
+            BriefMood(input=today.mood, ko=draft.mood.ko, en=draft.mood.en)
+            if today.mood
+            else BriefMood(input=None, ko=None, en=None)
+        ),
         fact_rules=_rules("brief_fact_rules.txt"),
         creative_rules=_rules("brief_creative_rules.txt"),
     )
