@@ -12,12 +12,18 @@ import ssl
 from uuid import UUID,uuid4
 
 import asyncpg
+import httpx
 import test_owner_ad_jobs_postgres as owner
 from app.core.owner_database import OwnerDatabase
 from app.schemas.ad_jobs import JobCreate
 from app.services.ad_jobs_sql import OwnerRepository
 from app.services.archive_source import ApprovedFixture,ArchiveSources,FixtureFacts
 from app.services.ad_execution import Binding,EnginePin,ExecutionError
+from app.services.execution_producer import ExecutionProducer,ImageValidation
+from app.services.image_client import ImageClient,ImageRoute,ImageAccess
+from app.services.llm_stages import LLMStages,LLMContracts
+from app.services.service_http import ServiceHTTP,ServiceCredential
+from test_service_adapters import FakeImageRules,settings,pins
 
 launcher=owner.launcher
 BODY=b'\xff\xd8\xffsynthetic-fixture-not-a-real-jpeg'
@@ -73,6 +79,7 @@ async def run(port,password,certificate):
                          datetime.fromisoformat(session['end_at']),session['place_name']))
         asset_id,blob_id,image_id=uuid4(),uuid4(),uuid4()
         engine=EnginePin('X-024-archive-test','a'*64)
+        approvals={owner.STORE:engine}
         reads=[]
         async def read_blob(key,*,remaining):
             assert key==blob_id;reads.append(key);return BODY
@@ -81,10 +88,24 @@ async def run(port,password,certificate):
             assert meta['width']==2 and meta['height']==2 and body==BODY
             return True
         rp=await pool('quokka_archive_registrar_login');qp=await pool('quokka_archive_reader_login')
-        registrar=ArchiveSources(rp,read_blob=read_blob,verify_bytes=decoder,registrar=True)
-        reader=ArchiveSources(qp,read_blob=read_blob,verify_bytes=decoder)
+        registrar=ArchiveSources(rp,read_blob=read_blob,verify_bytes=decoder,approved_engines=approvals,registrar=True)
+        reader=ArchiveSources(qp,read_blob=read_blob,verify_bytes=decoder,approved_engines=approvals)
         args=dict(job_id=UUID(record.id),asset_id=asset_id,blob_id=blob_id,image_job_id=image_id,
                   handler_id=owner.A,engine=engine,fixture=fixture,byte_length=len(BODY),width=2,height=2,remaining=5)
+        bad_pin=EnginePin(engine.version,'f'*64)
+        await rejected(registrar.register(owner.A,**{**args,'engine':bad_pin}),'ARCHIVE_ENGINE_NOT_APPROVED')
+        assert reads==[] and await admin.fetchval('SELECT count(*) FROM archive_source.assets')==0
+        # Approval changes after initial read must be checked in the write transaction.
+        from types import MappingProxyType
+        original_reader=registrar.read_blob
+        async def withdraw_engine(key,*,remaining):
+            registrar.approved_engines=MappingProxyType({owner.STORE:bad_pin})
+            return await read_blob(key,remaining=remaining)
+        registrar.read_blob=withdraw_engine
+        await rejected(registrar.register(owner.A,**args),'ARCHIVE_ENGINE_NOT_APPROVED')
+        assert await admin.fetchval('SELECT count(*) FROM archive_source.assets')==0
+        assert await admin.fetchval('SELECT count(*) FROM archive_source.bindings')==0
+        registrar.approved_engines=MappingProxyType(dict(approvals));registrar.read_blob=original_reader
         try:
             pair=await asyncio.gather(*(registrar.register(owner.A,**args) for _ in range(2)))
             assert pair[0]==pair[1]
@@ -103,9 +124,42 @@ async def run(port,password,certificate):
                         asset_id,SHA,image_id,1,engine)
         resolve=reader.resolver(owner.A)
         prepared=await resolve(binding,purpose='read',remaining=5)
+        revision=binding.revision_binding()
+        assert (await resolve(revision,purpose='read',remaining=5)).submission==prepared.submission
+        await rejected(resolve(replace(binding,attempt=2),purpose='read',remaining=5),'ARCHIVE_SOURCE_REJECTED')
+        # Direct production Producer -> SQL resolver composition, not an AsyncMock source.
+        route=ImageRoute(owner.STORE,'synthetic-archive',engine,'archive',1024)
+        rules=FakeImageRules();requests=[]
+        def image_handler(request):
+            requests.append(request)
+            assert request.method=='GET' and request.url.path=='/readyz'
+            response=httpx.Response(200,json={'status':'ready','mode':'archive',
+                'engine_version':engine.version,'package_sha256':engine.package_sha256})
+            response.headers.update(pins(route));return response
+        async def credentials(value,purpose,remaining):
+            return ImageAccess(value.store_id,route.scope,ServiceCredential('SYNTHETIC_ARCHIVE',datetime.now(timezone.utc)+timedelta(minutes=1)))
+        def no_llm(*args):raise AssertionError('No LLM calls in archive preflight')
+        async with ServiceHTTP(settings('https://image.example.invalid'),transport=httpx.MockTransport(image_handler)) as http:
+            image=ImageClient(http,route,credentials,rules.ready)
+            producer=ExecutionProducer(LLMStages(http,LLMContracts(no_llm,no_llm)),image,resolve,
+                ImageValidation(rules.bind,rules.receipt,rules.verify,True))
+            assert (await producer.preflight(revision,5))['source_verified']
+        assert len(requests)==1 and requests[0].method=='GET'
         handoff=await reader.preflight(owner.A,binding,remaining=5)
         assert handoff['record']['id']==record.id and handoff['handler_id']==str(owner.A)
         assert handoff['mode']=='archive' and handoff['generation_calls']==0
+        assert 'submission' not in handoff
+        async def denied_approval(*args,**kwargs):return False
+        async def accepted_approval(*args,**kwargs):return True
+        await rejected(reader.authorized_submission(owner.A,revision,handler_id=owner.A,
+            authorize=denied_approval,remaining=5),'ARCHIVE_SUBMISSION_NOT_AUTHORIZED')
+        await rejected(reader.authorized_submission(owner.A,revision,handler_id=owner.B,
+            authorize=accepted_approval,remaining=5),'ARCHIVE_SUBMISSION_NOT_AUTHORIZED')
+        permitted=await reader.authorized_submission(owner.A,revision,handler_id=owner.A,
+            authorize=accepted_approval,remaining=5)
+        assert permitted['submission']==prepared.submission
+        assert permitted['image_job_id']==str(image_id)
+        assert permitted['submission_sha256']==result['submission_sha256']
         assert prepared.photo_bytes==BODY and not prepared.can_generate
         assert prepared.validated_brief['content']==fixture.job()['design_brief']
         assert prepared.submission_sha256==result['submission_sha256']
@@ -114,8 +168,10 @@ async def run(port,password,certificate):
         await rejected(resolve(replace(binding,source_sha256='b'*64),purpose='read',remaining=5))
         await rejected(resolve(binding,purpose='generate',remaining=5),'ARCHIVE_EXECUTION_DISABLED')
         # A new pool/resolver reads committed input, independent of registration memory.
-        restart=ArchiveSources(await pool('quokka_archive_reader_login'),read_blob=read_blob,verify_bytes=decoder)
+        restart=ArchiveSources(await pool('quokka_archive_reader_login'),read_blob=read_blob,verify_bytes=decoder,approved_engines=approvals)
         assert (await restart.resolver(owner.A)(binding,purpose='read',remaining=5)).submission==prepared.submission
+        disallowed=ArchiveSources(qp,read_blob=read_blob,verify_bytes=decoder,approved_engines={owner.STORE:bad_pin})
+        await rejected(disallowed.resolver(owner.A)(revision,purpose='read',remaining=5),'ARCHIVE_ENGINE_NOT_APPROVED')
         async with reader.transaction(owner.A) as c:
             for sql in ('SELECT * FROM auth.users','INSERT INTO archive_source.assets(id) VALUES(gen_random_uuid())',
                         'UPDATE archive_source.assets SET revoked_at=CURRENT_TIMESTAMP','DELETE FROM archive_source.bindings'):
@@ -126,7 +182,7 @@ async def run(port,password,certificate):
         # Revocation while blob bytes are read must prevent delivery.
         async def revoke_during_read(key,*,remaining):
             await registrar.revoke(owner.A,asset_id);return BODY
-        revoked=ArchiveSources(qp,read_blob=revoke_during_read,verify_bytes=decoder)
+        revoked=ArchiveSources(qp,read_blob=revoke_during_read,verify_bytes=decoder,approved_engines=approvals)
         await rejected(revoked.resolver(owner.A)(binding,purpose='read',remaining=5))
         await rejected(registrar.register(owner.A,**args),'ARCHIVE_REGISTRATION_CONFLICT')
         # Membership revocation is visible on every read; restored only in this synthetic local fixture.

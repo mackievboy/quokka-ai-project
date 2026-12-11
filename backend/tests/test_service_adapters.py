@@ -24,7 +24,7 @@ from app.services.ad_execution import (Binding, EnginePin, ExecutionError, Lease
 from app.services.execution_producer import ExecutionProducer, ImageValidation, PreparedExecution
 from app.services.image_client import ImageAccess, ImageClient, ImageRoute
 from app.services.llm_client import LLMClientError
-from app.services.llm_stages import LLMContracts, LLMStages
+from app.services.llm_stages import LLMContracts, LLMStages, _stage_error
 from app.services.pipeline import ExecutionWorker
 from app.services.service_http import (ServiceCredential, ServiceHTTP, ServiceHTTPError,
                                        ServiceHTTPSettings, json_bytes)
@@ -123,6 +123,34 @@ class FakeImageRules:
 
 
 class AdapterTests(unittest.IsolatedAsyncioTestCase):
+    def test_stage_error_fields_preserve_legacy_paths_without_private_echo(self):
+        fields=['photo','photo.data','photo.media_type','image','image.data','appeal',
+            'experience','experience.when','experience.who[0]','today.place','photo.data',
+            'SECRET/path?token=private','experience.who[999999]','hero_appeal']
+        value={'error':{'code':'INVALID_REQUEST','message':'PRIVATE','fields':fields}}
+        brief=_stage_error(value,400,'brief',1)
+        post=_stage_error(value,400,'post',1)
+        self.assertEqual(brief.fields,('photo','photo.data','photo.media_type','today.place'))
+        self.assertEqual(post.fields,('image','image.data','appeal','experience','experience.when','experience.who[0]','today.place'))
+        self.assertNotIn('PRIVATE',str(post))
+
+    async def test_stage_400_http_preserves_image_and_experience_errors(self):
+        def handler(request):
+            return httpx.Response(400,json={'error':{'code':'INVALID_REQUEST','message':'PRIVATE',
+                'fields':['image.data','appeal','experience.feeling','PRIVATE_TOKEN']}})
+        async with ServiceHTTP(settings('https://llm.example.invalid'),transport=httpx.MockTransport(handler)) as http:
+            client=LLMStages(http,self.contracts)
+            with self.assertRaises(LLMClientError) as caught:
+                await client.call('post',prepare_input(SNAPSHOT),FINAL,'image/png',4,brief=BRIEF)
+        self.assertEqual(caught.exception.fields,('image.data','appeal','experience.feeling'))
+
+    async def test_unagreed_new_brief_mapping_is_not_inferred(self):
+        changed=deepcopy(BRIEF)
+        changed['content'].pop('appeal')
+        changed['content'].update(hero_appeal='new schema',visual_appeals=['new schema'])
+        with self.assertRaises(ExecutionError):
+            await self.llm.call('post',prepare_input(SNAPSHOT),FINAL,'image/png',4,brief=changed)
+        self.assertEqual(self.llm_requests,[])
     async def asyncSetUp(self):
         self.requests, self.llm_requests, self.validated_requests = [], [], []
         self.source = context()

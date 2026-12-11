@@ -17,7 +17,9 @@
 
 ## 조립
 
-`ArchiveSources(pool, read_blob=..., verify_bytes=..., registrar=...)`를 생성한다.
+`ArchiveSources(pool, read_blob=..., verify_bytes=..., approved_engines=..., registrar=...)`를 생성한다.
+
+`approved_engines`는 서버가 독립적으로 승인한 `{store_uuid: EnginePin}` 사전이며 필수다. 등록 요청의 engine에서 이 목록을 만들면 안 된다. 승인된 Archive ImageRoute와 같은 운영 설정에서 공급하고, 생성 시 사본을 고정한다. 초기 원본 조회 전 및 등록 트랜잭션 안에서 실제 작업의 store_id에 대한 version/SHA를 대조한다. 읽기에도 적용하므로 현재 승인 목록에서 빠진 pin의 기존 바인딩은 차단된다. 새 설정 적용·pin 변경은 별도 승인된 서버 구성으로 진행한다. 이번 변경은 공통 엔진 레지스트리나 운영 DB 설정을 추가하지 않는다.
 
 1. 실제 #66 접수 경로로 생성된 작업이 필요하다. 이 서비스는 메뉴·영업·Auth 계정·membership·작업을 자동 생성하지 않는다. 시험 매장 식별자나 담당자를 하드코딩하지 않는다.
 2. `ApprovedFixture`에는 인증 다운로드·외부 체크섬 확인을 마친 릴리스 request 원문 bytes, 신뢰하는 release UUID/요청 SHA/사진 SHA, `FixtureFacts`를 제공한다. 생성자에 임의 해시를 넣는 것은 승인 절차가 아니다. 서비스 인증·권한이 없는 클라이언트에게 생성자를 노출하지 않는다.
@@ -26,9 +28,13 @@
 5. `verify_bytes(asset, bytes, content_type=..., content_length=...)`에는 Image 소유 실제 디코딩 검증 함수를 동기 주입한다. MIME/JPEG 전체 디코딩·길이·SHA·치수 검증을 수행해야 한다. 이 서비스의 JPEG magic 검사는 디코딩을 대신하지 않는다. 서비스 자체에서 Pillow를 설치하거나 Image 코드를 복제하지 않는다.
 6. `registrar.register(actor, job_id=..., asset_id=..., blob_id=..., image_job_id=..., handler_id=..., engine=..., fixture=..., byte_length=..., width=..., height=..., remaining=...)`를 호출한다. 실제 바이트 I/O 전과 저장 시 권한을 확인한다. 외부 I/O 동안 DB 트랜잭션을 유지하지 않는다.
 7. 조회용 pool로 만든 `reader.resolver(verified_actor)`를 기존 Archive `ExecutionProducer`의 source resolver로 주입한다. 반환값은 기존 `PreparedExecution`이며 `can_generate=False`다. `purpose='generate'`는 거부한다. 원본을 읽기 전/후 DB의 현재 권한·철회·불변 바인딩을 다시 대조하고 해시와 fixture facts를 확인한다. 같은 고정 Image ID와 SNS/landing attempt 1만 제공한다.
+
+   revision 단위 Producer.preflight는 `RevisionBinding`을 전달하므로 resolver는 이를 직접 받는다. 채널별 `Binding`도 허용하되 attempt 1만 받으며 receipt의 채널 attempt 검증은 그대로 유지한다. revision 조회에서 존재하지 않는 attempt를 읽지 않는다.
 8. 운영 `ExecutionWorker`의 Archive 차단을 유지한다. 이번 입력 연결로 Image POST·LLM 호출·R2 PUT·confirmed revision·SNS 게시를 활성화하지 않는다.
 
 `reader.preflight(actor, binding, remaining=...)`는 읽기 전용 대조 후 요청된 `record`, `photo_asset`, `validated_brief`, 고정 Image ID, 담당자 UUID 및 출처/Archive 플래그를 반환한다. 자동 출력·파일 저장·외부 전송은 하지 않는다. 비공개 인계 채널과 전달 여부는 별도로 확인한다.
+
+실제 접수 자료가 필요한 별도 승인 경로에는 `reader.authorized_submission(actor, binding, handler_id=..., authorize=..., remaining=...)`를 사용한다. 서버의 필수 async authorize callback이 실제 접수 승인을 엄격한 True로 확인해야 하며, handler_id가 저장된 단일 담당자와 같고 현재 매장 인가·승인 엔진·고정 Image ID·제출 지문이 계속 일치해야 한다. 승인 뒤 원본 상태를 다시 검사하고 `PreparedExecution.submission`의 사본과 저장된 fingerprint/ID를 반환한다. 읽기 전용 preflight에는 submission을 추가하지 않는다. 이 함수도 POST/R2 쓰기나 접수권 소비를 수행하지 않는다. 실제 호출자는 별도 영속 단일 dispatch 승인 경로를 거쳐야 하며, 저장된 담당자 UUID만으로 권한을 얻지 않는다. 응답 유실 후 같은 ID 조회 원칙을 유지한다.
 
 원본 파일의 실제 private 저장소 준비, 메뉴/회차의 비공개 등록, 실제 사용자·담당자 및 고정 Image ID 확정, 공유 DB 적용은 여전히 실행 시 필요한 준비 항목이다. 후보 코드 완료와 실제 …5202 데이터 준비 완료를 구분한다. registry 조회 이후 원격 호출 중 권한이 바뀌는 것을 취소할 수 있다는 보장은 없다.
 
@@ -42,3 +48,5 @@ python -B backend/scripts/test_archive_source_postgres.py --bin-dir <existing-po
 ```
 
 단위 테스트와 localhost TLS PostgreSQL은 합성 JPEG bytes·가짜 디코더·합성 release를 사용한다. 실제 Image wheel 디코딩이나 실제 릴리스 일치를 검증했다고 보고하지 않는다. PostgreSQL 스크립트는 기존 공개/대표 이미지/점주 회귀, 신규 역할과 RLS, Migration rollback, 등록 충돌, 원접수자 제한, 재시작, 철회, 권한 증가의 fail-closed를 확인한다. 실제 서비스·공유 DB·사진·JWT·모델·R2를 사용하지 않는다.
+
+2026-12-11 리뷰 수정 검증: Backend 488개(Archive 11개·HTTP 어댑터 42개 포함), ComfyUI Mock 7개, pip check 통과. localhost TLS PostgreSQL에서 실제 DB resolver→기존 ExecutionProducer.preflight의 RevisionBinding 직접 연결, 모의 readyz GET 1건, 미승인 pin의 등록 전/트랜잭션 내 차단·원본/바인딩 INSERT 0건, 승인 목록 변경 후 기존 조회 차단, 명시 승인/담당자 검사를 거친 읽기 전용 submission 인계를 확인했다. 기존 공개/이미지/점주 회귀 및 임시 서버 종료도 확인했다. 실제 Image 접수·R2 쓰기·LLM 호출은 0건이다. 실제 wheel/JPEG 검증은 이번 합성 테스트의 결과로 주장하지 않는다.

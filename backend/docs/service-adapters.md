@@ -1,5 +1,15 @@
 # LLM/Image 호출 어댑터 — Backend 내부 연결 후보
 
+## 2026-12-11 리뷰 반영과 LLM 계약 상태
+
+LLM 담당자가 #54를 병합 없이 닫았다고 정정했다. 아래 #54의 `9d02c46`은 현재 계약이 아닌 레거시 호환 검토 기준이다. 새 v6t/cx68 PR의 필드·검증 패키지가 확정되기 전에는 Brief→Post의 appeal/experience 매핑을 운영에 연결하지 않는다. hero_appeal/visual_appeals 등 새 필드를 추정·이름 변경해 넘기지 않는다. incompatible Brief는 전송 전에 거부한다. 새 계약에 대한 코드 변경은 생산자/소비자 협의 후 별도로 진행한다.
+
+현재 레거시 `/brief`·`/post`의 400은 `/generate`의 오류 parser로 envelope/code/status를 확인하되, 단계별 안전한 field allowlist를 추가로 적용한다. brief의 photo/data/media_type, post의 image/data/media_type·appeal·experience 및 알려진 하위 경로를 보존한다. 임의 필드·토큰/URL·미확정 새 필드명은 전달하지 않는다. `/generate`의 필터·의미는 바꾸지 않았다.
+
+검증 패키지 배포 방식(JSON Schema와 서버 검증 또는 독립 검증 패키지), 경고 issues 목록, LLM 서비스 인증 정책은 새 LLM PR·Infra 협의 사항이다. 현재 full validator 필수·issues 전체 보류를 유지한다. credentials 생략이 서버 인증 구현 완료를 뜻하지 않는다. 새 인증을 가정하거나 내부망만으로 안전하다고 단정하지 않는다.
+
+Image 리뷰의 Archive revision 바인딩·등록 시 승인 pin·접수 자료 인계 보완은 [Archive 조립 문서](archive-source-candidate.md)를 따른다. 실제 LLM/Image/R2 실행은 이번 리뷰 수정에 포함하지 않는다.
+
 기존 [실행 후보](ad-execution-candidate.md)의 `Producer`를 실제 HTTP 호출로 구현한다. 기본 앱·점주 HTTP Router·worker 프로세스·공유 DB·외부 서비스를 자동 활성화하지 않는다. #66 접수 API와 공통 계약 파일은 변경하지 않는다.
 
 소비한 생산자 기준: [LLM #54 스키마](https://github.com/mackievboy/quokka-ai-project/blob/9d02c4658966a5a88fff4e87317db59192582a83/llm/app/schemas.py), [Image #68 전달 검증기](https://github.com/mackievboy/quokka-ai-project/blob/979a1cfd26785d600423e422b010491299970da7/ai_image/app/delivery_receipt.py), [Image의 compact 해시 호환 리뷰](https://github.com/mackievboy/quokka-ai-project/pull/69#pullrequestreview-6276116564). 이 파일들은 참조만 했으며 수정하지 않았다.

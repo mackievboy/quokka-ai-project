@@ -1,22 +1,47 @@
-"""#54 /brief and /post consumer; producer-owned schema validation is required."""
+"""Legacy #54 compatibility consumer; closed #54 is NOT the upcoming LLM contract."""
 import asyncio
 import base64
 from copy import deepcopy
 from dataclasses import dataclass
 import math
 import inspect
+import re
 
 from app.services.ad_execution import ExecutionError
-from app.services.llm_client import LLMGenerationResult, _request_body, _remote_error
+from app.services.llm_client import LLMGenerationResult, LLMClientError, _request_body, _remote_error, _known_field
 from app.services.service_http import ServiceHTTP, budget
+
+
+def _stage_error(response,status,stage,menu_count):
+    """Preserve only safe field paths of the legacy two-stage schema.
+
+    New hero_appeal/visual_appeals names are not approved by this compatibility
+    list. Revisit alongside the producer's new versioned contract.
+    """
+    base=_remote_error(response,status,menu_count) # validate envelope/code/status
+    def allowed(field):
+        if _known_field(field,menu_count):
+            return True
+        image='photo' if stage=='brief' else 'image'
+        if field in (image,image+'.data',image+'.media_type'):
+            return True
+        if stage!='post':
+            return False
+        if field in ('appeal','experience','experience.when','experience.who','experience.feeling'):
+            return True
+        return re.fullmatch(r'experience\.(when|who|feeling)\[(0|[1-9][0-9]?)\]',field) is not None
+    fields=tuple(dict.fromkeys(f for f in response['error']['fields'] if allowed(f))) if status==400 else ()
+    return LLMClientError(base.kind,http_status=base.http_status,fields=fields,request_state=base.request_state)
 
 
 @dataclass(frozen=True, repr=False)
 class LLMContracts:
     """Approved package callbacks, not imports from the llm/app source tree.
 
-    validate_request(stage, owned_payload) must apply #54's complete request
-    schema including grapheme/emoji rules. validate_response(stage, value)
+    For this legacy compatibility consumer validate_request(stage, owned_payload)
+    must apply the pinned old schema including grapheme/emoji rules. #54 was
+    closed; the upcoming producer contract requires a separately agreed mapping.
+    validate_response(stage, value)
     returns its validated envelope. Neither callback may perform model calls.
     """
     validate_request: object
@@ -74,7 +99,7 @@ class LLMStages:
                 remaining=max(0, end-asyncio.get_running_loop().time()), statuses=(200, 400, 500, 503), return_status=True)
             if status != 200:
                 try:
-                    error = _remote_error(response, status, len(prepared['store']['menus']))
+                    error = _stage_error(response, status, stage, len(prepared['store']['menus']))
                 except Exception:
                     raise ExecutionError('INVALID_LLM_ERROR_RESPONSE') from None
                 raise error

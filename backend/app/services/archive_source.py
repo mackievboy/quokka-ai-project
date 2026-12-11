@@ -16,10 +16,11 @@ import os
 from pathlib import Path
 import re
 import stat
+from types import MappingProxyType
 from uuid import UUID
 
 from app.schemas.ad_jobs import InputSnapshot
-from app.services.ad_execution import EnginePin, ExecutionError, digest, snapshot_hash
+from app.services.ad_execution import Binding, RevisionBinding, EnginePin, ExecutionError, digest, snapshot_hash
 from app.services.execution_producer import PreparedExecution
 from app.services.service_http import budget, json_bytes
 
@@ -215,11 +216,20 @@ BINDING_COLUMNS = ('job_id,store_id,revision,asset_id,actor_id,image_job_id,imag
 
 class ArchiveSources:
     """Source reads recheck current authority before and after private blob I/O."""
-    def __init__(self, pool, *, read_blob, verify_bytes, registrar=False):
+    def __init__(self, pool, *, read_blob, verify_bytes, approved_engines, registrar=False):
         if not callable(read_blob) or not callable(verify_bytes) or type(registrar) is not bool:
             raise ValueError('Explicit private blob reader and decoder are required.')
         self.pool, self.read_blob, self.verify_bytes = pool, read_blob, verify_bytes
         self.registrar = registrar
+        # Independent server approval, never inferred from register(engine=...).
+        if (type(approved_engines) is not dict or not approved_engines
+                or any(not isinstance(k,UUID) or type(v) is not EnginePin for k,v in approved_engines.items())):
+            raise ValueError('An explicit server-owned store engine approval map is required.')
+        self.approved_engines=MappingProxyType(dict(approved_engines))
+
+    def _require_engine(self, store_id, engine):
+        if type(engine) is not EnginePin or self.approved_engines.get(store_id)!=engine:
+            raise ExecutionError('ARCHIVE_ENGINE_NOT_APPROVED')
 
     @asynccontextmanager
     async def transaction(self, actor, *, write=False):
@@ -267,6 +277,7 @@ class ArchiveSources:
                                                 'FROM public.ad_jobs WHERE id=$1',job_id)
                     if permitted is None or permitted['created_by'] != actor:
                         raise ExecutionError('ARCHIVE_SOURCE_REJECTED')
+                    self._require_engine(permitted['store_id'],engine)
                     fixture.facts.check(json.loads(permitted['input_snapshot']))
                 asset = dict(id=asset_id, blob_id=blob_id, sha256=fixture.source_sha256,
                              byte_length=byte_length, width=width, height=height)
@@ -281,6 +292,7 @@ class ArchiveSources:
                                           'FROM public.ad_jobs WHERE id=$1', job_id)
                     if row is None or row['created_by'] != actor:
                         raise ExecutionError('ARCHIVE_SOURCE_REJECTED')
+                    self._require_engine(row['store_id'],engine)
                     snapshot = json.loads(row['input_snapshot'])
                     fixture.facts.check(snapshot)
                     submission = dict(job=job, photo_base64=base64.b64encode(body).decode(),
@@ -338,7 +350,10 @@ class ArchiveSources:
                 raise ExecutionError('ARCHIVE_SOURCE_REJECTED')
 
     async def _row(self, actor, binding):
-        if binding.attempt != 1:
+        if type(binding) not in (Binding,RevisionBinding):
+            raise ExecutionError('ARCHIVE_SOURCE_REJECTED')
+        binding.__post_init__()
+        if type(binding) is Binding and binding.attempt!=1:
             raise ExecutionError('ARCHIVE_SOURCE_REJECTED')
         async with self.transaction(actor) as c:
             row = await c.fetchrow('SELECT b.*, a.blob_id,a.sha256,a.byte_length,a.width,a.height,'
@@ -348,6 +363,7 @@ class ArchiveSources:
                 'AND b.revoked_at IS NULL AND a.revoked_at IS NULL', binding.job_id,binding.revision)
             if row is None:
                 raise ExecutionError('ARCHIVE_SOURCE_REJECTED')
+            self._require_engine(row['store_id'],EnginePin(row['engine_version'],row['engine_sha256']))
             expected=(binding.store_id,binding.source_asset_id,binding.source_sha256,
                       binding.snapshot_sha256,binding.image_job_id,binding.image_revision,
                       binding.engine.version,binding.engine.package_sha256)
@@ -367,6 +383,34 @@ class ArchiveSources:
                 request_sha256=row['request_sha256'],submission_sha256=row['submission_sha256'],
                 mode='archive',fixture_schema_only=True,brief_applied=False,
                 publish_eligible=False,generation_calls=0)
+
+    async def authorized_submission(self, actor, binding, *, handler_id, authorize, remaining):
+        """Explicit approved handoff only; not a one-shot dispatch claim or POST.
+
+        authorize is a trusted async approval check. The caller still needs its
+        separate durable single-dispatch authority before actually submitting.
+        """
+        checked_uuid(handler_id)
+        if not callable(authorize):
+            raise ExecutionError('ARCHIVE_SUBMISSION_NOT_AUTHORIZED')
+        async with asyncio.timeout(budget(remaining)):
+            prepared=await self.resolver(actor)(binding,purpose='read',remaining=remaining)
+            row=await self._row(actor,binding)
+            if row['handler_id']!=handler_id:
+                raise ExecutionError('ARCHIVE_SUBMISSION_NOT_AUTHORIZED')
+            try:
+                approved=await authorize(actor,handler_id,binding,row['submission_sha256'],remaining=remaining)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                raise ExecutionError('ARCHIVE_SUBMISSION_NOT_AUTHORIZED') from None
+            if approved is not True:
+                raise ExecutionError('ARCHIVE_SUBMISSION_NOT_AUTHORIZED')
+            latest=await self._row(actor,binding)
+            if latest!=row or prepared.submission_sha256!=row['submission_sha256']:
+                raise ExecutionError('ARCHIVE_SOURCE_REJECTED')
+            return dict(submission=deepcopy(prepared.submission),submission_sha256=row['submission_sha256'],
+                        image_job_id=str(row['image_job_id']),handler_id=str(handler_id),mode='archive')
 
     def resolver(self, actor):
         """Bind a verified actor at assembly; never infer actor from request data."""
