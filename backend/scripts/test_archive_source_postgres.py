@@ -4,6 +4,7 @@ No .env, shared DB, real image decoder, Image HTTP, models or R2 calls.
 """
 import asyncio
 import base64
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime,timedelta,timezone
 import hashlib
@@ -18,6 +19,7 @@ from app.core.owner_database import OwnerDatabase
 from app.schemas.ad_jobs import JobCreate
 from app.services.ad_jobs_sql import OwnerRepository
 from app.services.archive_source import ApprovedFixture,ArchiveSources,FixtureFacts
+from app.services.archive_dispatch import ArchiveDispatch
 from app.services.ad_execution import Binding,EnginePin,ExecutionError
 from app.services.execution_producer import ExecutionProducer,ImageValidation
 from app.services.image_client import ImageClient,ImageRoute,ImageAccess
@@ -54,6 +56,13 @@ async def run(port,password,certificate):
         assert await admin.fetchval("SELECT to_regclass('archive_source.assets')") is None
         assert not await admin.fetchval("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='quokka_archive_reader')")
         await admin.execute(migration)
+        dispatch_migration=(launcher.ROOT/'supabase/migrations/202612110003_archive_dispatch.sql').read_text(encoding='utf-8')
+        try:await admin.execute(dispatch_migration.replace('COMMIT;','SELECT 1/0; COMMIT;'))
+        except asyncpg.DivisionByZeroError:await admin.execute('ROLLBACK')
+        else:raise AssertionError('Dispatch migration failure was not atomic')
+        assert await admin.fetchval("SELECT to_regnamespace('archive_dispatch')") is None
+        assert not await admin.fetchval("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='quokka_archive_dispatcher')")
+        await admin.execute(dispatch_migration)
         for role in ('quokka_archive_reader_login','quokka_archive_registrar_login'):
             await admin.execute('ALTER ROLE '+role+" PASSWORD '"+password+"'")
         op=await pool('quokka_owner_api_login')
@@ -163,6 +172,105 @@ async def run(port,password,certificate):
         assert prepared.photo_bytes==BODY and not prepared.can_generate
         assert prepared.validated_brief['content']==fixture.job()['design_brief']
         assert prepared.submission_sha256==result['submission_sha256']
+        # Separate system pools; no actual Image POST, status request or R2 write.
+        for role in ('quokka_archive_approver_login','quokka_archive_dispatcher_login'):
+            await admin.execute('ALTER ROLE '+role+" PASSWORD '"+password+"'")
+        approver_pool=await pool('quokka_archive_approver_login')
+        dispatch_pool=await pool('quokka_archive_dispatcher_login')
+        approver=ArchiveDispatch(approver_pool,reader,approver=True)
+        dispatch=ArchiveDispatch(dispatch_pool,reader)
+        async def grant(value,expiry=None):
+            return await approver.approve(owner.A,value,handler_id=owner.A,
+                expires_at=expiry or datetime.now(timezone.utc)+timedelta(minutes=1),
+                authorize=accepted_approval,remaining=10)
+        async def claim(value):
+            return await dispatch.claim(owner.A,value,handler_id=owner.A,remaining=10)
+        await rejected(claim(revision),'ARCHIVE_DISPATCH_UNCONFIRMED')
+        assert await admin.fetchval('SELECT count(*) FROM archive_dispatch.consumptions')==0
+        expiry=datetime.now(timezone.utc)+timedelta(minutes=1)
+        await grant(revision,expiry);await grant(revision,expiry)
+        await rejected(grant(revision,expiry+timedelta(seconds=1)),'ARCHIVE_DISPATCH_UNCONFIRMED')
+        pair=await asyncio.gather(claim(revision),claim(revision))
+        assert sorted(v['action'] for v in pair)==['lookup_only','submit']
+        assert sum('submission' in v for v in pair)==1
+        assert await admin.fetchval('SELECT count(*) FROM archive_dispatch.consumptions')==1
+        # Simulate process loss after consumption: restart never releases payload again.
+        dispatch=ArchiveDispatch(await pool('quokka_archive_dispatcher_login'),reader)
+        again=await claim(revision)
+        assert again['action']=='lookup_only' and 'submission' not in again
+        assert again['image_job_id']==str(image_id)
+        # A dispatcher cannot mint approval; approver cannot consume; no table access.
+        for capability,sql in ((dispatch,'SELECT archive_dispatch.approve($1,$2,$3,$4,$5,$6)'),
+                               (approver,'SELECT archive_dispatch.consume($1,$2,$3,$4,$5)')):
+            async with capability.transaction() as c:
+                parameters=(owner.A,UUID(record.id),owner.A,image_id,result['submission_sha256'])
+                if capability is dispatch:parameters+= (expiry,)
+                await owner.denied(c,sql,*parameters)
+                await owner.denied(c,'SELECT image_job_id FROM archive_dispatch.approvals')
+        async def another():
+            new_record,_=await repo.submit(owner.A,owner.STORE,'dispatch-'+str(uuid4()),values)
+            new_image=uuid4()
+            registered=await registrar.register(owner.A,**{**args,'job_id':UUID(new_record.id),'image_job_id':new_image})
+            return replace(revision,job_id=UUID(new_record.id),image_job_id=new_image,
+                snapshot_sha256=registered['snapshot_sha256'])
+        # An unconsumed ticket becomes unusable on committed membership revocation.
+        second=await another();new_image=second.image_job_id
+        await grant(second)
+        await admin.execute('UPDATE public.store_memberships SET revoked_at=clock_timestamp() WHERE store_id=$1 AND user_id=$2',owner.STORE,owner.A)
+        await rejected(claim(second))
+        assert not await admin.fetchval('SELECT EXISTS(SELECT 1 FROM archive_dispatch.consumptions WHERE image_job_id=$1)',new_image)
+        await admin.execute('UPDATE public.store_memberships SET revoked_at=NULL WHERE store_id=$1 AND user_id=$2',owner.STORE,owner.A)
+        # A failure before COMMIT rolls back consumption, allowing the first real
+        # claimant after recovery; no caller received submit permission.
+        original_transaction=dispatch.transaction
+        @asynccontextmanager
+        async def fail_before_commit():
+            async with original_transaction() as c:
+                yield c
+                raise ExecutionError('SYNTHETIC_ROLLBACK')
+        dispatch.transaction=fail_before_commit
+        await rejected(claim(second),'SYNTHETIC_ROLLBACK')
+        assert not await admin.fetchval('SELECT EXISTS(SELECT 1 FROM archive_dispatch.consumptions WHERE image_job_id=$1)',new_image)
+        dispatch.transaction=original_transaction
+        # COMMIT actually succeeds, then its reply is lost. A new process must
+        # observe the consumed ID, not recover permission to POST it.
+        @asynccontextmanager
+        async def lose_commit_reply():
+            async with original_transaction() as c:yield c
+            raise ExecutionError('ARCHIVE_DISPATCH_UNCONFIRMED')
+        dispatch.transaction=lose_commit_reply
+        await rejected(claim(second),'ARCHIVE_DISPATCH_UNCONFIRMED')
+        dispatch=ArchiveDispatch(await pool('quokka_archive_dispatcher_login'),reader)
+        assert (await claim(second))['action']=='lookup_only'
+        await owner.denied(admin,'DELETE FROM archive_dispatch.consumptions WHERE image_job_id=$1',new_image,error_type=asyncpg.RaiseError)
+        expiring=await another()
+        await grant(expiring,datetime.now(timezone.utc)+timedelta(seconds=2))
+        await asyncio.sleep(2.1)
+        await rejected(claim(expiring),'ARCHIVE_DISPATCH_UNCONFIRMED')
+        assert not await admin.fetchval('SELECT EXISTS(SELECT 1 FROM archive_dispatch.consumptions WHERE image_job_id=$1)',expiring.image_job_id)
+        # Concurrent revocation must serialize with the SQL consumption check.
+        racing=await another();await grant(racing)
+        observer=await asyncpg.connect(user='postgres',**options)
+        pending=None
+        try:
+            async with admin.transaction():
+                await admin.execute('UPDATE public.store_memberships SET revoked_at=clock_timestamp() WHERE store_id=$1 AND user_id=$2',owner.STORE,owner.A)
+                pending=asyncio.create_task(claim(racing))
+                async with asyncio.timeout(5):
+                    while not await observer.fetchval("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE usename='quokka_archive_dispatcher_login' AND wait_event_type='Lock')"):
+                        await asyncio.sleep(.01)
+                assert not pending.done()
+            await rejected(pending,'ARCHIVE_DISPATCH_UNCONFIRMED')
+            assert not await admin.fetchval('SELECT EXISTS(SELECT 1 FROM archive_dispatch.consumptions WHERE image_job_id=$1)',racing.image_job_id)
+        finally:
+            if pending is not None and not pending.done():
+                pending.cancel();await asyncio.gather(pending,return_exceptions=True)
+            await observer.close()
+            await admin.execute('UPDATE public.store_memberships SET revoked_at=NULL WHERE store_id=$1 AND user_id=$2',owner.STORE,owner.A)
+        await admin.execute('GRANT SELECT(id) ON public.stores TO quokka_archive_dispatcher')
+        await rejected(claim(revision),'ARCHIVE_DISPATCH_UNAVAILABLE')
+        await admin.execute('REVOKE SELECT(id) ON public.stores FROM quokka_archive_dispatcher')
+        print('PASS: atomic one-shot claim, rollback/lost COMMIT reply, expiry, concurrent revocation, restart lookup-only, immutable ticket, separate roles and drift denial; no Image/R2 calls',flush=True)
         await rejected(reader.resolver(owner.B)(binding,purpose='read',remaining=5))
         await rejected(reader.resolver(owner.C)(binding,purpose='read',remaining=5))
         await rejected(resolve(replace(binding,source_sha256='b'*64),purpose='read',remaining=5))

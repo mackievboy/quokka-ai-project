@@ -34,7 +34,21 @@
 
 `reader.preflight(actor, binding, remaining=...)`는 읽기 전용 대조 후 요청된 `record`, `photo_asset`, `validated_brief`, 고정 Image ID, 담당자 UUID 및 출처/Archive 플래그를 반환한다. 자동 출력·파일 저장·외부 전송은 하지 않는다. 비공개 인계 채널과 전달 여부는 별도로 확인한다.
 
-실제 접수 자료가 필요한 별도 승인 경로에는 `reader.authorized_submission(actor, binding, handler_id=..., authorize=..., remaining=...)`를 사용한다. 서버의 필수 async authorize callback이 실제 접수 승인을 엄격한 True로 확인해야 하며, handler_id가 저장된 단일 담당자와 같고 현재 매장 인가·승인 엔진·고정 Image ID·제출 지문이 계속 일치해야 한다. 승인 뒤 원본 상태를 다시 검사하고 `PreparedExecution.submission`의 사본과 저장된 fingerprint/ID를 반환한다. 읽기 전용 preflight에는 submission을 추가하지 않는다. 이 함수도 POST/R2 쓰기나 접수권 소비를 수행하지 않는다. 실제 호출자는 별도 영속 단일 dispatch 승인 경로를 거쳐야 하며, 저장된 담당자 UUID만으로 권한을 얻지 않는다. 응답 유실 후 같은 ID 조회 원칙을 유지한다.
+실제 접수 자료가 필요한 별도 승인 경로에는 `reader.authorized_submission(actor, binding, handler_id=..., authorize=..., remaining=...)`를 사용한다. 서버의 필수 async authorize callback이 실제 접수 승인을 엄격한 True로 확인해야 하며, handler_id가 저장된 단일 담당자와 같고 현재 매장 인가·승인 엔진·고정 Image ID·제출 지문이 계속 일치해야 한다. 승인 뒤 원본 상태를 다시 검사하고 `PreparedExecution.submission`의 사본과 저장된 fingerprint/ID를 반환한다. 읽기 전용 preflight에는 submission을 추가하지 않는다. 이 함수도 POST/R2 쓰기나 접수권 소비를 수행하지 않는다. 실제 호출자는 아래 영속 단일 dispatch 승인 경로를 거쳐야 하며, 저장된 담당자 UUID만으로 권한을 얻지 않는다. 응답 유실 후 같은 ID 조회 원칙을 유지한다.
+
+## 영속 단일 접수권 후보
+
+생산자는 별도 승인된 Backend 시험 접수 조립이며, 소비자는 단일 접수 담당자의 제출/동일 ID 조회 분기다. 신규 [Migration](../../supabase/migrations/202612110003_archive_dispatch.sql)은 기존 Archive 입력 Migration 다음에 적용한다. 실제 환경에는 아직 적용하지 않았다. 기존 worker나 Image wire 계약을 바꾸지 않는다.
+
+- 승인 발급은 `ArchiveDispatch(approver_pool, reader, approver=True).approve(actor, binding, handler_id=..., expires_at=..., authorize=..., remaining=...)`로 수행한다. 서버의 명시적인 실제 접수 승인 정책을 거쳐야 하며 만료 시각도 신뢰하는 서버가 정한다. `archive_dispatch.approvals`에는 실제 작업·원접수자·고정 Image ID·담당자·제출 지문·승인 기한을 불변 저장한다. 동일 승인 재확인은 멱등하지만 ID/기한을 바꾼 재발급은 허용하지 않는다. 원본 등록이나 preflight가 자동으로 승인 행을 만들지 않는다.
+- 소비는 별도 `ArchiveDispatch(dispatcher_pool, reader).claim(...)`로 수행한다. 매번 현재 승인 엔진·원본 bytes·스냅샷/제출 해시를 검사하고, SQL 안에서 원접수자·활성 membership·매장·원본/바인딩 철회를 다시 확인한다. 관련 행의 SHARE lock을 커밋까지 유지하므로 먼저 잠근 권한 철회가 커밋되면 오래된 인가로 소비하지 못한다. 외부 I/O 동안 DB lock을 잡지 않는다.
+- 고정 Image ID당 `consumptions` PK 하나와 승인 행의 잠금으로 한 호출만 소비한다. **소비 COMMIT 응답까지 성공한 호출만** `action=submit`과 비공개 submission을 받는다. 재호출·동시 패자·프로세스 재시작은 `action=lookup_only`와 같은 Image ID만 받고 submission을 받지 않는다. 수신한 submit 자료는 해당 호출에서 최대 한 번만 사용하며 새 권한으로 보관/재생하지 않는다.
+- 커밋 응답 유실은 `ARCHIVE_DISPATCH_UNCONFIRMED`다. 승인 여부를 추측하거나 submission을 반환하지 않는다. 실제 커밋 전 실패는 롤백되고, 실제 커밋 후 유실은 다음 호출에서도 조회만 허용한다. 소비 직후 중단되어 실제 POST가 0건일 수도 있다. 이 경우에도 소비를 회수하거나 다른 Image ID로 바꾸지 않는다. 같은 ID의 404·응답 유실도 재제출 근거가 아니다. 정확히 한 번의 원격 전달을 보장하는 기능이 아니다.
+- `lookup_only`는 Image 조회 결과가 아닌 Backend의 다음 동작 제한이다. 실제 상태 대조는 별도 승인된 호출자가 같은 ID로 `ImageClient.status`를 호출한다. 조회 실패나 PUBLISHED만으로 생성·저장 성공을 추측하지 않는다. 이번 구현은 Image POST/GET·R2 쓰기·HTTP Router를 조립하지 않았다.
+- approver와 dispatcher는 별도 제한 LOGIN이다. 승인 역할은 소비할 수 없고 소비 역할은 승인할 수 없다. 양쪽 모두 업무/Archive 테이블 직접 접근·UPDATE/DELETE가 없다. 신규 스키마 함수만 실행한다. 사용자 인증은 이 시스템 SQL 역할과 별개로 신뢰하는 조립에서 검증한다. `actor`와 `handler_id`를 HTTP body나 GitHub ID에서 인증 근거로 가져오면 안 된다.
+- SQL 함수는 postgres 소유 `SECURITY DEFINER`, 고정 `search_path=pg_catalog`, 정적 qualified SQL, 고정 입력 바인딩 검사를 사용한다. 신규 테이블은 FORCE RLS이고 직접 접근 정책이 없다. 이 함수 경로는 의도된 제한 시스템 권한 상승이며 일반 사용자 RLS 통과로 보고하지 않는다. 원본 조립과 달리 접수권 SQL 감사는 직접 테이블 권한이 전혀 없는지와 두 역할의 함수 실행 권한 분리를 검사한다. 관련 리뷰는 Backend(인가·원자성·비밀 비노출), Infra(별도 TLS pool/Secret), Image(고정 ID 조회·접수 경계)다.
+
+승인 철회가 필요하면 기존 원본/바인딩 철회 또는 승인 기한으로 소비를 차단한다. 소비 이력 삭제·접수권 초기화·자동 lease 회수는 없다. 소비 커밋 후 권한 철회가 이미 시작된 원격 요청을 취소한다고 보장하지 않는다. 실제 공유 환경 승인 등록·고정 ID/담당자 합의·Image 접수/R2 쓰기 허가는 이번 구현에 포함되지 않는다.
 
 원본 파일의 실제 private 저장소 준비, 메뉴/회차의 비공개 등록, 실제 사용자·담당자 및 고정 Image ID 확정, 공유 DB 적용은 여전히 실행 시 필요한 준비 항목이다. 후보 코드 완료와 실제 …5202 데이터 준비 완료를 구분한다. registry 조회 이후 원격 호출 중 권한이 바뀌는 것을 취소할 수 있다는 보장은 없다.
 
@@ -50,3 +64,5 @@ python -B backend/scripts/test_archive_source_postgres.py --bin-dir <existing-po
 단위 테스트와 localhost TLS PostgreSQL은 합성 JPEG bytes·가짜 디코더·합성 release를 사용한다. 실제 Image wheel 디코딩이나 실제 릴리스 일치를 검증했다고 보고하지 않는다. PostgreSQL 스크립트는 기존 공개/대표 이미지/점주 회귀, 신규 역할과 RLS, Migration rollback, 등록 충돌, 원접수자 제한, 재시작, 철회, 권한 증가의 fail-closed를 확인한다. 실제 서비스·공유 DB·사진·JWT·모델·R2를 사용하지 않는다.
 
 2026-12-11 리뷰 수정 검증: Backend 488개(Archive 11개·HTTP 어댑터 42개 포함), ComfyUI Mock 7개, pip check 통과. localhost TLS PostgreSQL에서 실제 DB resolver→기존 ExecutionProducer.preflight의 RevisionBinding 직접 연결, 모의 readyz GET 1건, 미승인 pin의 등록 전/트랜잭션 내 차단·원본/바인딩 INSERT 0건, 승인 목록 변경 후 기존 조회 차단, 명시 승인/담당자 검사를 거친 읽기 전용 submission 인계를 확인했다. 기존 공개/이미지/점주 회귀 및 임시 서버 종료도 확인했다. 실제 Image 접수·R2 쓰기·LLM 호출은 0건이다. 실제 wheel/JPEG 검증은 이번 합성 테스트의 결과로 주장하지 않는다.
+
+영속 접수권 보완 검증: Backend 493개(신규 접수권 단위 5개)·Mock 7개·pip check 통과. 새 localhost TLS PostgreSQL에서 Migration 원자 rollback, 미승인 소비 거절, 동일 승인 멱등 확인/기한 변경 충돌, 동시 소비 1건, 재시작 후 lookup_only, 소비 커밋 전 rollback과 커밋 후 응답 유실, DB 시각 기준 만료, 소비와 동시 membership 철회 직렬화, 역할 분리·직접 조회/삭제 금지·과권한 fail-closed를 확인했다. 기존 공개/이미지/점주/Archive 회귀도 통과했고 임시 서버를 종료했다. 실제 Image 접수·R2 쓰기·LLM 호출·공유 DB 적용은 수행하지 않았다.

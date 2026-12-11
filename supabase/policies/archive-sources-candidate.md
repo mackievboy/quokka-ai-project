@@ -13,3 +13,13 @@
 - 모든 변경은 하나의 transaction이다. 적용 실패는 rollback하며 재적용은 충돌로 실패한다. 일부 객체가 있으면 임의 채택/덮어쓰기하지 않는다. shared/운영 적용은 별도 검토·승인·TLS·Secret 공급 후 진행한다.
 - 적용 후 문제 발생 시 신규 등록/조회를 비활성화하고 기존 public/owner 서비스를 유지한다. 등록 데이터가 있으면 DROP을 자동 복구로 사용하지 않는다. 역할 자격증명 회수·데이터 보존·복구는 별도 승인한다.
 - 관련 리뷰: Backend(권한/무결성), Image(원본 디코더·release facts 매핑), Infra(private blob 공급/TLS/제한 LOGIN), Frontend(시험 데이터 추가 후 기존 공개 조회 비노출). 공통 ERD/SECURITY의 공식 변경은 별도 협의이며 본 후보는 해당 파일을 수정하지 않는다.
+
+## 영속 접수권 후속 Migration
+
+정책 원본은 [202612110003_archive_dispatch.sql](../migrations/202612110003_archive_dispatch.sql)이다. 입력 registry 다음에 적용하며 기존 Migration·public 테이블·기존 역할의 grants/정책은 변경하지 않는다. 신규 `archive_dispatch` 스키마의 approvals/consumptions와 불변 trigger, approver/dispatcher 그룹·LOGIN 각 1개만 추가한다. 비밀번호는 NULL이며 실행 계정 공급·공유 환경 적용은 별도 승인 대상이다.
+
+두 테이블은 ENABLE/FORCE RLS이고 사용자 정책·직접 테이블 grants가 없다. postgres 소유 SECURITY DEFINER 함수가 의도된 시스템 권한으로 명시적인 원접수자/매장/membership/원본/담당자/고정 ID/제출 지문을 검사한다. 이 함수의 postgres 권한을 일반 사용자 RLS 검증으로 해석하지 않는다. search_path는 pg_catalog로 고정하며 동적 SQL과 사용자 경로를 사용하지 않는다. 내부 lock_input은 두 실행 역할과 PUBLIC 모두 실행할 수 없다. approve는 approver만, consume은 dispatcher만 호출한다. 일반 owner/worker/reader/registrar/anon/authenticated/service_role에는 신규 스키마 권한을 부여하지 않는다.
+
+승인 발급 정책은 Backend에서 명시적으로 주입하고 시스템 pool은 관리 조립에만 공급한다. 접수 담당자 UUID 보관만으로 승인되지 않는다. 소비는 관련 원본/인가 행에 SHARE lock을 잡고 승인 행을 FOR UPDATE로 잠근 뒤 고정 Image ID PK에 한 행을 추가한다. 이 커밋 이후에는 소비를 삭제/갱신하거나 lease 만료로 되돌릴 수 없다. 원격 I/O는 잠금 밖에서 수행하며 커밋 응답이 유실되면 동일 ID 조회만 허용한다. 새 ID 재발급이나 실제 Image/R2 전송은 이 Migration이 허가하지 않는다.
+
+적용 실패는 역할·스키마를 포함해 rollback한다. 데이터가 생긴 이후 자동 DROP/역 Migration은 제공하지 않는다. 문제 발생 시 신규 승인·소비 조립을 중지하고 이력을 보존한다. 자격증명 회수·데이터 보관/삭제·공통 ERD/SECURITY 반영은 관련 리뷰 후 별도 진행한다.
