@@ -88,6 +88,8 @@ async function main() {
   const unconfiguredMap = resolveMapProvider('kakao', false)
   assert.equal(unconfiguredMap.capability.configured, false)
   assert.equal(unconfiguredMap.renderMode, 'fixture-canvas')
+  assert.equal(resolveMapProvider('kakao', true, false).capability.configured, false)
+  assert.equal(resolveMapProvider('kakao', true, false).renderMode, 'fixture-canvas')
   assert.equal(resolveMapProvider('kakao', true).renderMode, 'native-view')
 
   const pendingReview = initialAdminAdReviews[0]
