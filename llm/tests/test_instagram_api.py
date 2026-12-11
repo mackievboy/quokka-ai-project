@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.publishing import api
+from app.publishing import instagram as api_instagram
 from app.publishing.api import SERVICE_TOKEN_ENV, get_instagram_client_factory
 from tests.test_instagram import USER, TOKEN, FakeMeta, FakeTimer, limit_reply, meta_error, ok_id, status
 
@@ -591,3 +592,246 @@ def test_깨진_JSON은_400_INVALID_REQUEST() -> None:
     )
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "INVALID_REQUEST"
+
+
+# ---- POST /instagram/publish ----
+
+PUBLISH_BODY = {"account_id": USER, "container_id": "300", "plan_hash": "sha256:abc123", "send_id": "send-0001"}
+ECHO = PUBLISH_BODY
+
+
+def post_publish(body: dict | None = None, headers: dict | None = None):
+    return http.post("/instagram/publish", json=PUBLISH_BODY if body is None else body, headers=AUTH if headers is None else headers)
+
+
+def test_FINISHED면_한_번_게시하고_식별자를_돌려준다() -> None:
+    meta = use(_ClosingFakeMeta(status("FINISHED"), ok_id("900")))
+    response = post_publish()
+    assert response.status_code == 200
+    assert response.json() == {"result": "published", "media_id": "900", **ECHO}
+    assert len(publish_requests(meta)) == 1
+    assert meta.closed == 1
+
+
+def test_이미_PUBLISHED면_보내지_않고_already_published() -> None:
+    meta = use(_ClosingFakeMeta(status("PUBLISHED")))
+    response = post_publish()
+    assert response.status_code == 200
+    assert response.json() == {"result": "already_published", **ECHO}  # 게시물 ID는 모른다
+    assert publish_requests(meta) == []
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        httpx2.ReadError("connection closed"),
+        (500, {"error": {"code": 1, "error_subcode": 99}}),
+        meta_error(400, 1, 2207001),  # 목록에 없는 code
+        httpx2.Response(502, text="<html>proxy</html>"),
+        (200, {"unexpected": True}),  # 게시물 ID 없음
+    ],
+)
+def test_보낸_뒤_결과를_모르면_200_uncertain(reply: object) -> None:
+    meta = use(_ClosingFakeMeta(status("FINISHED"), reply))
+    response = post_publish()
+    assert response.status_code == 200
+    assert response.json() == {"result": "uncertain", **ECHO}
+    assert len(publish_requests(meta)) == 1
+
+
+def test_게시_요청_도중_끝_시각에_끊기면_uncertain() -> None:
+    def timer_rings() -> Exception:
+        FakeTimer.made[0].fire()
+        return httpx2.ReadError("connection closed")
+
+    use(_ClosingFakeMeta(status("FINISHED"), timer_rings))
+    assert post_publish().json()["result"] == "uncertain"
+
+
+def assert_publish_error(response, status_code: int, code: str, *, sent: bool, echo: bool = True) -> dict:
+    assert response.status_code == status_code, response.text
+    body = response.json()
+    assert body["error"]["code"] == code
+    assert body["media_publish_sent"] is sent
+    if echo:
+        assert {k: body[k] for k in ECHO} == ECHO
+    else:
+        assert not set(ECHO) & set(body)
+    return body
+
+
+@pytest.mark.parametrize(
+    ("reply", "code", "meta_info"),
+    [
+        (meta_error(400, 9, 2207042), "PUBLISH_LIMIT_REACHED", {"http_status": 400, "code": 9, "subcode": 2207042}),
+        (meta_error(400, 4, 2207051), "PUBLISH_REJECTED", {"http_status": 400, "code": 4, "subcode": 2207051}),
+        (meta_error(400, 9007, 2207027), "PUBLISH_REJECTED", {"http_status": 400, "code": 9007, "subcode": 2207027}),
+    ],
+)
+def test_확인된_게시_거절은_424와_media_publish_sent_true(reply: object, code: str, meta_info: dict) -> None:
+    meta = use(_ClosingFakeMeta(status("FINISHED"), reply))
+    body = assert_publish_error(post_publish(), 424, code, sent=True)
+    assert body["error"]["meta"] == meta_info
+    assert len(publish_requests(meta)) == 1
+
+
+@pytest.mark.parametrize(
+    ("reply", "status_code", "code"),
+    [
+        (status("EXPIRED"), 409, "CONTAINER_EXPIRED"),
+        (status("ERROR"), 409, "CONTAINER_EXPIRED"),
+        (status("IN_PROGRESS"), 409, "CONTAINER_NOT_READY"),
+        (status("SOMETHING_NEW"), 409, "CONTAINER_NOT_READY"),
+        (meta_error(400, 190, 463), 424, "META_REJECTED"),
+        (meta_error(500, 1, 99), 424, "META_UNAVAILABLE"),
+        (httpx2.ConnectError("refused"), 424, "META_UNAVAILABLE"),
+    ],
+)
+def test_보내기_전에_멈추면_media_publish_sent_false(reply: object, status_code: int, code: str) -> None:
+    meta = use(_ClosingFakeMeta(reply))
+    assert_publish_error(post_publish(), status_code, code, sent=False)
+    assert publish_requests(meta) == []
+
+
+def test_보내기_전_확인의_Meta_오류는_meta_칸을_담는다() -> None:
+    use(_ClosingFakeMeta(meta_error(400, 190, 463)))
+    body = post_publish().json()
+    assert body["error"]["meta"] == {"http_status": 400, "code": 190, "subcode": 463}
+
+
+def test_계정이_다르면_Meta를_부르지_않고_ACCOUNT_MISMATCH() -> None:
+    meta = use(_ClosingFakeMeta())
+    body = dict(PUBLISH_BODY, account_id="1")
+    response = post_publish(body)
+    assert response.status_code == 409
+    result = response.json()
+    assert result["error"]["code"] == "ACCOUNT_MISMATCH" and result["media_publish_sent"] is False
+    assert {k: result[k] for k in ECHO} == body  # 받은 값을 그대로 돌려준다
+    assert meta.requests == []
+
+
+def test_같은_컨테이너_게시가_진행_중이면_PUBLISH_IN_PROGRESS() -> None:
+    meta = use(_ClosingFakeMeta())
+    lock = api_instagram._container_lock("300")
+    lock.acquire()
+    try:
+        assert_publish_error(post_publish(), 409, "PUBLISH_IN_PROGRESS", sent=False)
+    finally:
+        lock.release()
+    assert meta.requests == []
+
+
+def test_게시_설정이_없으면_SERVICE_UNAVAILABLE과_false(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(api, "_new_client", lambda: api.InstagramClient(api.InstagramConfig.from_env()))
+    assert_publish_error(post_publish(), 503, "SERVICE_UNAVAILABLE", sent=False)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {k: v for k, v in PUBLISH_BODY.items() if k != "send_id"},
+        dict(PUBLISH_BODY, container_id="abc"),
+        dict(PUBLISH_BODY, account_id="17840000000000001/media"),
+        dict(PUBLISH_BODY, plan_hash=""),
+        dict(PUBLISH_BODY, extra=1),
+    ],
+)
+def test_게시_요청_형식_오류는_400과_false이고_식별자를_넣지_않는다(body: dict) -> None:
+    meta = use(_ClosingFakeMeta())
+    assert_publish_error(post_publish(body), 400, "INVALID_REQUEST", sent=False, echo=False)
+    assert meta.made == []
+
+
+@pytest.mark.parametrize(("token", "status_code", "code"), [("wrong", 401, "UNAUTHORIZED"), (None, 503, "SERVICE_UNAVAILABLE")])
+def test_게시_인증_실패도_media_publish_sent_false(
+    monkeypatch: pytest.MonkeyPatch, token: str | None, status_code: int, code: str
+) -> None:
+    if token is None:
+        monkeypatch.delenv(SERVICE_TOKEN_ENV)
+    meta = use(_ClosingFakeMeta())
+    response = post_publish(headers={"Authorization": f"Bearer {token}"})
+    assert_publish_error(response, status_code, code, sent=False, echo=False)
+    assert meta.made == []
+
+
+def test_게시_예상_밖_오류는_500이고_media_publish_sent를_넣지_않는다() -> None:
+    def broken_factory():
+        raise RuntimeError("boom")
+
+    app.dependency_overrides[get_instagram_client_factory] = lambda: broken_factory
+    response = post_publish()
+    assert response.status_code == 500
+    assert "media_publish_sent" not in response.json()  # 판별할 수 없으면 Backend는 결과 불명으로 본다
+
+
+def test_게시_로그에_토큰과_Meta_원문이_없다(caplog: pytest.LogCaptureFixture) -> None:
+    use(_ClosingFakeMeta(status("FINISHED"), meta_error(400, 1, 2207001)))
+    with caplog.at_level(logging.DEBUG):
+        post_publish()
+    for secret in (TOKEN, SERVICE_TOKEN, "원문 오류 메시지", "TRACE1"):
+        assert secret not in caplog.text
+
+
+# ---- POST /instagram/reconcile ----
+
+RECONCILE_BODY = {"account_id": USER, "container_id": "300"}
+
+
+def post_reconcile(body: dict | None = None):
+    return http.post("/instagram/reconcile", json=RECONCILE_BODY if body is None else body, headers=AUTH)
+
+
+@pytest.mark.parametrize("state", ["PUBLISHED", "FINISHED", "IN_PROGRESS", "ERROR", "EXPIRED"])
+def test_대조는_상태만_읽어_그대로_돌려준다(state: str) -> None:
+    meta = use(_ClosingFakeMeta(status(state)))
+    response = post_reconcile()
+    assert response.status_code == 200
+    assert response.json() == {**RECONCILE_BODY, "status_code": state}
+    assert [r.method for r in meta.requests] == ["GET"]
+    assert publish_requests(meta) == []
+
+
+def test_대조_계정이_다르면_조회하지_않는다() -> None:
+    meta = use(_ClosingFakeMeta())
+    response = post_reconcile(dict(RECONCILE_BODY, account_id="1"))
+    assert response.status_code == 409
+    body = response.json()
+    assert body["error"]["code"] == "ACCOUNT_MISMATCH"
+    assert body["container_id"] == "300"
+    assert "media_publish_sent" not in body
+    assert meta.requests == []
+
+
+@pytest.mark.parametrize(
+    ("reply", "code"),
+    [
+        (meta_error(400, 190, 463), "META_REJECTED"),
+        (meta_error(400, 4, 0, transient=True), "META_UNAVAILABLE"),
+        (httpx2.ConnectError("refused"), "META_UNAVAILABLE"),
+        ((200, {"id": "300"}), "META_UNAVAILABLE"),  # status_code 없음
+    ],
+)
+def test_대조_Meta_오류(reply: object, code: str) -> None:
+    use(_ClosingFakeMeta(reply))
+    response = post_reconcile()
+    assert response.status_code == 424
+    body = response.json()
+    assert body["error"]["code"] == code
+    assert {k: body[k] for k in RECONCILE_BODY} == RECONCILE_BODY
+    assert "media_publish_sent" not in body
+
+
+def test_대조_도중_150초가_되면_META_UNAVAILABLE() -> None:
+    def timer_rings() -> Exception:
+        FakeTimer.made[0].fire()
+        return httpx2.ReadError("connection closed")
+
+    use(_ClosingFakeMeta(timer_rings))
+    assert post_reconcile().json()["error"]["code"] == "META_UNAVAILABLE"
+
+
+def test_대조_형식_오류는_400() -> None:
+    response = post_reconcile({"account_id": USER, "container_id": "../me"})
+    assert response.status_code == 400
+    assert response.json()["error"]["fields"] == ["container_id"]
+    assert "media_publish_sent" not in response.json()

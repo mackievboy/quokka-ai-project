@@ -3,6 +3,8 @@
 경로
   GET  /instagram/limit      남은 게시 한도 조회 (읽기만)
   POST /instagram/prepare    게시 준비: 최종 컨테이너를 FINISHED까지 만들고 멈춘다. 게시 요청은 보내지 않는다
+  POST /instagram/publish    준비한 컨테이너 게시: 게시 요청을 많아야 한 번 보낸다. 오류에는 media_publish_sent
+  POST /instagram/reconcile  결과 불명인 컨테이너 상태만 읽는다
 
 서비스 토큰 (#74 4절 '서비스 인증', 전달 방식은 Infra와 확정 전까지 아래로 둔다)
 - 환경변수 LLM_SERVICE_TOKEN(32자 이상)과 요청 헤더 `Authorization: Bearer <토큰>`을 같은 시간이 걸리는 비교로 맞춘다.
@@ -52,6 +54,10 @@ from app.publishing.api_schemas import (
     MetaErrorInfo,
     PrepareRequest,
     PrepareResponse,
+    PublishRequest,
+    PublishResponse,
+    ReconcileRequest,
+    ReconcileResponse,
 )
 from app.publishing.checks import check_image_url
 from app.publishing.instagram import (
@@ -67,6 +73,8 @@ from app.publishing.instagram import (
     InstagramNetworkError,
     PreparationRefusedError,
     PreparationStoppedError,
+    PublishNotSentError,
+    PublishRejectedError,
     is_caption_rejection,
     is_meta_unavailable,
 )
@@ -76,6 +84,7 @@ logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
 SERVICE_TOKEN_ENV = "LLM_SERVICE_TOKEN"
+PUBLISH_PATH = "/instagram/publish"
 SERVICE_TOKEN_MIN_LENGTH = 32
 
 # code → (HTTP 상태, 안내 문장). 안내 문장에는 요청 값·Meta 원문을 넣지 않는다.
@@ -194,6 +203,10 @@ class InstagramRoute(APIRoute):
             except Exception as error:  # noqa: BLE001 - 원문이 로그에 남지 않게 종류 이름만 남긴다
                 logger.error("instagram %s 예상 밖 오류: %s", path, type(error).__name__)
                 failed = InstagramFailure("INTERNAL_ERROR")
+            if path == PUBLISH_PATH and failed.code != "INTERNAL_ERROR":
+                # 인증·형식 오류 등 경로 함수 밖에서 멈춘 경우도 게시 요청은 보내지 않았다.
+                # 예상 밖 오류(500)는 보냈는지 판별할 수 없어 넣지 않는다(Backend는 결과 불명으로 본다).
+                failed.identifiers.setdefault("media_publish_sent", False)
             logger.warning("instagram %s 오류: %s", path, failed.code)
             return failed.response()
 
@@ -395,4 +408,69 @@ def prepare(request: PrepareRequest, factory: ClientFactory) -> PrepareResponse:
     except InstagramFailure as failure:
         if failure.code == "SERVICE_UNAVAILABLE" and "request_id" not in failure.identifiers:
             raise _prepare_failure(request, "SERVICE_UNAVAILABLE") from None  # 설정 없음: 식별자를 붙여 돌려준다
+        raise
+
+
+# ---- POST /instagram/publish · /instagram/reconcile ----
+
+
+def _meta_info(error: PublishNotSentError | PublishRejectedError) -> MetaErrorInfo | None:
+    if error.http_status is None:
+        return None
+    return MetaErrorInfo(http_status=error.http_status, code=error.meta_code, subcode=error.meta_subcode)
+
+
+@router.post("/publish", response_model=PublishResponse, response_model_exclude_none=True, responses=_ERROR_RESPONSES)
+def publish(request: PublishRequest, factory: ClientFactory) -> PublishResponse:
+    """준비한 컨테이너 게시 (#74 2·4절). Backend가 sending을 커밋한 뒤 한 번만 부른다. 자동 재전송 금지.
+
+    모든 응답(오류 포함)에 account_id·container_id·plan_hash·send_id를 그대로 돌려준다.
+    오류에는 media_publish_sent(이번 호출이 게시 요청을 보냈는지)를 넣는다. 결과 불명은 200 uncertain이다.
+    """
+    echo = {
+        "account_id": request.account_id,
+        "container_id": request.container_id,
+        "plan_hash": request.plan_hash,
+        "send_id": request.send_id,
+    }
+
+    def work(client: InstagramClient) -> PublishResponse:
+        try:
+            outcome = client.publish_prepared(request.container_id, account_id=request.account_id)
+        except PublishNotSentError as error:
+            raise InstagramFailure(error.code, meta=_meta_info(error), media_publish_sent=False, **echo) from None
+        except PublishRejectedError as error:
+            raise InstagramFailure(error.code, meta=_meta_info(error), media_publish_sent=True, **echo) from None
+        if outcome.result == "uncertain":
+            logger.warning("instagram 게시 결과 불명: container_id=%s send_id=%s", request.container_id, request.send_id)
+        return PublishResponse(result=outcome.result, media_id=outcome.media_id, **echo)  # type: ignore[arg-type]
+
+    try:
+        return _with_client(factory, work)
+    except InstagramFailure as failure:
+        if failure.code == "SERVICE_UNAVAILABLE" and "send_id" not in failure.identifiers:
+            # 게시 설정 없음: 클라이언트를 만들지 못해 게시 요청을 보내지 않았다
+            raise InstagramFailure("SERVICE_UNAVAILABLE", media_publish_sent=False, **echo) from None
+        raise
+
+
+@router.post("/reconcile", response_model=ReconcileResponse, responses=_ERROR_RESPONSES)
+def reconcile(request: ReconcileRequest, factory: ClientFactory) -> ReconcileResponse:
+    """결과 불명인 컨테이너 상태를 한 번 읽는다 (#74 3절). 게시 요청은 보내지 않으며 여러 번 불러도 안전하다."""
+    echo = {"account_id": request.account_id, "container_id": request.container_id}
+
+    def work(client: InstagramClient) -> ReconcileResponse:
+        try:
+            found = client.reconcile(request.container_id, account_id=request.account_id)
+        except PublishNotSentError as error:  # ACCOUNT_MISMATCH: 조회하지 않았다
+            raise InstagramFailure(error.code, **echo) from None
+        except (InstagramNetworkError, DeadlineExceededError, InstagramApiError) as error:
+            raise _meta_failure(error, **echo) from None
+        return ReconcileResponse(status_code=found.status_code, **echo)
+
+    try:
+        return _with_client(factory, work)
+    except InstagramFailure as failure:
+        if failure.code == "SERVICE_UNAVAILABLE" and "container_id" not in failure.identifiers:
+            raise InstagramFailure("SERVICE_UNAVAILABLE", **echo) from None
         raise

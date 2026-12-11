@@ -18,6 +18,10 @@ _Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 _Hashtag = Annotated[str, StringConstraints(pattern=r"^#[^\s#]+$")]
 # Backend가 저장한 준비 요청 식별자. 로그에 남으므로 짧은 기호 문자열만 받는다.
 _RequestId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._:-]{1,128}$")]
+# Meta 계정·컨테이너 ID (숫자). 다른 값은 Meta 주소에 넣지 않는다.
+_MetaId = Annotated[str, StringConstraints(pattern=r"^[0-9]{1,32}$")]
+# Backend가 sending에 커밋한 계획 해시. 모양은 Backend가 정하므로 짧은 기호 문자열만 본다.
+_PlanHash = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._:+/=-]{1,256}$")]
 
 
 class PrepareStore(BaseModel):
@@ -63,6 +67,54 @@ class PrepareResponse(BaseModel):
     prepared_at: datetime
     execution_finished_at: datetime
     expires_at: datetime
+
+
+class PublishRequest(BaseModel):
+    """POST /instagram/publish 요청 (#74 4절 '게시 요청'). 네 값은 Backend가 sending에 커밋한 값이다.
+
+    인증은 이 값들이 아니라 서비스 토큰으로 한다.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    account_id: _MetaId
+    container_id: _MetaId
+    plan_hash: _PlanHash
+    send_id: _RequestId
+
+
+class PublishResponse(BaseModel):
+    """POST /instagram/publish 응답 (#74 4절 '게시 응답'). 값이 없는 media_id는 응답에서 뺀다.
+
+    result
+      published          올라감. media_id 있음
+      already_published  보내기 전에 보니 이미 PUBLISHED. 다시 보내지 않았고 게시물 ID는 모른다
+      uncertain          보냈지만 결과를 모른다. /instagram/reconcile로 같은 컨테이너만 확인한다
+    """
+
+    result: Literal["published", "already_published", "uncertain"]
+    account_id: str
+    container_id: str
+    media_id: str | None = None
+    plan_hash: str
+    send_id: str
+
+
+class ReconcileRequest(BaseModel):
+    """POST /instagram/reconcile 요청 (#74 3절). 상태를 읽기만 한다."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    account_id: _MetaId
+    container_id: _MetaId
+
+
+class ReconcileResponse(BaseModel):
+    """컨테이너 상태. PUBLISHED만 '게시됨(외부 ID 미확인)'이고, 그 밖의 상태로 미게시를 확정하지 않는다."""
+
+    account_id: str
+    container_id: str
+    status_code: str
 
 
 class LimitResponse(BaseModel):
