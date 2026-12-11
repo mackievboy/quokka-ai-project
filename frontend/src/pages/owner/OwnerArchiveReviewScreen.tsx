@@ -2,7 +2,7 @@ import { useIsFocused } from '@react-navigation/native'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { useEffect, useState } from 'react'
 import { Image, StyleSheet, Text, View } from 'react-native'
-import { archiveReviewFailure, getArchiveImage, getArchiveReview, type ArchiveReview } from '../../api/ownerArchiveReview'
+import { archiveReviewFailure, createArchiveReviewRequest, type ArchiveReview } from '../../api/ownerArchiveReview'
 import { AppButton } from '../../components/AppButton'
 import { AppCard } from '../../components/AppCard'
 import { AppScreen } from '../../components/AppScreen'
@@ -13,7 +13,8 @@ import type { RootStackParamList } from '../../navigation/types'
 import { colors, radius, spacing } from '../../styles/theme'
 
 type Props = NativeStackScreenProps<RootStackParamList, 'OwnerArchiveReview'>
-type ReviewState = { accountId: string } & (
+type ReviewRequest = { accountId: string; attempt: number; signal: AbortSignal }
+type ReviewState = ReviewRequest & (
   | { phase: 'empty' }
   | { phase: 'error'; failure: ReturnType<typeof archiveReviewFailure> }
   | { phase: 'ready'; review: ArchiveReview; images: Record<ReviewImageName, string> }
@@ -32,36 +33,25 @@ export function OwnerArchiveReviewScreen({ navigation }: Props) {
   useEffect(() => {
     setState(null)
     if (!focused || !accountId) return
-    const controller = new AbortController()
-    const { signal } = controller
-    const urls: string[] = []
+    const { signal, load, cancel } = createArchiveReviewRequest()
+    const request = { accountId, attempt, signal }
     void (async () => {
       const token = await getAccessToken()
       if (signal.aborted) return
-      if (!token) { setState({ accountId, phase: 'error', failure: 'authentication' }); return }
-      const review = await getArchiveReview(token, signal)
-      if (signal.aborted) return
-      if (!review) { setState({ accountId, phase: 'empty' }); return }
-      const images = {} as Record<ReviewImageName, string>
-      for (const name of REVIEW_IMAGE_NAMES) {
-        const image = await getArchiveImage(name, token, signal)
-        if (signal.aborted) return
-        const url = URL.createObjectURL(image)
-        urls.push(url)
-        images[name] = url
+      if (!token) {
+        setState({ ...request, phase: 'error', failure: 'authentication' })
+        return
       }
-      setState({ accountId, phase: 'ready', review, images })
+      const result = await load(token)
+      if (signal.aborted) return
+      setState(result ? { ...request, phase: 'ready', ...result } : { ...request, phase: 'empty' })
     })().catch(error => {
-      for (const url of urls.splice(0)) URL.revokeObjectURL(url)
-      if (!signal.aborted) setState({ accountId, phase: 'error', failure: archiveReviewFailure(error) })
+      if (!signal.aborted) setState({ ...request, phase: 'error', failure: archiveReviewFailure(error) })
     })
-    return () => {
-      controller.abort()
-      for (const url of urls.splice(0)) URL.revokeObjectURL(url)
-    }
+    return cancel
   }, [accountId, attempt, focused, getAccessToken])
 
-  const view = state?.accountId === accountId && focused ? state : null
+  const view = focused && state?.accountId === accountId && state.attempt === attempt && !state.signal.aborted ? state : null
 
   return <AppScreen title="X-024 비게시 결과" subtitle="검토용으로 등록된 광고 · 리비전 1">
     {authPhase === 'restoring' || authPhase === 'signing-in' ? <StatusView tone="loading" title="로그인 확인 중" description="테스트 점주 세션을 확인하고 있어요." />
@@ -81,11 +71,17 @@ export function OwnerArchiveReviewScreen({ navigation }: Props) {
         </AppCard>
         {REVIEW_IMAGE_NAMES.map(name => {
           const image = REVIEW_IMAGES[name]
+          const uri = view.images[name]
           return <AppCard key={name} style={styles.content}>
             <Text accessibilityRole="header" style={styles.heading}>{image.label}</Text>
             <View style={styles.imageFrame}>
-              <Image accessibilityLabel={image.label} accessible source={{ uri: view.images[name] }} resizeMode="contain"
-                style={[styles.image, { aspectRatio: image.width / image.height }]} onError={() => setState({ accountId, phase: 'error', failure: 'failed' })} />
+              <Image accessibilityLabel={image.label} accessible source={{ uri }} resizeMode="contain"
+                style={[styles.image, { aspectRatio: image.width / image.height }]} onError={() => {
+                  setState(current => current?.phase === 'ready' && current.signal === view.signal
+                    && !view.signal.aborted && current.images[name] === uri
+                    ? { accountId: current.accountId, attempt: current.attempt, signal: current.signal, phase: 'error', failure: 'failed' }
+                    : current)
+                }} />
             </View>
           </AppCard>
         })}

@@ -39,6 +39,8 @@ export function createSupabaseAuthProvider(): AuthProvider {
     }
   }
   const { url, anonKey, redirectUri } = configuration
+  // Navigation can rewrite the launch URL before the session restore effect runs.
+  const initialWebUrl = web ? window.location.href : null
   const pendingKey = `quokka:oauth-pending:${url}:${redirectUri}`
   const client = createClient(url, anonKey, {
     auth: {
@@ -118,7 +120,7 @@ export function createSupabaseAuthProvider(): AuthProvider {
   }
 
   async function performEmailSignIn(email: string, code: string, signal: AbortSignal): Promise<AuthSession> {
-    if (!isDevArchiveReviewEnabled()) throw new AuthProviderError('configuration')
+    if (!web || !isDevArchiveReviewEnabled()) throw new AuthProviderError('configuration')
     if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email) || !/^\d{6,10}$/u.test(code)) {
       throw new AuthProviderError('failed')
     }
@@ -126,11 +128,16 @@ export function createSupabaseAuthProvider(): AuthProvider {
     if (signal.aborted || signingOut) throw new AuthProviderError('cancelled')
     const { data, error } = await client.auth.verifyOtp({ email, token: code, type: 'email' })
     if (error || !data.session) throw new AuthProviderError('failed')
-    if (data.session.user.app_metadata.provider !== 'email' || data.session.user.email?.toLowerCase() !== email.toLowerCase()) {
+    try {
+      if (signal.aborted || signingOut) throw new AuthProviderError('cancelled')
+      if (data.session.user.app_metadata.provider !== 'email' || data.session.user.email?.toLowerCase() !== email.toLowerCase()) {
+        throw new AuthProviderError('failed')
+      }
+      return toAuthSession(data.session)
+    } catch (error) {
       await client.auth.signOut({ scope: 'local' }).catch(() => undefined)
-      throw new AuthProviderError('failed')
+      throw error
     }
-    return toAuthSession(data.session)
   }
 
   async function runSignIn(operation: (signal: AbortSignal) => Promise<AuthSession>, signal?: AbortSignal) {
@@ -163,16 +170,16 @@ export function createSupabaseAuthProvider(): AuthProvider {
   return {
     kind: 'supabase',
     async restoreSession() {
-      if (blocked || signingOut) return null
+      if (blocked || signingOut || active) return null
       if (!restored) {
         restored = true
-        const raw = web ? window.location.href : await Linking.getInitialURL()
+        const raw = web ? initialWebUrl : await Linking.getInitialURL()
         if (raw) {
           const parsed = parseOAuthCallback(raw, redirectUri)
           const callback = parsed.kind !== 'unrelated' && raw !== redirectUri
           if (callback) {
             const pending = await AsyncStorage.getItem(pendingKey)
-            if (web) window.history.replaceState(null, '', redirectUri)
+            if (web && window.location.href === raw) window.history.replaceState(null, '', redirectUri)
             // A repeated launch URL after successful exchange must not exchange the code again.
             if (isPendingOAuth(pending, redirectUri)) {
               try { return await exchangeCallback(raw) }
@@ -184,6 +191,7 @@ export function createSupabaseAuthProvider(): AuthProvider {
         }
       }
       const { data, error } = await client.auth.getSession()
+      if (blocked || signingOut || active) return null
       if (error) throw new AuthProviderError('failed')
       return data.session ? toAuthSession(data.session) : null
     },

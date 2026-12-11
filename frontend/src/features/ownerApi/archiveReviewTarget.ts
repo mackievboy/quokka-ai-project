@@ -16,6 +16,7 @@ export const REVIEW_IMAGE_NAMES = Object.keys(REVIEW_IMAGES) as ReviewImageName[
 export function isDevArchiveReviewEnabled(): boolean {
   return process.env.EXPO_PUBLIC_DEV_ARCHIVE_REVIEW === '1'
     && process.env.EXPO_PUBLIC_AUTH_MODE === 'supabase'
+    && globalThis.navigator?.product !== 'ReactNative'
     && typeof window !== 'undefined'
-    && window.location.origin === DEV_FRONTEND_ORIGIN
+    && window.location?.origin === DEV_FRONTEND_ORIGIN
 }

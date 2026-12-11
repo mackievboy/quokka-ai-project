@@ -1,8 +1,7 @@
-import { requestAuthenticatedData } from './authenticatedClient.ts'
+import { requestArchiveReviewData } from './authenticatedClient.ts'
 import { ApiClientError } from './client.ts'
 import {
-  DEV_FRONTEND_ORIGIN, isDevArchiveReviewEnabled, REVIEW_API_PREFIX, REVIEW_IMAGE_NAMES, REVIEW_IMAGES,
-  REVIEW_JOB_ID, REVIEW_RESULT_PATH, REVIEW_STORE_ID, type ReviewImageName,
+  REVIEW_IMAGE_NAMES, REVIEW_IMAGES, REVIEW_JOB_ID, REVIEW_RESULT_PATH, REVIEW_STORE_ID, type ReviewImageName,
 } from '../features/ownerApi/archiveReviewTarget.ts'
 
 export interface ArchiveReview {
@@ -47,25 +46,53 @@ export function parseArchiveReview(response: unknown): ArchiveReview | null {
   return { caption, landingIntro, hashtags }
 }
 
-function reviewOrigin() {
-  if (!isDevArchiveReviewEnabled()) throw new ApiClientError('개발 웹 결과 조회가 꺼져 있습니다.', 'configuration')
-  return DEV_FRONTEND_ORIGIN
-}
-
 export async function getArchiveReview(accessToken: string, signal: AbortSignal) {
-  const response = await requestAuthenticatedData<unknown>(`${REVIEW_API_PREFIX}${REVIEW_RESULT_PATH}`,
-    { method: 'GET', accessToken, signal }, result => result.json(), 'application/json', reviewOrigin())
+  const response = await requestArchiveReviewData<unknown>(null, accessToken, signal, result => result.json())
   return parseArchiveReview(response.data)
 }
 
 export async function getArchiveImage(name: ReviewImageName, accessToken: string, signal: AbortSignal) {
   const expected = REVIEW_IMAGES[name]
-  const response = await requestAuthenticatedData(`${REVIEW_API_PREFIX}${REVIEW_RESULT_PATH}/assets/${name}`,
-    { method: 'GET', accessToken, signal }, async result => {
-      if (result.headers.get('content-type') !== expected.contentType) return invalid()
-      const image = await result.blob()
-      if (image.size !== expected.byteLength) return invalid()
-      return image
-    }, expected.contentType, reviewOrigin())
+  const response = await requestArchiveReviewData(name, accessToken, signal, async result => {
+    if (result.headers.get('content-type') !== expected.contentType) return invalid()
+    const image = await result.blob()
+    if (image.size !== expected.byteLength) return invalid()
+    return image
+  })
   return response.data
+}
+
+export function createArchiveReviewRequest() {
+  const controller = new AbortController()
+  const { signal } = controller
+  const urls: string[] = []
+  const revokeImages = () => { for (const url of urls.splice(0)) URL.revokeObjectURL(url) }
+
+  return {
+    signal,
+    async load(accessToken: string) {
+      try {
+        signal.throwIfAborted()
+        const review = await getArchiveReview(accessToken, signal)
+        signal.throwIfAborted()
+        if (!review) return null
+        const images = {} as Record<ReviewImageName, string>
+        for (const name of REVIEW_IMAGE_NAMES) {
+          const image = await getArchiveImage(name, accessToken, signal)
+          signal.throwIfAborted()
+          const url = URL.createObjectURL(image)
+          urls.push(url)
+          images[name] = url
+        }
+        return { review, images }
+      } catch (error) {
+        revokeImages()
+        throw error
+      }
+    },
+    cancel() {
+      controller.abort()
+      revokeImages()
+    },
+  }
 }

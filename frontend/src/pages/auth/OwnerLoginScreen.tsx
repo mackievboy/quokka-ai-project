@@ -33,14 +33,15 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
   if (!loginRunRef.current) loginRunRef.current = createMockLoginRunController()
 
   const cancelPendingLogin = () => {
-    const timerCancelled = loginRunRef.current?.cancel() ?? false
+    const hadPendingLogin = loginAbortRef.current !== null
+    loginRunRef.current?.cancel()
     loginAbortRef.current?.abort()
     loginAbortRef.current = null
-    return timerCancelled
+    return hadPendingLogin
   }
 
   useEffect(() => {
-    const cancelOnLeave = () => { cancelPendingLogin() }
+    const cancelOnLeave = () => { if (cancelPendingLogin()) setPhase('cancelled') }
     const unsubscribeBlur = navigation.addListener('blur', cancelOnLeave)
     const unsubscribeBeforeRemove = navigation.addListener('beforeRemove', cancelOnLeave)
     return () => {

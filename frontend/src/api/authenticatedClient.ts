@@ -1,5 +1,9 @@
 import { ApiClientError } from './client.ts'
 import { parseBackendError } from './errors.ts'
+import {
+  DEV_FRONTEND_ORIGIN, isDevArchiveReviewEnabled, REVIEW_API_PREFIX, REVIEW_IMAGE_NAMES, REVIEW_IMAGES,
+  REVIEW_RESULT_PATH, type ReviewImageName,
+} from '../features/ownerApi/archiveReviewTarget.ts'
 
 export const OWNER_API_TIMEOUT_MS = 12_000
 
@@ -35,12 +39,12 @@ function abortError(kind: 'timeout' | 'cancelled') {
   return new ApiClientError(kind === 'timeout' ? 'Backend 연결 시간이 초과되었습니다.' : 'Backend 요청이 취소되었습니다.', kind)
 }
 
-export async function requestAuthenticatedData<T>(
+async function requestAuthenticatedData<T>(
+  baseUrl: string | null,
   path: `/${string}`,
   options: AuthenticatedRequestOptions,
   read: (response: Response) => Promise<T>,
   accept = 'application/json',
-  baseUrl = readAuthenticatedApiBaseUrl(),
 ): Promise<AuthenticatedResponse<T>> {
   if (!baseUrl) throw new ApiClientError('안전한 Backend 주소가 설정되지 않았습니다.', 'configuration')
   const { accessToken, timeoutMs = OWNER_API_TIMEOUT_MS, headers, signal: externalSignal, ...requestOptions } = options
@@ -101,4 +105,18 @@ export async function requestAuthenticatedData<T>(
 }
 
 export const requestAuthenticatedJson: AuthenticatedRequester = <T>(path: `/${string}`, options: AuthenticatedRequestOptions) =>
-  requestAuthenticatedData<T>(path, options, response => response.json() as Promise<T>)
+  requestAuthenticatedData<T>(readAuthenticatedApiBaseUrl(), path, options, response => response.json() as Promise<T>)
+
+export async function requestArchiveReviewData<T>(
+  asset: ReviewImageName | null,
+  accessToken: string,
+  signal: AbortSignal,
+  read: (response: Response) => Promise<T>,
+): Promise<AuthenticatedResponse<T>> {
+  if (!isDevArchiveReviewEnabled() || (asset !== null && !REVIEW_IMAGE_NAMES.includes(asset))) {
+    throw new ApiClientError('개발 웹 결과 조회를 사용할 수 없습니다.', 'configuration')
+  }
+  const path = `${REVIEW_API_PREFIX}${REVIEW_RESULT_PATH}` as const
+  return requestAuthenticatedData(DEV_FRONTEND_ORIGIN, asset === null ? path : `${path}/assets/${asset}`,
+    { method: 'GET', accessToken, signal }, read, asset === null ? 'application/json' : REVIEW_IMAGES[asset].contentType)
+}
