@@ -18,14 +18,14 @@
 | 1 | 게시 전 기록 | 준비와 게시를 나누고, 그 사이에 Backend가 기록(#73) | Backend, Image | 동의(Image, Backend) |
 | 2 | 결과 불명 처리 | 같은 컨테이너로 상태만 확인. 게시 요청 뒤에는 PUBLISHED만 믿고, 자동 재게시 없음 | Backend | 동의(Backend). '이번 호출 한정'과 게시 거절로 보는 범위 보완을 반영(3·4절) |
 | 3 | 결과·오류 형식 | 4절의 API 4개, 전송 허가, 응답 모양, 오류 code, 시간 예산 | Backend, Infra | 동의(Infra, Backend). 시간 값은 설정으로 관리하는 초기 검증값. 전체 종료 상한, 마감 시각, 다시 준비 조건을 반영(4절) |
-| 4 | 게시용 사진 전달 | 비공개 R2의 서명 주소, 준비 직전 30분짜리, 사진을 못 가져오면 준비를 멈추고 Backend 판단으로 같은 JPEG에 재발급 | Image, Backend, Infra | 동의(Image, Backend, Infra). 'code 하나로 원인을 정하지 않음' 보완을 반영(5절) |
+| 4 | 게시용 사진 전달 | 비공개 R2의 서명 주소, 준비 직전 30분짜리, 사진을 못 가져오면 준비를 멈추고 Backend 판단으로 같은 JPEG에 재발급 | Image, Backend, Infra | 동의(Image, Backend, Infra). 'code 하나로 원인을 정하지 않음' 보완을 반영(5절). 사진 내용 code로 확인된 사진만 빼고, `container_error`·`container_wait_timeout`은 준비 전체를 멈춤(Infra 제안 반영, 4·5절) |
 | 5 | 실제 Meta 테스트 | 준비만 → 사진 1장 게시 → 캐러셀 게시 순서, 실행마다 따로 승인 | 전체 | 동의(Infra, Backend) |
 | 6 | 짧은 게시글 칸(`short_post`) | 광고 글을 만들 때 `short_post`를 함께 생성, 최대 80자 | Backend, Frontend | 동의(Backend). Frontend 답 대기 |
 | 7 | 사장님이 고친 글 검사 | Frontend와 Backend가 같은 규칙으로 검사, 고치면 다시 승인 | Frontend, Backend | 동의(Backend). 최종 글 자동 조립 조건을 반영. Frontend 답 대기 |
 | 8 | 해시태그 5개 | 생성 5개, 수정은 최대 5개 | Frontend, Backend | 동의(Backend). Frontend 답 대기 |
 | 9 | 가게 정보·지역 이름 | Backend가 원래 값을 넘김, 장소가 없으면 게시 대상에서 제외 | Backend | 동의(Backend) |
 | 10 | 프로필 링크 안내 줄 | 지금은 넣지 않음 | Frontend, Infra | 동의(Backend, Infra). Frontend 답 대기 |
-| 11 | 취소 시 사진 주소 즉시 차단 | 일반 취소는 주소를 바로 막지 않음. 취소 뒤에는 새 발급·준비·게시를 막음(5절) | Backend, Infra | 일반 취소는 즉시 폐기 불필요(Backend). 전달 방식은 Infra 확인 남음 |
+| 11 | 취소 시 사진 주소 즉시 차단 | 일반 취소는 주소를 바로 막지 않음. 취소 뒤에는 새 발급·준비·게시를 막음(5절) | Backend, Infra | 동의(Backend, Infra). 즉시 접근 차단이 필요한 자산의 전달 방식은 따로 협의(5절) |
 
 답은 PR 댓글에 번호로 남겨 주세요. 예: "2: 동의", "6: 60자로".
 
@@ -37,6 +37,7 @@
   - 반영한 보완: `media_publish_sent`는 이번 호출 한정(3·4절), 확인된 Meta 거절 code만 게시 거절(4절), LLM 잠금은 보조 수단(4절), 전체 종료 상한과 마감 시각(4절), 다시 준비는 이전 준비 종료가 확인될 때만 새 attempt로(4절), 사진 회수 실패는 code 하나로 원인을 정하지 않음(4·5절), 11번 답(5절), 최종 글 자동 조립 조건(7번).
 - Infra: 3·4·5·10 동의. 서명 주소 방식(5절), 시간 예산과 응답 유실 규칙(3·4절), T2 추가(6절)를 반영했다. 11번을 물었다. [댓글](https://github.com/mackievboy/quokka-ai-project/pull/74#issuecomment-7605705450)
   - 두 번째 리뷰: 서명 GET, 응답 유실 시 같은 컨테이너 조회, T2 단일 사진 전환 검증에 동의. 17분·20분은 초기 검증값. 준비 중 주소 문제면 멈추고 재발급하는 조건(5절)과 준비 전체 종료 시한(4절)을 반영했다. Backend timeout 뒤 처리와 준비 재호출 시 lease는 Backend 답(새 attempt·새 lease)으로 정리했다(4절). 프록시 timeout과 자동 재전송은 Infra가 확인한다. 11번은 Backend가 답했고, 전달 방식 확정이 Infra에 남았다(5절). [댓글](https://github.com/mackievboy/quokka-ai-project/pull/74#issuecomment-7606209309)
+  - 세 번째 리뷰: 11번 동의(Backend가 승인 자산 확인·요청, Infra가 서명 권한·발급 경로). 3번 시간 값(900·960·1,020초) 동의, lease는 초기 검증값이며 다시 할 때 새 lease를 받는다는 점을 표에 적었다(4절). 4번은 원인 code 없는 `container_error`·`container_wait_timeout`이면 준비 전체를 멈추자는 제안을 반영했다(4·5절). 프록시 timeout, 준비·게시 자동 재전송, 서버 시계 맞춤은 Infra가 확인한다. [댓글](https://github.com/mackievboy/quokka-ai-project/pull/74#issuecomment-7607516030)
 - Frontend: 6~8·10 답 대기.
 
 ## 1. 지금 있는 것 (main `441bf5d`)
@@ -145,7 +146,7 @@ API (LLM 서비스 내부 전용)
 | LLM 준비 전체 종료 | `deadline_at`(호출 뒤 960초)까지. 진행 중 요청과 정리를 포함해 반드시 답한다 | LLM |
 | Backend → LLM 준비 호출 timeout | 1,020초(17분) = `deadline_at` + 60초, 초기 검증값 | Backend |
 | 그 사이 HTTP·프록시 timeout (준비 경로) | Backend timeout보다 길게 | Infra |
-| worker lease | 1,200초(20분), 초기 검증값 | Backend |
+| worker lease | 1,200초(20분), 초기 검증값. 다시 할 때는 이전 lease를 늘리지 않고 새 lease를 받는다(아래 '준비 다시 하기') | Backend |
 | 사진 주소 | 준비 직전 30분짜리 발급, 시작 때 20분 이상 남아야 시작(5절) | Backend 요청, Infra 발급, LLM 확인 |
 | 한도·게시·대조 호출 timeout | 180초(3분), 초기 검증값 | Backend, Infra |
 
@@ -263,14 +264,12 @@ Backend가 먼저 끊은 경우
 - `account_id`는 게시할 서비스 계정 ID다. #73이 계정·컨테이너 단위로 중복 게시를 막을 때 쓴다.
 - `caption`은 실제로 올릴 최종 글 전체다. Backend가 기록한다.
 - `expires_at`은 최종 컨테이너를 만든 시각에 24시간을 더한 값이다(Meta 만료). 이보다 늦게 게시하지 않는다.
-- 제외 이유 `reason`은 세 가지다.
-  - `image_rejected`: Meta가 정해진 사진 내용 code(크기·형식·비율·종류)로 거절
-  - `container_error`: 사진 처리 실패
-  - `container_wait_timeout`: 다른 사진은 준비됐는데 이 사진만 늦음
-- 이 세 경우에만 그 사진을 뺀다. 그 밖의 실패는 준비 전체를 멈춘다.
+- 제외 이유 `reason`은 `image_rejected` 하나다. Meta가 정해진 사진 내용 code(크기·형식·비율·종류)로 거절해 사진 자체 문제가 확인된 경우다.
+- 이 경우에만 그 사진을 뺀다. 그 밖의 실패는 준비 전체를 멈춘다.
   - 빼더라도 원인을 확정하지 않는다. LLM은 code·subcode·index를 돌려주고, Backend가 게시 전 재검사에서 판단한다(Backend 리뷰 반영).
   - 빠진 사진 때문에 승인 범위를 벗어나면 게시 전에 다시 확인한다(7번).
-  - 이 경우들도 준비 전체를 멈춰야 하는지는 Backend에 묻고 있다(5절).
+  - 이 경우도 준비 전체를 멈춰야 하는지는 Backend에 묻고 있다(5절).
+- 사진 컨테이너가 원인 code 없이 `ERROR`가 되거나(`IMAGE_CONTAINER_FAILED`), 다른 사진은 준비됐는데 이 사진만 늦으면(`CONTAINER_NOT_READY`) 사진을 빼지 않고 준비 전체를 멈춘다. 상태만으로는 원인을 구분할 수 없기 때문이다(Infra 리뷰 반영). 지금 코드는 두 경우 모두 그 사진을 빼므로 6단계에서 바꾼다.
 - Meta가 사진을 가져오지 못했거나(9004/2207052 등) 원인이 분명하지 않은 사진 회수 실패면, 사진을 빼지 않고 준비 전체를 멈춘다(`IMAGE_FETCH_FAILED`, 5절). 지금 코드는 9004/2207052일 때 사진을 빼므로 6단계에서 바꾼다.
 
 게시 요청
@@ -355,7 +354,8 @@ Backend가 먼저 끊은 경우
 | IMAGE_FETCH_FAILED | 준비 도중 Meta가 사진을 가져오지 못함(9004/2207052 등)이나 원인이 분명하지 않은 사진 회수 실패. 그 사진을 빼지 않고 멈추며, code·subcode·index를 돌려줌 | 원인을 판단(5절). 주소·전달 문제면 같은 승인 JPEG에 새 주소를 받아 다시 준비(4절 조건, 자동 1번) |
 | CAPTION_INVALID | 조립한 글이 2,200자·해시태그 5개·@태그 20개를 넘음 | 글을 고친 뒤 다시 준비 |
 | IMAGES_REJECTED | 모든 사진이 빠짐(`excluded_images` 포함) | 사진 확인 |
-| CONTAINER_NOT_READY | 정해진 시간 안에 준비되지 않음 | 자동 1번 다시 준비(4절 조건), 그다음 수동 확인 |
+| IMAGE_CONTAINER_FAILED | 사진 컨테이너가 원인 code 없이 `ERROR`가 됨. 그 사진을 빼지 않고 멈추며, index를 돌려줌 | 원인을 판단(5절). 사진 자체 문제면 사진 확인, 아니면 자동 1번 다시 준비(4절 조건), 그다음 수동 확인 |
+| CONTAINER_NOT_READY | 정해진 시간 안에 준비되지 않음. 사진 하나만 늦어도 멈추며, 늦은 사진의 index를 돌려줌 | 자동 1번 다시 준비(4절 조건), 그다음 수동 확인 |
 | META_REJECTED | 토큰·권한·호출 한도·계정 제한 | 관리자 확인 |
 | META_UNAVAILABLE | Meta 일시 장애·연결 실패 | 자동 1번 다시 준비(4절 조건), 그다음 수동 확인 |
 | SERVICE_UNAVAILABLE | LLM 서버에 게시 설정이 없음 | 운영 확인 |
@@ -456,16 +456,17 @@ LLM 결과와 #73 상태 (상태 이름은 Backend가 정한다)
   - 승인 JPEG가 바뀌었으면 재발급이 아니라 새 계획이다.
 - 사진 자체 문제로 판단하면 재발급하지 않고 사진을 확인한다(Image, Backend).
 
-사진 내용 code로 빠진 사진 (Backend에 묻는 것)
+사진을 빼는 경우와 멈추는 경우
 
 - Meta가 정해진 사진 내용 code(크기·형식·비율·종류)로 거절하면 지금처럼 그 사진만 빼고 계속한다(LLM 제안). 같은 사진을 다시 보내도 같은 이유로 거절되기 때문이다.
 - 이때도 원인은 확정하지 않는다. LLM은 code·subcode·index를 돌려주고, Backend가 게시 전 재검사에서 판단한다. 빠진 사진 때문에 승인 범위를 벗어나면 게시 전에 다시 확인한다(7번).
-- `container_error`(사진 처리 실패)와 `container_wait_timeout`(이 사진만 늦음)도 지금 코드는 그 사진만 뺀다. 이 둘은 원인 code 없이 컨테이너 상태만 보고 뺀다.
-- 이 경우들도 준비 전체를 멈춰야 하면 Backend가 알려 준다.
+- 이 경우도 준비 전체를 멈춰야 하면 Backend가 알려 준다(Backend에 묻는 것). Infra는 사진 자체 문제가 확인된 경우에만 빼는 데 동의했다.
+- 사진 처리 실패(`container_error`)와 이 사진만 늦음(`container_wait_timeout`)은 원인 code 없이 컨테이너 상태만 보인다. 원인을 구분할 수 없으므로 그 사진을 빼지 않고 준비 전체를 멈춘다(Infra 리뷰 반영). 오류는 `IMAGE_CONTAINER_FAILED`, `CONTAINER_NOT_READY`다(4절).
+  - 지금 코드는 두 경우 모두 그 사진만 뺀다. 6단계에서 바꾼다.
 
-정할 것 11: 취소 시 이미 발급한 주소를 바로 막을지 (Backend 답, Infra 확인)
+정할 것 11: 취소 시 이미 발급한 주소를 바로 막을지 (Backend 답, Infra 동의)
 
-- Infra가 물었고 Backend가 답했다. 이 답에 맞춰 Infra가 전달 방식을 확정한다.
+- Infra가 물었고 Backend가 답했다. Infra가 이 조건에 동의했다. Backend가 승인 자산을 확인해 요청하고, Infra가 서명 권한과 발급 경로를 맡는다.
 - 일반 게시 취소는 이미 발급한 주소를 바로 막지 않는다(Backend 답).
   - 주소는 발급 뒤 최대 30분 동안 유효하게 남을 수 있다. Meta는 준비 단계에서만 주소를 쓴다.
   - 취소 뒤에는 새 주소 발급, 재발급, 새 준비, 게시를 막는다.
@@ -611,12 +612,12 @@ LLM 결과와 #73 상태 (상태 이름은 Backend가 정한다)
 
 ## 8. 정해진 뒤 순서
 
-1. 1~5가 합의되면 이 문서에 반영해 병합한다. 6~10은 Frontend 답을 받아 가게별 짧은 게시글 작업에서, 11은 Infra가 전달 방식을 확정하는 대로 이어서 반영한다.
+1. 1~5가 합의되면 이 문서에 반영해 병합한다. 6~10은 Frontend 답을 받아 가게별 짧은 게시글 작업에서 이어서 반영한다. 11은 합의됐고, 즉시 차단이 필요한 자산의 전달 방식만 따로 협의한다.
 2. 계약은 Backend와 함께 `shared/contracts/instagram-publish.md`로 옮긴다.
 3. Backend(별도 PR): 다시 준비할 때의 새 attempt와 fencing token·lease를 기존 worker와 맞춘다.
 4. 6단계(LLM): 준비와 게시를 나누고, API 4개와 결과·오류 형식을 만든다. 이때 함께 한다.
    - 준비 전체 종료(16분)와 `deadline_at` 검사
-   - 사진을 가져오지 못할 때 멈추는 처리
+   - 사진을 가져오지 못할 때와 원인 code 없는 컨테이너 실패·지연일 때 멈추는 처리
    - 게시 거절로 인정할 Meta code·subcode 목록(Meta 문서 기준)
    - 가짜 Meta로 테스트하고, #73의 저장·전송 흐름과 맞는지 확인
 5. 가게별 짧은 게시글(LLM): `short_post` 생성·검사와 해시태그 5개를 반영한다. Backend 저장과 Frontend 화면은 각 담당의 PR에서 한다.
