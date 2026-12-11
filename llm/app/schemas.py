@@ -492,6 +492,12 @@ def _magic_type(data: bytes) -> str | None:
 
 
 class ImageInput(BaseModel):
+    """/post에 넣는 SNS 완성 이미지.
+
+    경계: 실제 디코딩·픽셀 수·SHA·출처 검증은 Image가 하고, Backend는 검증을 통과한 같은 revision의 파일만 넘긴다.
+    여기서는 base64·크기·파일 머리 바이트만 본다. 머리만 맞고 속이 깨진 파일은 걸러지지 않는다.
+    """
+
     model_config = ConfigDict(extra="forbid")
 
     media_type: Literal["image/jpeg", "image/png", "image/webp"]

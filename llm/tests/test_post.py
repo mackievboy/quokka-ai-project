@@ -259,11 +259,51 @@ def test_짚은_문장이_없으면_편집하지_않음():
     assert [step for step, _ in result.calls] == ["generate", "judge"]
 
 
-def test_통과한_후보가_하나면_심사_편집_없음():
-    client = ScriptedStructuredClient([draft_text([GOOD_CAPTION, "짧은 글", "짧은 글 둘"])])
+def test_통과한_후보가_하나여도_사실_심사를_위해_심사함():
+    client = ScriptedStructuredClient([draft_text([GOOD_CAPTION, "짧은 글", "짧은 글 둘"]), judge_text([score("c1")])])
     result = generate_post(POST_REQUEST, client)
-    assert [step for step, _ in result.calls] == ["generate"]
-    assert result.post == GOOD_CAPTION.strip()
+    assert [step for step, _ in result.calls] == ["generate", "judge"]
+    assert GOOD_CAPTION in client.calls[1].user and "짧은 글" not in client.calls[1].user
+    assert result.post == GOOD_CAPTION.strip() and result.issues == []
+
+
+def test_후보가_하나인데_사실_탈락이면_알림():
+    client = ScriptedStructuredClient([
+        draft_text([GOOD_CAPTION, "짧은 글", "짧은 글 둘"]),
+        judge_text([score("c1", fact_pass=False, issues=["없는 재료"])]),
+    ])
+    assert ("post", "fact_check_failed") in codes(generate_post(POST_REQUEST, client).issues)
+
+
+def test_이미지_사실_검사에_문제가_있으면_알림():
+    read = {"lettering": [], "appeals": [], "fact_check": ["간판에 없는 할인 문구"]}
+    client = ScriptedStructuredClient([
+        draft_text([GOOD_CAPTION, GOOD_CAPTION + " ", GOOD_CAPTION + "  "], input_read=read),
+        judge_text([score("c1"), score("c2"), score("c3")]),
+    ])
+    result = generate_post(POST_REQUEST, client, rng=random.Random(0))
+    assert codes(result.issues) == [("image", "image_unsupported_claim")]
+    assert all("할인" not in issue.message for issue in result.issues)
+
+
+def test_이미지_사실_검사가_빈_문자열뿐이면_문제없음():
+    read = {"lettering": [], "appeals": [], "fact_check": ["", " "]}
+    client = ScriptedStructuredClient([draft_text([GOOD_CAPTION, "짧은 글", "짧은 글 둘"], input_read=read),
+                                       judge_text([score("c1")])])
+    assert generate_post(POST_REQUEST, client).issues == []
+
+
+def test_모든_후보가_사실_탈락이면_편집해도_알림():
+    client = ScriptedStructuredClient([
+        draft_text([GOOD_CAPTION, GOOD_CAPTION + " ", GOOD_CAPTION + "  "]),
+        judge_text([score("c1", fact_pass=False, issues=["a"], weak=WEAK),
+                    score("c2", fact_pass=False, issues=["a", "b"]), score("c3", fact_pass=False, issues=["a", "b"])]),
+        edit_text(EDITED),
+    ])
+    result = generate_post(POST_REQUEST, client, rng=random.Random(0))
+    assert [step for step, _ in result.calls] == ["generate", "judge", "edit"]
+    assert result.post == EDITED.strip()  # 편집은 코드 검사를 통과해 반영됐지만
+    assert codes(result.issues) == [("post", "fact_check_failed")]  # 사실 탈락은 남는다
 
 
 def test_모두_탈락이면_문제가_가장_적은_후보끼리_심사하고_문제를_알림():
@@ -293,6 +333,7 @@ def test_후보가_없으면_invalid_output():
 
 
 def test_짧은_게시글_랜딩_문제도_알림():
-    client = ScriptedStructuredClient([draft_text([GOOD_CAPTION, "짧음", "짧음"], short_post="최고 " * 30)])
+    client = ScriptedStructuredClient([draft_text([GOOD_CAPTION, "짧음", "짧음"], short_post="최고 " * 30),
+                                       judge_text([score("c1")])])
     result = generate_post(POST_REQUEST, client)
     assert ("short_post", "too_long") in codes(result.issues)

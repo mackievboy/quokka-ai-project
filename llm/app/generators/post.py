@@ -3,8 +3,10 @@
 순서 (LLM 호출은 최대 3번)
   1. 생성 (이미지 봄): 긴 게시글 후보 3개, 해시태그 5개, 짧은 게시글, 랜딩 소개 글
   2. 코드 검사: 후보마다 check_post_caption(). 통과한 후보만 심사에 보낸다 (없으면 문제가 가장 적은 후보들)
-  3. 심사 (이미지 안 봄): 후보가 2개 이상일 때만. 점수로 하나를 고른다
+  3. 심사 (이미지 안 봄): 후보가 1개여도 부른다(사실 심사를 빠뜨리지 않으려고). 점수로 하나를 고른다
   4. 편집 (이미지 안 봄): 심사가 짚은 문장이 있을 때만. 고친 글이 코드 검사에 걸리면 고치기 전 글을 쓴다
+  5. 사실 문제: 생성의 이미지 사실 검사(fact_check)나 고른 후보의 사실 심사 탈락은 issues로 알린다.
+     모델이 쓴 문제 설명 원문은 응답·로그에 넣지 않고 정해진 문장만 쓴다. 편집해도 지우지 않는다
 
 프롬프트: prompts/post_system.txt·post_user.txt(생성), post_judge_system.txt(심사), post_edit_system.txt(편집).
 실험(게시글 cx68 + 심사 judge_cx68b + 편집 edit_cx68b)과 같은 순서·같은 고르기 계산이다.
@@ -147,37 +149,38 @@ def generate_post(request: PostRequest, client: StructuredClient, *, rng: random
     fewest = min(len(found) for found in problems)
     pool = passed or [index for index, found in enumerate(problems) if len(found) == fewest]
 
-    chosen = pool[0]
+    # 심사: 후보 순서로 판단하지 않게 섞어서 c1, c2 … 로 보낸다
     edited = False
-    final = captions[chosen]
-    if len(pool) > 1:
-        # 심사: 후보 순서로 판단하지 않게 섞어서 c1, c2 … 로 보낸다
-        order = pool[:]
-        rng.shuffle(order)
-        ids = {f"c{number}": index for number, index in enumerate(order, 1)}
-        brief_section = _brief_section(prompts.user)
-        judged = generate_structured(
-            render_judge_prompts(brief_section, {cid: captions[index] for cid, index in ids.items()}), client
-        )
-        calls.append(("judge", judged))
-        scores = [score for score in cast(PostJudgement, judged.content).scores if score.id in ids]
-        if not scores:
-            raise AdGenerationError("invalid_output", "심사 결과에 후보 id가 없습니다")
-        best = pick_score(scores)
-        chosen = ids[best.id]
-        final = captions[chosen]
+    order = pool[:]
+    rng.shuffle(order)
+    ids = {f"c{number}": index for number, index in enumerate(order, 1)}
+    brief_section = _brief_section(prompts.user)
+    judged = generate_structured(
+        render_judge_prompts(brief_section, {cid: captions[index] for cid, index in ids.items()}), client
+    )
+    calls.append(("judge", judged))
+    scores = [score for score in cast(PostJudgement, judged.content).scores if score.id in ids]
+    if not scores:
+        raise AdGenerationError("invalid_output", "심사 결과에 후보 id가 없습니다")
+    best = pick_score(scores)
+    final = captions[ids[best.id]]
 
-        # 편집: 짚은 문장이 있을 때만. 고친 글이 코드 검사에 걸리면 고치기 전 글을 쓴다
-        if best.weak_points:
-            result = generate_structured(render_edit_prompts(brief_section, final, best), client)
-            calls.append(("edit", result))
-            caption = cast(PostEdit, result.content).caption
-            if not check_post_caption(request, caption, hashtags, length=EDITED_CAPTION_LENGTH):
-                final, edited = caption, True
+    # 편집: 짚은 문장이 있을 때만. 고친 글이 코드 검사에 걸리면 고치기 전 글을 쓴다
+    if best.weak_points:
+        result = generate_structured(render_edit_prompts(brief_section, final, best), client)
+        calls.append(("edit", result))
+        caption = cast(PostEdit, result.content).caption
+        if not check_post_caption(request, caption, hashtags, length=EDITED_CAPTION_LENGTH):
+            final, edited = caption, True
 
     length = EDITED_CAPTION_LENGTH if edited else CAPTION_LENGTH
     issues = check_post_caption(request, final, hashtags, length=length)
-    issues +=check_post_extras(request, draft.short_post, draft.landing_intro)
+    issues += check_post_extras(request, draft.short_post, draft.landing_intro)
+    # 사실 문제 (모델 원문은 넣지 않는다. 편집은 문장만 다듬으므로 사실 탈락을 지우지 않는다)
+    if any(item.strip() for item in draft.input_read.fact_check):
+        issues.append(Issue("image", "image_unsupported_claim", "이미지에 입력으로 확인되지 않는 주장이 있습니다"))
+    if not best.fact_pass:
+        issues.append(Issue("post", "fact_check_failed", "게시글이 사실 심사를 통과하지 못했습니다"))
     return PostResult(
         post=final.strip(),
         short_post=draft.short_post.strip(),
