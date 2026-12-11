@@ -20,12 +20,21 @@ def item():
 def plan(**changes):
     values = dict(request_id=uuid4(), account_id='123', container_id='456',
                   caption='Synthetic final caption', items=(item(), item(), item()),
-                  included_indexes=(0, 2), excluded_images=(ExcludedImage(1, 'container_error'),),
+                  included_indexes=(0, 2), excluded_images=(ExcludedImage(1, 'image_rejected'),),
                   expires_at=datetime.now(timezone.utc)+timedelta(minutes=10))
     return PreparedPublication(**{**values, **changes})
 
 
+def receipt(claim, **changes):
+    values=dict(media_id='789',account_id=claim.plan.account_id,container_id=claim.plan.container_id,
+                send_id=claim.token,plan_hash=claim.plan.sha256)
+    return PublishReceipt(**{**values,**changes})
+
+
 class PublicationDataTests(unittest.TestCase):
+    def test_unknown_container_failure_is_not_an_excludable_photo(self):
+        for reason in ('container_error','container_wait_timeout'):
+            with self.assertRaises(PublicationError):ExcludedImage(0,reason)
     def test_order_full_text_and_approval_binding_survive_roundtrip(self):
         value = plan()
         decoded = PreparedPublication.from_data(value.data())
@@ -37,18 +46,18 @@ class PublicationDataTests(unittest.TestCase):
 
     def test_single_fallback_is_derived_from_final_selection(self):
         value = plan(included_indexes=(2,), excluded_images=(
-            ExcludedImage(0, 'image_rejected'), ExcludedImage(1, 'container_error')))
+            ExcludedImage(0, 'image_rejected'), ExcludedImage(1, 'image_rejected')))
         self.assertTrue(value.single_image_fallback)
         single = plan(items=(item(),), included_indexes=(0,), excluded_images=())
         self.assertFalse(single.single_image_fallback)
 
     def test_invalid_partition_order_duplicate_or_boolean_index_rejected(self):
         for indexes, excluded in (
-            ((2, 0), (ExcludedImage(1, 'container_error'),)),
-            ((0, 0), (ExcludedImage(1, 'container_error'), ExcludedImage(2, 'container_error'))),
-            ((True, 2), (ExcludedImage(0, 'container_error'),)),
-            ((0,), (ExcludedImage(1, 'container_error'),)),
-            ((0, 2), (ExcludedImage(0, 'container_error'),)),
+            ((2, 0), (ExcludedImage(1, 'image_rejected'),)),
+            ((0, 0), (ExcludedImage(1, 'image_rejected'), ExcludedImage(2, 'image_rejected'))),
+            ((True, 2), (ExcludedImage(0, 'image_rejected'),)),
+            ((0,), (ExcludedImage(1, 'image_rejected'),)),
+            ((0, 2), (ExcludedImage(0, 'image_rejected'),)),
             ((), ()),
         ):
             with self.subTest(indexes=indexes), self.assertRaises(PublicationError):
@@ -101,19 +110,19 @@ class PublicationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.repo, self.publisher = AsyncMock(), AsyncMock()
         self.repo.claim.return_value = self.claim
         self.repo.get.return_value = {'state':'published'}
-        self.publisher.publish.return_value = PublishReceipt('789')
-        self.service = PublicationService(self.repo, self.publisher, timeout_seconds=1)
+        self.publisher.publish.return_value = receipt(self.claim)
+        self.service = PublicationService(self.repo, self.publisher, timeout_seconds=1,allowed_accounts=(self.plan.account_id,))
 
     async def test_no_publisher_call_until_persisted_claim_returns(self):
         events = []
-        async def claim(identity):
+        async def claim(identity,**kwargs):
             events.append('claim_committed')
             return self.claim
         async def publish(value):
             self.assertEqual(events, ['claim_committed'])
-            self.assertEqual(value, self.plan)
+            self.assertEqual(value, self.claim)
             events.append('publish')
-            return PublishReceipt('789')
+            return receipt(self.claim)
         self.repo.claim.side_effect, self.publisher.publish.side_effect = claim, publish
         await self.service.send(self.plan.request_id)
         self.repo.complete.assert_awaited_once_with(self.claim, '789')
@@ -159,11 +168,64 @@ class PublicationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.repo.complete.assert_not_awaited()
         self.repo.uncertain.assert_awaited_once()
 
+    async def test_each_response_binding_mismatch_is_unknown(self):
+        for changes in ({'account_id':'999'},{'container_id':'999'},
+                        {'send_id':uuid4()},{'plan_hash':'f'*64}):
+            self.publisher.publish.return_value=receipt(self.claim,**changes)
+            with self.assertRaises(PublicationError):await self.service.send(self.plan.request_id)
+        self.repo.record_result.assert_not_awaited()
+        self.repo.complete.assert_not_awaited()
+
+    async def test_not_sent_preserves_evidence_and_never_retries(self):
+        value=receipt(self.claim,media_id=None,outcome='not_sent',media_publish_sent=False,error_code='ACCOUNT_MISMATCH')
+        self.publisher.publish.return_value=value
+        await self.service.send(self.plan.request_id)
+        self.repo.record_result.assert_awaited_once_with(self.claim,value)
+        self.repo.uncertain.assert_awaited_once_with(self.claim)
+        self.repo.complete.assert_not_awaited()
+
+    async def test_rejection_without_reviewed_classifier_is_unknown(self):
+        self.publisher.publish.return_value=receipt(self.claim,media_id=None,outcome='rejected',error_code='PUBLISH_REJECTED')
+        with self.assertRaises(PublicationError):await self.service.send(self.plan.request_id)
+        self.repo.record_result.assert_not_awaited()
+        self.repo.uncertain.assert_awaited_once()
+
+    async def test_validated_rejection_is_recorded_without_new_request_state(self):
+        self.service.rejection_validator=lambda value:True
+        value=receipt(self.claim,media_id=None,outcome='rejected',error_code='PUBLISH_REJECTED')
+        self.publisher.publish.return_value=value
+        await self.service.send(self.plan.request_id)
+        self.repo.record_result.assert_awaited_once_with(self.claim,value)
+        self.repo.complete.assert_not_awaited()
+
+    async def test_already_published_never_invents_external_id(self):
+        value=receipt(self.claim,media_id=None,outcome='already_published',media_publish_sent=False)
+        self.publisher.publish.return_value=value
+        await self.service.send(self.plan.request_id)
+        self.repo.reconcile.assert_awaited_once_with(self.plan.request_id,self.plan.sha256,'PUBLISHED')
+        self.repo.complete.assert_not_awaited()
+
+    async def test_wrong_reconcile_account_never_changes_saved_state(self):
+        self.repo.get.return_value={'state':'unknown','plan':self.plan.data()}
+        self.publisher.lookup.return_value=RemotePublication('PUBLISHED','999',self.plan.container_id)
+        with self.assertRaises(PublicationError):await self.service.reconcile(self.plan.request_id)
+        self.repo.reconcile.assert_not_awaited()
+
+    async def test_account_removed_after_save_never_calls_publisher(self):
+        self.service.allowed_accounts=frozenset({'999'})
+        with self.assertRaises(PublicationError):await self.service.send(self.plan.request_id)
+        self.publisher.publish.assert_not_awaited()
+        self.repo.uncertain.assert_awaited_once_with(self.claim)
+
+    async def test_prepare_with_unlisted_account_never_saves(self):
+        with self.assertRaises(PublicationError):await self.service.prepare(replace(self.plan,account_id='999'))
+        self.repo.save.assert_not_awaited()
+
     async def test_reconcile_reads_same_saved_container_without_publishing(self):
         self.repo.get.side_effect = [
             {'state':'unknown', 'plan':deepcopy(self.plan.data())},
             {'state':'published_id_unknown'}]
-        self.publisher.lookup.return_value = RemotePublication('PUBLISHED')
+        self.publisher.lookup.return_value = RemotePublication('PUBLISHED',self.plan.account_id,self.plan.container_id)
         result = await self.service.reconcile(self.plan.request_id)
         self.assertEqual(result['state'], 'published_id_unknown')
         self.publisher.lookup.assert_awaited_once_with(self.plan)
@@ -178,9 +240,9 @@ class PublicationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.publisher.publish.assert_not_awaited()
 
     def test_configuration_requires_bounded_explicit_timeout(self):
-        for value in (True, 0, -1, float('nan'), 121):
+        for value in (True, 0, -1, float('nan'), 181):
             with self.assertRaises(PublicationError):
-                PublicationService(self.repo, self.publisher, timeout_seconds=value)
+                PublicationService(self.repo, self.publisher, timeout_seconds=value,allowed_accounts=(self.plan.account_id,))
 
 
 if __name__ == '__main__':

@@ -22,6 +22,9 @@ ITEM_COLUMNS = {'request_id', 'original_index', 'included_order', 'excluded_reas
     'approval_id', 'account_id', 'store_id', 'job_id', 'revision', 'sns_attempt',
     'asset_id', 'asset_sha256', 'source_png_sha256', 'input_snapshot_sha256'}
 SELECTS = {
+    ('sns_publish', 'results'): {'id','request_id','send_id','plan_hash','outcome','media_publish_sent','result_hash','payload','happened_at'},
+    ('sns_publish', 'preparations'): {'request_id','attempt','token','account_id','input_hash','input_data','deadline_at','timeout_at','lease_until','state','outcome','result_hash','ended_at','created_at'},
+    ('sns_publish', 'preparation_observations'): {'id','request_id','attempt','token','payload_hash','payload','happened_at'},
     ('sns_publish', 'approvals'): APPROVAL_COLUMNS,
     ('sns_publish', 'requests'): REQUEST_COLUMNS,
     ('sns_publish', 'items'): ITEM_COLUMNS,
@@ -35,8 +38,12 @@ SELECTS = {
     ('public', 'ad_jobs'): {'id', 'store_id', 'input_snapshot'},
 }
 INSERTS = {'requests': {'id', 'account_id', 'container_id', 'plan_hash', 'plan', 'expires_at'},
-           'items': ITEM_COLUMNS}
-UPDATES = {'requests': {'state', 'send_token', 'media_id', 'reason'}}
+           'items': ITEM_COLUMNS,
+           'results': {'id','request_id','send_id','plan_hash','outcome','media_publish_sent','result_hash','payload'},
+           'preparations': {'request_id','attempt','token','account_id','input_hash','input_data','deadline_at','timeout_at','lease_until'},
+           'preparation_observations': {'id','request_id','attempt','token','payload_hash','payload'}}
+UPDATES = {'requests': {'state', 'send_token', 'media_id', 'reason'},
+           'preparations': {'state','outcome','result_hash','ended_at'}}
 
 
 async def audit_publisher(connection):
@@ -213,15 +220,22 @@ class PublicationRepository:
     async def get(self, request_id):
         require(isinstance(request_id, UUID))
         async with self.transaction() as c:
-            return saved(await c.fetchrow('SELECT * FROM sns_publish.requests WHERE id=$1', request_id))
+            value=saved(await c.fetchrow('SELECT * FROM sns_publish.requests WHERE id=$1', request_id))
+            evidence=await c.fetchval('SELECT payload FROM sns_publish.results WHERE request_id=$1 '
+                'ORDER BY happened_at DESC,id DESC LIMIT 1',request_id)
+            value['last_call_result']=json.loads(evidence) if evidence is not None else None
+            return value
 
-    async def claim(self, request_id):
+    async def claim(self, request_id, *, allowed_accounts=None):
         require(isinstance(request_id, UUID))
         async with self.transaction() as c:
             row = saved(await c.fetchrow('SELECT * FROM sns_publish.requests WHERE id=$1 FOR UPDATE', request_id))
             if row['state'] != 'prepared':
                 return None  # sending/unknown are NOT automatically reclaimed after restart.
             plan = PreparedPublication.from_data(row['plan'])
+            if allowed_accounts is not None and plan.account_id not in allowed_accounts:
+                await c.execute("UPDATE sns_publish.requests SET state='blocked',reason='NOT_AUTHORIZED' WHERE id=$1",request_id)
+                return None
             await c.execute('SELECT sns_publish.lock_sources($1::uuid[])', [i.approval_id for i in plan.items])
             items = await c.fetch('SELECT original_index,included_order,excluded_reason,approval_id '
                                  'FROM sns_publish.items WHERE request_id=$1 ORDER BY original_index', request_id)
@@ -255,6 +269,18 @@ class PublicationRepository:
             require(row['state'] in ('sending', 'unknown', 'published_id_unknown'), 'PUBLICATION_CLAIM_CONFLICT')
             await c.execute("UPDATE sns_publish.requests SET state='published',media_id=$2 WHERE id=$1",
                             claim.plan.request_id, media_id)
+
+    async def record_result(self, claim, receipt):
+        receipt.check_claim(claim)
+        body=receipt.data()
+        async with self.transaction() as c:
+            row=saved(await c.fetchrow('SELECT * FROM sns_publish.requests WHERE id=$1 FOR UPDATE',claim.plan.request_id))
+            require(row['send_token']==claim.token and row['plan_hash']==claim.plan.sha256,
+                    'PUBLICATION_CLAIM_CONFLICT')
+            await c.execute('INSERT INTO sns_publish.results(id,request_id,send_id,plan_hash,outcome,'
+                'media_publish_sent,result_hash,payload) VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb) '
+                'ON CONFLICT(send_id,result_hash) DO NOTHING',uuid4(),claim.plan.request_id,claim.token,
+                claim.plan.sha256,receipt.outcome,receipt.media_publish_sent,fingerprint(body),json.dumps(body))
 
     async def reconcile(self, request_id, plan_hash, status):
         async with self.transaction() as c:

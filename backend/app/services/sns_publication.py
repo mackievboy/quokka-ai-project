@@ -82,8 +82,8 @@ class ExcludedImage:
 
     def __post_init__(self):
         require(type(self.index) is int and 0 <= self.index < 10)
-        # Existing #72 labels, consumed only as an internal candidate.
-        require(self.reason in ('image_rejected', 'container_error', 'container_wait_timeout'))
+        # #74: unknown container errors/timeouts stop the entire preparation.
+        require(self.reason == 'image_rejected')
 
 
 @dataclass(frozen=True, repr=False)
@@ -155,39 +155,95 @@ class SendClaim:
     plan: PreparedPublication
     token: UUID
 
+    def __post_init__(self):
+        require(type(self.plan) is PreparedPublication and isinstance(self.token, UUID))
+
+    def authorization(self):
+        """Internal values only; field names are not a finalized wire contract."""
+        return dict(account_id=self.plan.account_id, container_id=self.plan.container_id,
+                    plan_hash=self.plan.sha256, send_id=str(self.token))
+
 
 @dataclass(frozen=True, repr=False)
 class PublishReceipt:
-    media_id: str
+    media_id: str | None
+    account_id: str
+    container_id: str
+    send_id: UUID
+    plan_hash: str
+    outcome: str = 'published'
+    media_publish_sent: bool = True
+    error_code: str | None = None
 
     def __post_init__(self):
-        identifier(self.media_id)
+        identifier(self.account_id)
+        identifier(self.container_id)
+        require(isinstance(self.send_id, UUID))
+        digest(self.plan_hash)
+        require(self.outcome in ('published','already_published','uncertain','not_sent','rejected'))
+        require(type(self.media_publish_sent) is bool)
+        if self.outcome == 'published':
+            identifier(self.media_id)
+            require(self.media_publish_sent and self.error_code is None)
+        else:
+            require(self.media_id is None)
+        if self.outcome == 'not_sent':
+            require(not self.media_publish_sent)
+        if self.outcome in ('rejected','uncertain'):
+            require(self.media_publish_sent)
+        if self.outcome == 'already_published':
+            require(not self.media_publish_sent and self.error_code is None)
+        if self.outcome in ('not_sent','rejected'):
+            require(type(self.error_code) is str and re.fullmatch('[A-Z][A-Z0-9_]{0,79}', self.error_code))
+        elif self.outcome != 'already_published':
+            require(self.error_code is None)
+
+    def check_claim(self, claim):
+        self.__post_init__()
+        require((self.account_id,self.container_id,self.send_id,self.plan_hash) ==
+                (claim.plan.account_id,claim.plan.container_id,claim.token,claim.plan.sha256),
+                'PUBLICATION_RESULT_BINDING_MISMATCH')
+
+    def data(self):
+        return {**asdict(self),'send_id':str(self.send_id)}
 
 
 @dataclass(frozen=True, repr=False)
 class RemotePublication:
     status: str
+    account_id: str
+    container_id: str
 
     def __post_init__(self):
         require(self.status in ('PUBLISHED', 'FINISHED', 'IN_PROGRESS', 'ERROR', 'EXPIRED'),
                 'INVALID_PUBLICATION_RESULT')
+        identifier(self.account_id)
+        identifier(self.container_id)
 
 
 class PreparedPublisher(Protocol):
     """Future LLM adapter: publish ONLY this saved account/container; never prepare again."""
-    async def publish(self, plan: PreparedPublication) -> PublishReceipt: ...
+    async def publish(self, claim: SendClaim) -> PublishReceipt: ...
     async def lookup(self, plan: PreparedPublication) -> RemotePublication: ...
 
 
 class PublicationService:
-    def __init__(self, repository, publisher: PreparedPublisher, *, timeout_seconds):
+    def __init__(self, repository, publisher: PreparedPublisher, *, timeout_seconds,
+                 allowed_accounts, rejection_validator=None):
         require(type(timeout_seconds) in (int, float) and math.isfinite(timeout_seconds)
-                and 0 < timeout_seconds <= 120, 'INVALID_PUBLICATION_CONFIGURATION')
+                and 0 < timeout_seconds <= 180, 'INVALID_PUBLICATION_CONFIGURATION')
         self.repository, self.publisher, self.timeout_seconds = repository, publisher, timeout_seconds
+        require(type(allowed_accounts) is tuple and 1<=len(allowed_accounts)<=10
+                and len(set(allowed_accounts))==len(allowed_accounts),'INVALID_PUBLICATION_CONFIGURATION')
+        for account in allowed_accounts:identifier(account)
+        self.allowed_accounts=frozenset(allowed_accounts)
+        require(rejection_validator is None or callable(rejection_validator), 'INVALID_PUBLICATION_CONFIGURATION')
+        self.rejection_validator = rejection_validator
 
     async def prepare(self, plan):
         require(type(plan) is PreparedPublication)
         plan.__post_init__()
+        require(plan.account_id in self.allowed_accounts,'PUBLICATION_ACCOUNT_FORBIDDEN')
         return await self.repository.save(plan)
 
     async def _uncertain(self, claim):
@@ -197,17 +253,34 @@ class PublicationService:
             pass  # Committed sending intent itself already prevents any resend.
 
     async def send(self, request_id):
-        claim = await self.repository.claim(request_id)  # COMMIT before external I/O.
+        claim = await self.repository.claim(request_id,allowed_accounts=self.allowed_accounts)  # COMMIT before external I/O.
         if claim is None:
             return await self.repository.get(request_id)
         try:
+            require(claim.plan.account_id in self.allowed_accounts,'PUBLICATION_ACCOUNT_FORBIDDEN')
             remaining = (claim.plan.expires_at - datetime.now(timezone.utc)).total_seconds()
             require(remaining > 0, 'PUBLICATION_EXPIRED')
             async with asyncio.timeout(min(self.timeout_seconds, remaining)):
-                receipt = await self.publisher.publish(claim.plan)
+                receipt = await self.publisher.publish(claim)
             require(type(receipt) is PublishReceipt, 'INVALID_PUBLICATION_RESULT')
-            receipt.__post_init__()
-            await self.repository.complete(claim, receipt.media_id)
+            receipt.check_claim(claim)
+            if receipt.outcome == 'rejected':
+                # No locally invented Meta code whitelist. Without the producer's
+                # reviewed classifier this is unknown, never a proven rejection.
+                require(self.rejection_validator is not None, 'UNVERIFIED_PUBLICATION_REJECTION')
+                checked=self.rejection_validator(receipt)
+                if asyncio.iscoroutine(checked):
+                    checked.close()
+                require(checked is True, 'UNVERIFIED_PUBLICATION_REJECTION')
+            await self.repository.record_result(claim, receipt)
+            if receipt.outcome == 'published':
+                await self.repository.complete(claim, receipt.media_id)
+            elif receipt.outcome == 'already_published':
+                await self.repository.reconcile(claim.plan.request_id,claim.plan.sha256,'PUBLISHED')
+            else:
+                # Request lifecycle names remain unchanged pending shared contract.
+                # Evidence distinguishes this call's not_sent/rejected from unknown.
+                await self.repository.uncertain(claim)
         except asyncio.CancelledError:
             await self._uncertain(claim)
             raise
@@ -221,11 +294,14 @@ class PublicationService:
         if saved['state'] not in ('sending', 'unknown'):
             return saved
         plan = PreparedPublication.from_data(saved['plan'])
+        require(plan.account_id in self.allowed_accounts,'PUBLICATION_ACCOUNT_FORBIDDEN')
         try:
             async with asyncio.timeout(self.timeout_seconds):
                 result = await self.publisher.lookup(plan)  # Same account/container, GET only.
             require(type(result) is RemotePublication, 'INVALID_PUBLICATION_RESULT')
             result.__post_init__()
+            require((result.account_id,result.container_id)==(plan.account_id,plan.container_id),
+                    'PUBLICATION_RESULT_BINDING_MISMATCH')
             await self.repository.reconcile(request_id, plan.sha256, result.status)
         except asyncio.CancelledError:
             raise

@@ -41,3 +41,14 @@
 Migration은 한 트랜잭션이며 충돌 시 기존 역할/객체를 덮어쓰지 않는다. 격리 DB에서 실패 주입으로 스키마와 역할의 롤백을 확인한다. 실제 게시 이후 역방향 DROP은 외부 게시를 되돌리지 못하므로 운영 복구·수동 대조·보관/삭제/백업 정책을 별도로 합의해야 한다. 자동 삭제/해제 작업은 추가하지 않는다.
 
 관련 리뷰: Backend의 승인 등록·DB 권한/개인정보, LLM 담당자의 준비/실제 게시 분리와 캡션 대조, DevOps 담당자의 향후 제한 풀·TLS·DB 역할/배포 환경. 공통 ERD·SECURITY·shared 계약은 이번 변경에 포함하지 않으며 협의 후 별도 반영한다.
+
+## #74 후속 Migration 검토
+
+`202612110002_sns_publication_followup.sql`은 기존 candidate 뒤에 적용하는 새 후보이며 아직 공유 DB에 적용하지 않았다. 기존 요청 상태는 유지하고 results의 이번 호출 결과 증빙으로 not_sent/rejected를 구분한다. 공통 상태명이나 Meta code/subcode 목록을 확정하지 않는다.
+
+- 신규 results/preparations/preparation_observations만 publisher 전용 SELECT·필수 INSERT/UPDATE 컬럼을 허용한다. 기존 public 테이블 권한과 기존 원본 잠금 함수를 넓히지 않는다. 매 트랜잭션 exact grant 감사에 신규 테이블을 포함한다.
+- 결과 INSERT는 실제 요청의 token·계정·컨테이너·계획 해시를 검사한다. 결과/관측은 수정·삭제할 수 없다. prepared/blocked 요청에 전송 결과를 연결할 수 없다.
+- 준비 입력/시한/token은 불변이다. 처음에는 running만 등록하고, 끝난 retryable attempt 1에서만 같은 입력의 attempt 2를 허용한다. 입력 교체·기존 lease 갱신·unknown 회수·세 번째 시도는 거부한다. 관측은 request/attempt/token 복합 FK로 묶는다.
+- 모든 새 테이블 ENABLE/FORCE RLS, 시스템 publisher만 접근한다. owner/anon/authenticated/service_role에는 schema/table 접근을 주지 않는다. 보안 목적의 긴급 URL 폐기나 서명 권한은 추가하지 않는다.
+- 새 image_rejected 전용 CHECK는 기존의 원인 불명 사진 제외 이력이 있으면 적용을 중단한다. 기존 행을 자동 수정·삭제하거나 성공으로 재분류하지 않는다. 적용 전 별도 검토 대상이다.
+- 실패 시 전체 Migration을 rollback한다. 데이터가 저장된 뒤 DROP을 자동 복구 절차로 사용하지 않는다. Backend/LLM/Infra 리뷰와 적용 환경·TLS·Secret 확인 후 별도 승인으로 적용한다.

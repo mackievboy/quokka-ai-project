@@ -38,22 +38,24 @@ class FakePublisher:
         self.lose_reply = False
         self.status = 'FINISHED'
 
-    async def publish(self, plan):
+    async def publish(self, claim):
+        plan=claim.plan
         # A DIFFERENT connection sees the committed plan and sending intent.
         row = await self.observer.fetchrow('SELECT state,send_token,plan,plan_hash '
                                          'FROM sns_publish.requests WHERE id=$1', plan.request_id)
         assert row['state'] == 'sending' and row['send_token'] is not None
+        assert row['send_token']==claim.token and claim.authorization()['plan_hash']==row['plan_hash']
         assert row['plan_hash'] == plan.sha256 and json.loads(row['plan']) == plan.data()
         assert await self.observer.fetchval('SELECT count(*) FROM sns_publish.items WHERE request_id=$1',
                                            plan.request_id) == len(plan.items)
         self.calls.append((plan.request_id, plan.account_id, plan.container_id))
         if self.lose_reply:
             raise TimeoutError('synthetic private provider text')
-        return PublishReceipt('99887766')
+        return PublishReceipt('99887766',plan.account_id,plan.container_id,claim.token,plan.sha256)
 
     async def lookup(self, plan):
         self.lookups.append((plan.account_id, plan.container_id))
-        return RemotePublication(self.status)
+        return RemotePublication(self.status,plan.account_id,plan.container_id)
 
 
 async def run(port, password, certificate):
@@ -73,6 +75,15 @@ async def run(port, password, certificate):
         assert await admin.fetchval("SELECT to_regnamespace('sns_publish')") is None
         assert not await admin.fetchval("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='quokka_sns_publisher')")
         await admin.execute(migration)
+        followup=(launcher.ROOT/'supabase/migrations/202612110002_sns_publication_followup.sql').read_text(encoding='utf-8')
+        try:
+            await admin.execute(followup.replace('COMMIT;','SELECT 1/0; COMMIT;'))
+        except asyncpg.DivisionByZeroError:
+            await admin.execute('ROLLBACK')
+        else:
+            raise AssertionError('Followup migration was not atomic')
+        assert await admin.fetchval("SELECT to_regclass('sns_publish.results')") is None
+        await admin.execute(followup)
         await admin.execute("ALTER ROLE quokka_sns_publisher_login PASSWORD '"+password+"'")
         pool = await asyncpg.create_pool(user='quokka_sns_publisher_login', min_size=0, max_size=4, **options)
         owner_pool = await asyncpg.create_pool(user='quokka_owner_api_login', min_size=0, max_size=2, **options)
@@ -106,11 +117,11 @@ async def run(port, password, certificate):
             items = tuple([await source() for _ in range(count)])
             return PreparedPublication(uuid4(), ACCOUNT, str(uuid4().int)[:32], 'Synthetic final caption',
                 items, tuple(i for i in range(count) if i != 1),
-                (ExcludedImage(1, 'container_error'),) if count > 1 else (),
+                (ExcludedImage(1, 'image_rejected'),) if count > 1 else (),
                 datetime.now(timezone.utc)+timedelta(minutes=5))
 
         fake = FakePublisher(admin)
-        service = PublicationService(repo, fake, timeout_seconds=2)
+        service = PublicationService(repo, fake, timeout_seconds=2,allowed_accounts=(ACCOUNT,))
         plan = await prepared()
         first, second = await asyncio.gather(service.prepare(plan), service.prepare(plan))
         assert first['id'] == second['id'] and first['plan']['caption'] == plan.caption
@@ -131,6 +142,60 @@ async def run(port, password, certificate):
         assert not await admin.fetchval('SELECT EXISTS(SELECT 1 FROM sns_publish.events e '
             'LEFT JOIN sns_publish.requests r ON r.id=e.request_id WHERE r.id IS NULL)')
         print('PASS: prepare commit precedes fake publish, exact order/caption, concurrent replay, no orphan rows or duplicate source', flush=True)
+
+        # Internal prepare lifecycle: committed source order, two attempts maximum,
+        # fresh fencing and no retry from unknown merely because a lease expired.
+        from app.services.sns_preparation import PreparationSpec,PreparationRepository,PreparationReply
+        preparations=PreparationRepository(repo)
+        prepared_plan=await prepared(1)
+        spec=PreparationSpec(prepared_plan.request_id,ACCOUNT,prepared_plan.items,'d'*64,
+                             datetime.now(timezone.utc)+timedelta(minutes=30))
+        one=await preparations.begin(spec)
+        await rejects(preparations.begin(spec,retry=True),'PREPARATION_RESTART_FORBIDDEN')
+        early=PreparationReply(spec.request_id,1,one.token,'retryable',error_code='META_UNAVAILABLE')
+        assert await preparations.finish(one,early)
+        two=await preparations.begin(spec,retry=True)
+        assert two.attempt==2 and two.token!=one.token and two.deadline_at>one.deadline_at
+        assert (two.timeout_at-two.deadline_at).total_seconds()==60
+        assert (two.lease_until-two.deadline_at).total_seconds()==240
+        late=PreparationReply(spec.request_id,1,one.token,'prepared',prepared_plan)
+        assert not await preparations.finish(one,late)
+        accepted=PreparationReply(spec.request_id,2,two.token,'prepared',prepared_plan)
+        assert await preparations.finish(two,accepted)
+        await preparations.materialize(two,prepared_plan)
+        await rejects(preparations.begin(spec,retry=True),'PREPARATION_RESTART_FORBIDDEN')
+        assert await admin.fetchval('SELECT count(*) FROM sns_publish.preparation_observations WHERE request_id=$1',spec.request_id)==3
+        unclear_plan=await prepared(1)
+        unclear_spec=PreparationSpec(unclear_plan.request_id,ACCOUNT,unclear_plan.items,'e'*64,spec.valid_until)
+        unclear=await preparations.begin(unclear_spec)
+        await preparations.uncertain(unclear)
+        await rejects(preparations.begin(unclear_spec,retry=True),'PREPARATION_RESTART_FORBIDDEN')
+        assert not await preparations.finish(unclear,PreparationReply(unclear_spec.request_id,1,unclear.token,'prepared',unclear_plan))
+        assert await admin.fetchval('SELECT state FROM sns_publish.preparations WHERE request_id=$1',unclear_spec.request_id)=='unknown'
+        print('PASS: durable prepare attempts/deadlines, fresh fencing, late response retention and no unknown/third retry',flush=True)
+
+        for outcome in ('not_sent','rejected','already_published'):
+            value=await prepared(1)
+            await service.prepare(value)
+            async def reply(claim):
+                return PublishReceipt(None,claim.plan.account_id,claim.plan.container_id,
+                    claim.token,claim.plan.sha256,outcome=outcome,
+                    media_publish_sent=(outcome=='rejected'),
+                    error_code='PUBLISH_REJECTED' if outcome=='rejected' else
+                               'ACCOUNT_MISMATCH' if outcome=='not_sent' else None)
+            with patch.object(fake,'publish',AsyncMock(side_effect=reply)) as call:
+                service.rejection_validator=lambda r:True # synthetic reviewed classifier only
+                result=await service.send(value.request_id)
+                assert result['last_call_result']['outcome']==outcome
+                assert result['state']==('published_id_unknown' if outcome=='already_published' else 'unknown')
+                await service.send(value.request_id)
+                assert call.await_count==1
+            service.rejection_validator=None
+        forbidden=await prepared(1)
+        await service.prepare(forbidden)
+        restricted=PublicationService(repo,fake,timeout_seconds=2,allowed_accounts=('999',))
+        assert (await restricted.send(forbidden.request_id))['state']=='blocked'
+        print('PASS: bound per-call evidence, rejected/not-sent do not authorize resend, configured account blocks before sending',flush=True)
 
         # New request, same remote container, different approved source: still rejected.
         collision = replace(await prepared(1), container_id=plan.container_id)
@@ -168,7 +233,7 @@ async def run(port, password, certificate):
         pool = await asyncpg.create_pool(user='quokka_sns_publisher_login', min_size=0, max_size=3, **options)
         pools.append(pool)
         repo = PublicationRepository(pool)
-        service = PublicationService(repo, fake, timeout_seconds=2)
+        service = PublicationService(repo, fake, timeout_seconds=2,allowed_accounts=(ACCOUNT,))
         assert (await service.send(crashed.request_id))['state'] == 'sending'
         assert not [v for v in fake.calls if v[0] == crashed.request_id]
         assert (await service.reconcile(crashed.request_id))['state'] == 'published_id_unknown'

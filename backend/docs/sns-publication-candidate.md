@@ -2,6 +2,38 @@
 
 PR #72 이후 Backend 소유 범위에서 준비한 내부 구현이다. `shared/`의 확정 계약이나 실행 가능한 SNS 통합을 의미하지 않는다. 기존 `main`의 광고 접수 Migration을 사용하며, 아직 머지되지 않은 #69의 실행 스키마에 의존하지 않는다.
 
+## #74 반영 보완
+
+검토 기준은 #74 `1b513c5`의 문서와 Backend/Infra 동의다. Backend/Supabase만 변경하고, 실제 LLM HTTP·Meta code 목록·공통 wire 계약은 단독 확정하지 않는다. 생산자는 Backend 시스템 작업, 소비자는 향후 LLM 준비/게시 어댑터다. Backend 보안은 Migration·불변 증빙·권한, LLM은 요청/응답 연결·실제 종료 증명·사진 오류 분류, Infra는 TLS·timeout·재전송 차단·시계, Frontend는 최종 글/사진 제외 시 승인 범위를 리뷰한다.
+
+- `SendClaim.authorization()`은 저장된 계정·컨테이너·계획 해시·전송 token을 제공한다. 내부 `send_id`는 기존 DB `send_token`과 같다. publisher는 이제 plan만이 아니라 claim 전체를 받는다. 실제 wire 필드명·정규화는 공통 계약에서 정한다.
+- `PublishReceipt`는 모든 결과의 계정·컨테이너·send_id·plan_hash를 대조한다. 구조/바인딩 불일치·알 수 없는 응답·응답 유실은 기존 unknown 경로다. `RemotePublication`도 같은 계정/컨테이너를 확인한다.
+- 내부 per-call 결과는 published / already_published / uncertain / not_sent / rejected로 구분해 새 `sns_publish.results`에 추가 전용 저장한다. `media_publish_sent=false`는 이번 호출 한정이다. `get().last_call_result`로 증빙을 확인할 수 있다. 요청의 기존 상태 이름은 바꾸지 않았다. not_sent/rejected 이후에도 요청은 보수적으로 unknown에 남고 자동 재게시하지 않는다. 이를 공통 DTO의 새 상태로 해석하지 않는다.
+- rejected는 서버가 제공한 검토된 `rejection_validator`가 True로 확인해야 한다. 실제 Meta code/subcode 목록은 아직 없다. validator 미설정·부정·비동기 반환이면 unknown으로 처리한다. 가짜 code 목록을 만들거나 4xx 전체를 거절로 간주하지 않는다.
+- `PublicationService`는 서버의 `allowed_accounts` tuple을 필수로 받는다. 저장 전 계정을 검사하고, claim 시 제거된 계정은 기존 blocked/NOT_AUTHORIZED로 막으며 게시 직전에도 방어적으로 확인한다. 게시/대조 timeout의 설정 상한은 #74의 초기 검증값 180초다.
+- 제외 원인은 image_rejected만 허용한다. 확인된 사진 자체 문제의 분류는 LLM 소유 어댑터와 최종 승인 검증기가 담당한다. container_error/container_wait_timeout은 사진 제외로 성공 계획을 만들 수 없으며 준비 전체를 중단해야 한다.
+
+### 준비 수명주기
+
+`sns_preparation.py`는 게시 전의 준비 호출을 별도 내부 ledger로 다룬다. 기본 앱/HTTP/큐/기존 worker에 자동 연결하지 않는다.
+
+1. `PreparationSpec`에 요청 UUID·계정·순서 있는 승인/자산 항목·승인된 문구/선택 입력의 content_hash·허용 만료를 넣는다. 입력 원문이나 signed URL 대신 fingerprint와 승인 참조를 저장한다. hash 자체가 승인이나 인증은 아니다. 서버의 검증된 승인 원본에서만 생성한다.
+2. `PreparationRepository(publications, budgets=PreparationBudgets(...))`를 만든다. 기본 개발 검증값은 LLM 종료 960초, Backend timeout 1,020초, lease 1,200초, URL 최소 잔여 1,200초, 새 Meta 요청 중단 여유 60초다. 모두 함께 설정할 수 있으며 repository/service의 설정이 달라지면 거부한다.
+3. `PreparationService(repository, producer, recheck=..., retry_validator=..., validate_reply=..., budgets=...)`를 만든다. 세 정책 callback은 async이고 5초 예산 안에 엄격한 True를 반환해야 한다. 테스트용 항상 True를 운영 대체로 쓰지 않는다.
+   - recheck: 취소·계정·현재 권한/승인·최종 입력·같은 JPEG 자산·URL/할당량을 확인한다. 최초와 재준비 모두 begin 전/외부 호출 직전에 수행한다. DB도 별도로 승인과 현재 매장 입력을 검사한다.
+   - validate_reply: 실제 생산자 응답 검증, 확인된 사진 제외 사유, 최종 포함/캡션의 승인 범위를 확인한다. 범위를 벗어나면 재승인 전 저장·게시하지 않는다.
+   - retry_validator: 원격 오류 code만이 아니라 URL/원본 검증·계정·원인 증빙으로 준비의 일시 실패를 판단한다. 사진 내용/권한 오류를 자동 재시도 대상으로 만들지 않는다.
+4. execute는 begin의 새 attempt/token·절대 deadline/timeout/lease를 먼저 커밋하고 producer.prepare(lease, url_expires_at=...)를 한 번 호출한다. 실제 URL 발급·이미지 전달·HTTP 인증은 미연결이다. producer는 실제 LLM 호출의 960초 전체 종료와 하위 작업 정리를 지켜야 한다. Backend timeout은 원격 종료 증명이 아니다.
+5. 완전하게 검증된 `PreparationReply`만 finished로 기록한다. 이전 준비가 finished/retryable이고 같은 입력·현재 승인 검사를 통과한 경우에만 `retry=True`로 새 attempt 2·새 fencing token·새 lease를 만들 수 있다. 이전 lease 연장/재사용, 세 번째 시도, running/unknown의 lease 만료만을 근거로 한 회수는 금지한다. execute가 자동 재호출 루프를 돌지는 않는다.
+6. 응답 유실·timeout·취소·검증 실패는 unknown 또는 이미 커밋된 running으로 남는다. 준비가 공개 게시하지 않았다는 사실과 원격 실행이 종료됐는지는 구분한다. 실제 원격 종료는 callback 계약과 별도 증빙 없이 추정하지 않는다.
+7. 늦은 올바른 응답은 preparation_observations에 보존하지만 기존 terminal 결과·새 attempt를 덮지 않고 게시에도 쓰지 않는다. 성공한 현재 준비의 계획만 materialize가 기존 save로 넘겨 승인·권한·입력을 다시 검사한다. 준비 기록과 최종 계획 저장은 분리돼 있어 중간 프로세스 손실 시 새 준비를 자동 실행하지 않는다.
+
+### Migration/적용 한계
+
+기존 Migration을 수정하지 않고 `202612110002_sns_publication_followup.sql`을 뒤에 추가한다. 기존 candidate의 오래된 container_error/container_wait_timeout 제외 행이 있으면 새 CHECK 적용을 실패시키므로, 임의 재분류하지 말고 적용 전에 별도 이력 검토가 필요하다. 신규 결과/준비/관측 테이블과 trigger는 sns_publish 안에만 두며 기존 public 업무 테이블에 새 trigger·권한을 추가하지 않는다. 공통 요청 상태명·전이의 변경은 후속 협의다.
+
+실제 승인 등록·최종 캡션 승인 범위·Meta code 검토 목록·공통 API 계약·서비스 인증·프록시 재전송 차단·NTP·실제 LLM HTTP 조립은 여전히 별도 준비 항목이다. #74 문서 승인이나 이번 내부 코드 보완을 실제 게시/DB 적용 승인으로 해석하지 않는다.
+
 ## 구현 범위
 
 - [서비스와 내부 자료형](../app/services/sns_publication.py): 준비 결과 검증, 저장, 한 번의 전송 의도, 읽기 전용 결과 대조.
@@ -57,3 +89,7 @@ python -B backend/scripts/test_sns_publication_postgres.py --bin-dir <기존-Pos
 단위 검증은 순서·분할·해시·저장 실패·취소·불명 결과·조회 전용 대조를 다룬다. DB 검증은 새 localhost TLS 클러스터에서 기존 공개/이미지/점주 회귀를 먼저 실행한 후, 별도 제한 로그인으로 원자 저장·동시 요청·전송 전 커밋·재시작·승인/권한 회수·입력 변경·만료·행 잠금·권한 확대 차단을 검사한다. 이 PC에서는 기존 런처의 `initdb` 30초 제한을 초과하여 실행 시에만 subprocess 초기화 한도를 120초로 늘렸다. 공통 런처 파일은 수정하지 않았다.
 
 운영/Supabase 적용, 실제 승인 등록, 실제 LLM 준비/게시 통합과 운영 SNS 시험은 수행하지 않았다. ERD·보안 문서·공통 계약 최종 반영은 관련 리뷰 후 별도 승인 범위에서 진행한다.
+
+## 이번 보완 검증 결과 (2026-12-11)
+
+Python 3.12.10: Backend 418개(SNS 단위 32개 포함), ComfyUI Mock 7개, pip check 통과. 새 localhost TLS PostgreSQL에서 후속 Migration rollback, 전송 전 커밋, 계정 차단, 미전송/거절 증빙, 준비 attempt·새 fencing·시한·늦은 응답 보존·unknown/세 번째 시도 차단 및 기존 공개/이미지/점주 회귀를 검증했고 임시 서버를 종료했다. 실제 LLM/Meta/R2·공유 DB·배포는 수행하지 않았다. 기존 TestClient deprecation 경고는 남아 있다.
