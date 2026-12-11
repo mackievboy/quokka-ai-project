@@ -5,7 +5,7 @@ export type TestAccount = 'primary' | 'secondary'
 export interface AuthSession {
   id: string
   displayName: string
-  provider: SocialProvider
+  provider: SocialProvider | 'email'
 }
 
 export interface AuthStorage {
@@ -18,6 +18,7 @@ export interface AuthProvider {
   readonly kind: AuthProviderKind
   restoreSession: () => Promise<AuthSession | null>
   signIn: (provider: SocialProvider, testAccount: TestAccount, signal?: AbortSignal) => Promise<AuthSession>
+  signInWithEmailCode?: (email: string, code: string, signal?: AbortSignal) => Promise<AuthSession>
   signOut: () => Promise<void>
   getAccessToken: (expectedUserId?: string) => Promise<string | null>
   subscribeSessionLoss?: (onLoss: () => void) => () => void

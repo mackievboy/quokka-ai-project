@@ -35,11 +35,13 @@ function abortError(kind: 'timeout' | 'cancelled') {
   return new ApiClientError(kind === 'timeout' ? 'Backend 연결 시간이 초과되었습니다.' : 'Backend 요청이 취소되었습니다.', kind)
 }
 
-export const requestAuthenticatedJson: AuthenticatedRequester = async <T>(
+export async function requestAuthenticatedData<T>(
   path: `/${string}`,
   options: AuthenticatedRequestOptions,
-) => {
-  const baseUrl = readAuthenticatedApiBaseUrl()
+  read: (response: Response) => Promise<T>,
+  accept = 'application/json',
+  baseUrl = readAuthenticatedApiBaseUrl(),
+): Promise<AuthenticatedResponse<T>> {
   if (!baseUrl) throw new ApiClientError('안전한 Backend 주소가 설정되지 않았습니다.', 'configuration')
   const { accessToken, timeoutMs = OWNER_API_TIMEOUT_MS, headers, signal: externalSignal, ...requestOptions } = options
   if (!accessToken || accessToken !== accessToken.trim() || accessToken.length > 16_384 || /[\u0000-\u001F\u007F]/u.test(accessToken)) {
@@ -66,7 +68,7 @@ export const requestAuthenticatedJson: AuthenticatedRequester = async <T>(
       redirect: 'error',
       signal: controller.signal,
       headers: {
-        Accept: 'application/json',
+        Accept: accept,
         'Cache-Control': 'no-store',
         Authorization: `Bearer ${accessToken}`,
         ...headers,
@@ -81,7 +83,7 @@ export const requestAuthenticatedJson: AuthenticatedRequester = async <T>(
       throw new ApiClientError('Backend가 정상 응답을 반환하지 않았습니다.', 'http', response.status, parsed?.code ?? undefined, parsed?.fields ?? [])
     }
     try {
-      return { status: response.status, data: await response.json() as T }
+      return { status: response.status, data: await read(response) }
     } catch (error) {
       const abort = classifyAbort(error)
       if (abort) throw abort
@@ -97,3 +99,6 @@ export const requestAuthenticatedJson: AuthenticatedRequester = async <T>(
     externalSignal?.removeEventListener('abort', cancel)
   }
 }
+
+export const requestAuthenticatedJson: AuthenticatedRequester = <T>(path: `/${string}`, options: AuthenticatedRequestOptions) =>
+  requestAuthenticatedData<T>(path, options, response => response.json() as Promise<T>)
