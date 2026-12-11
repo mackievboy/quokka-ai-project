@@ -44,6 +44,8 @@ Migration은 한 트랜잭션이며 충돌 시 기존 역할/객체를 덮어쓰
 
 ## #74 후속 Migration 검토
 
+리뷰 후 보완: 결과 증빙과 requests.state/media_id는 같은 transaction으로 저장한다. 이전 버전에서 증빙만 남은 요청은 바인딩·payload fingerprint·단일 media_id를 확인해 복구하며 외부 재게시/조회나 증빙 수정 없이 기존 상태 전이만 사용한다. 새 DB 권한/DDL은 필요하지 않다. preparations.ended_at은 DB 기록 시각이고 LLM의 실제 종료 시각 증빙으로 해석하지 않는다.
+
 `202612110002_sns_publication_followup.sql`은 기존 candidate 뒤에 적용하는 새 후보이며 아직 공유 DB에 적용하지 않았다. 기존 요청 상태는 유지하고 results의 이번 호출 결과 증빙으로 not_sent/rejected를 구분한다. 공통 상태명이나 Meta code/subcode 목록을 확정하지 않는다.
 
 - 신규 results/preparations/preparation_observations만 publisher 전용 SELECT·필수 INSERT/UPDATE 컬럼을 허용한다. 기존 public 테이블 권한과 기존 원본 잠금 함수를 넓히지 않는다. 매 트랜잭션 exact grant 감사에 신규 테이블을 포함한다.

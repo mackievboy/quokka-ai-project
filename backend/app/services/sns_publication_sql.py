@@ -10,7 +10,7 @@ import asyncpg
 from app.schemas.ad_jobs import InputSnapshot
 from app.security.store_access import CONTEXT_SQL, METADATA_SQL
 from app.services.sns_publication import (
-    PreparedPublication, PublicationError, SendClaim, fingerprint, identifier, require,
+    PreparedPublication, PublicationError, PublishReceipt, SendClaim, fingerprint, identifier, require,
 )
 
 APPROVAL_COLUMNS = {'id', 'account_id', 'store_id', 'job_id', 'revision', 'sns_attempt',
@@ -262,13 +262,17 @@ class PublicationRepository:
         identifier(media_id)
         async with self.transaction() as c:
             row = saved(await c.fetchrow('SELECT * FROM sns_publish.requests WHERE id=$1 FOR UPDATE', claim.plan.request_id))
-            require(row['send_token'] == claim.token and row['plan_hash'] == claim.plan.sha256, 'PUBLICATION_CLAIM_CONFLICT')
-            if row['state'] == 'published':
-                require(row['media_id'] == media_id, 'PUBLICATION_RESULT_CONFLICT')
-                return
-            require(row['state'] in ('sending', 'unknown', 'published_id_unknown'), 'PUBLICATION_CLAIM_CONFLICT')
-            await c.execute("UPDATE sns_publish.requests SET state='published',media_id=$2 WHERE id=$1",
-                            claim.plan.request_id, media_id)
+            await self._complete_locked(c,row,claim,media_id)
+
+    async def _complete_locked(self,c,row,claim,media_id):
+        """Caller holds the request row lock and owns the transaction."""
+        identifier(media_id)
+        require(row['send_token']==claim.token and row['plan_hash']==claim.plan.sha256,'PUBLICATION_CLAIM_CONFLICT')
+        if row['state']=='published':
+            require(row['media_id']==media_id,'PUBLICATION_RESULT_CONFLICT')
+            return
+        require(row['state'] in ('sending','unknown','published_id_unknown'),'PUBLICATION_CLAIM_CONFLICT')
+        await c.execute("UPDATE sns_publish.requests SET state='published',media_id=$2 WHERE id=$1",claim.plan.request_id,media_id)
 
     async def record_result(self, claim, receipt):
         receipt.check_claim(claim)
@@ -281,11 +285,57 @@ class PublicationRepository:
                 'media_publish_sent,result_hash,payload) VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb) '
                 'ON CONFLICT(send_id,result_hash) DO NOTHING',uuid4(),claim.plan.request_id,claim.token,
                 claim.plan.sha256,receipt.outcome,receipt.media_publish_sent,fingerprint(body),json.dumps(body))
+            if receipt.outcome=='published':
+                # Evidence and known media ID commit together. A failure or crash
+                # before COMMIT rolls both back; a lost COMMIT reply is recoverable.
+                await self._complete_locked(c,row,claim,receipt.media_id)
+            elif receipt.outcome=='already_published' and row['state'] in ('sending','unknown'):
+                await c.execute("UPDATE sns_publish.requests SET state='published_id_unknown' WHERE id=$1",claim.plan.request_id)
+            elif receipt.outcome in ('not_sent','rejected','uncertain') and row['state']=='sending':
+                await c.execute("UPDATE sns_publish.requests SET state='unknown' WHERE id=$1",claim.plan.request_id)
+
+    async def _recover_locked(self,c,row):
+        """Recover legacy committed success evidence without external lookup/send."""
+        if row['state']=='published':
+            return True
+        if row['state'] not in ('sending','unknown','published_id_unknown'):
+            return False
+        evidence=await c.fetch('SELECT payload,result_hash FROM sns_publish.results '
+            "WHERE request_id=$1 AND send_id=$2 AND plan_hash=$3 AND outcome='published' "
+            'ORDER BY happened_at,id LIMIT 2',row['id'],row['send_token'],row['plan_hash'])
+        if not evidence:
+            return False
+        plan=PreparedPublication.from_data(row['plan'])
+        claim=SendClaim(plan,row['send_token'])
+        media_ids=set()
+        for result in evidence:
+            try:
+                body=json.loads(result['payload'])
+                require(fingerprint(body)==result['result_hash'],'INVALID_SAVED_PUBLICATION_RESULT')
+                receipt=PublishReceipt(**{**body,'send_id':UUID(body['send_id'])})
+                receipt.check_claim(claim)
+                require(receipt.outcome=='published','INVALID_SAVED_PUBLICATION_RESULT')
+                media_ids.add(receipt.media_id)
+            except PublicationError:
+                raise
+            except Exception:
+                raise PublicationError('INVALID_SAVED_PUBLICATION_RESULT') from None
+        require(len(media_ids)==1,'PUBLICATION_RESULT_CONFLICT')
+        await self._complete_locked(c,row,claim,next(iter(media_ids)))
+        return True
+
+    async def recover(self,request_id):
+        require(isinstance(request_id,UUID))
+        async with self.transaction() as c:
+            row=saved(await c.fetchrow('SELECT * FROM sns_publish.requests WHERE id=$1 FOR UPDATE',request_id))
+            return await self._recover_locked(c,row)
 
     async def reconcile(self, request_id, plan_hash, status):
         async with self.transaction() as c:
             row = saved(await c.fetchrow('SELECT * FROM sns_publish.requests WHERE id=$1 FOR UPDATE', request_id))
             require(row['plan_hash'] == plan_hash, 'PUBLICATION_CLAIM_CONFLICT')
+            if await self._recover_locked(c,row):
+                return
             if row['state'] not in ('sending', 'unknown'):
                 return
             state = 'published_id_unknown' if status == 'PUBLISHED' else 'unknown'

@@ -241,11 +241,52 @@ async def run(port, password, certificate):
 
         completion = await prepared(1)
         await service.prepare(completion)
-        with patch.object(repo, 'complete', AsyncMock(side_effect=PublicationError('SYNTHETIC_DB_LOSS'))):
+        with patch.object(repo, '_complete_locked', AsyncMock(side_effect=PublicationError('SYNTHETIC_DB_LOSS'))):
             await rejects(service.send(completion.request_id), 'PUBLICATION_RESULT_UNKNOWN')
         assert (await repo.get(completion.request_id))['state'] == 'unknown'
+        assert await admin.fetchval('SELECT count(*) FROM sns_publish.results WHERE request_id=$1',completion.request_id)==0
+        assert (await repo.get(completion.request_id))['media_id'] is None
         await service.send(completion.request_id)
         assert len([v for v in fake.calls if v[0] == completion.request_id]) == 1
+
+        # Lost reply AFTER COMMIT cannot leave a split success: media_id/state and
+        # evidence are visible together, and the followup send never calls Meta.
+        committed=await prepared(1)
+        await service.prepare(committed)
+        real_record=repo.record_result
+        async def lost_commit_reply(claim,receipt):
+            await real_record(claim,receipt)
+            raise PublicationError('SYNTHETIC_COMMIT_REPLY_LOST')
+        with patch.object(repo,'record_result',side_effect=lost_commit_reply):
+            await rejects(service.send(committed.request_id),'PUBLICATION_RESULT_UNKNOWN')
+        recovered=await service.send(committed.request_id)
+        assert (recovered['state'],recovered['media_id'])==('published','99887766')
+        assert len([v for v in fake.calls if v[0]==committed.request_id])==1
+
+        # Legacy split state: reconstruct only from bound, fingerprint-verified
+        # stored success evidence. Reopen the pool to exercise actual restart.
+        legacy=await prepared(1)
+        await service.prepare(legacy)
+        legacy_claim=await repo.claim(legacy.request_id)
+        proof=PublishReceipt('11223344',legacy.account_id,legacy.container_id,legacy_claim.token,legacy.sha256)
+        payload=proof.data()
+        await admin.execute('INSERT INTO sns_publish.results(id,request_id,send_id,plan_hash,outcome,media_publish_sent,result_hash,payload) '
+            "VALUES($1,$2,$3,$4,'published',true,$5,$6::jsonb)",uuid4(),legacy.request_id,legacy_claim.token,
+            legacy.sha256,fingerprint(payload),json.dumps(payload))
+        assert (await repo.get(legacy.request_id))['state']=='sending'
+        await pool.close()
+        pool=await asyncpg.create_pool(user='quokka_sns_publisher_login',min_size=0,max_size=3,**options)
+        pools.append(pool);repo=PublicationRepository(pool)
+        service=PublicationService(repo,fake,timeout_seconds=2,allowed_accounts=(ACCOUNT,))
+        lookups_before=len(fake.lookups)
+        recovered=await service.reconcile(legacy.request_id)
+        assert (recovered['state'],recovered['media_id'])==('published','11223344')
+        assert len(fake.lookups)==lookups_before
+        assert not any(v[0]==legacy.request_id for v in fake.calls)
+        await service.reconcile(legacy.request_id)
+        await service.send(legacy.request_id)
+        assert len(fake.lookups)==lookups_before and not any(v[0]==legacy.request_id for v in fake.calls)
+        print('PASS: atomic success evidence/state rollback, lost COMMIT reply, restart recovers legacy media_id without send/lookup',flush=True)
 
         async def blocked(change, restore, reason):
             value = await prepared(1)

@@ -6,6 +6,22 @@ PR #72 이후 Backend 소유 범위에서 준비한 내부 구현이다. `shared
 
 검토 기준은 #74 `1b513c5`의 문서와 Backend/Infra 동의다. Backend/Supabase만 변경하고, 실제 LLM HTTP·Meta code 목록·공통 wire 계약은 단독 확정하지 않는다. 생산자는 Backend 시스템 작업, 소비자는 향후 LLM 준비/게시 어댑터다. Backend 보안은 Migration·불변 증빙·권한, LLM은 요청/응답 연결·실제 종료 증명·사진 오류 분류, Infra는 TLS·timeout·재전송 차단·시계, Frontend는 최종 글/사진 제외 시 승인 범위를 리뷰한다.
 
+### 성공 기록의 원자성과 기존 증빙 복구
+
+`record_result`는 결과 증빙 INSERT와 해당 요청 상태/media_id 갱신을 같은 transaction으로 커밋한다. 서비스가 별도의 complete transaction을 호출하지 않는다. 갱신 전 실패는 증빙도 rollback하며, COMMIT 응답 유실 후에도 이미 published인 요청을 unknown으로 되돌리지 않는다.
+
+이전 구현에서 성공 증빙만 커밋되고 sending/unknown/published_id_unknown으로 남은 요청은 `recover`가 request/send_id/계획 해시·계정/컨테이너·payload fingerprint를 검증해 같은 media_id로 복구한다. 상충하는 media_id는 오류로 남기며 임의 선택하지 않는다. `reconcile`은 외부 조회 전에 이 복구를 수행하므로 재시작 뒤에도 재전송이나 Meta 조회 없이 published를 회복한다. 실제 성공 증빙이 없는 PUBLISHED 관찰은 기존대로 published_id_unknown이며 외부 ID를 추측하지 않는다. Migration·권한·공통 상태명 변경은 없다.
+
+### 열린 PR 재확인과 미확정 계약
+
+#73·#74·#70 및 관련 열린 Image/LLM PR을 대조했다. 기존 재승인 원칙, 단계별 상태 구분과 원시 ledger/token/signed URL 비노출 원칙은 유지한다. Frontend는 #74에서 short_post 80자·공통 grapheme 검증·승인 후 변경 재검사·프로필 안내 보류에 동의했고 수정 태그 0~5개를 제안했다. 기존 저장본을 자동 생성/절단/승인하는 변경은 하지 않는다. 상세 필드/검증 벡터·수정 글의 내용 검증 책임은 아직 공통 계약에 확정되지 않았다.
+
+Backend도 수정 태그 최소 0개 제안에 동의했으며, 응답/attempt 상관관계·원격 종료 증빙·인가된 재승인 조회 모델은 [#74 후속 협의 댓글](https://github.com/mackievboy/quokka-ai-project/pull/74#issuecomment-7609971581)에 구체안으로 남겼다. LLM 응답 스키마·공통 DTO/검증 규칙은 합의 없이 변경하지 않는다.
+
+준비 attempt의 원격 종료 증빙 형식, 게시/대조 응답의 account_id·attempt별 상관관계 필드, 정상적인 재승인 필요와 응답 유실을 구분하는 인가 조회 DTO/version/allowed_actions는 미확정이다. 이 내부 자료형/원장 전체를 점주 API로 노출하거나 새로운 상태명을 단독 확정하지 않는다. 관련 PR에 구체안을 요청하고 LLM/Frontend 합의 후 별도로 구현한다.
+
+DB preparations.ended_at은 Backend 상태 전이를 기록한 시각이며 원격 실행 종료 시각이 아니다. 960~1,020초 사이 응답 수신만으로 960초 마감 준수 또는 위반을 판정하지 않는다. 예를 들어 980초에 받은 응답이 실제로 950초에 하위 작업 정리까지 끝났을 수 있다. 실제 연동은 동일 attempt의 신뢰된 종료 증빙·Backend 수신 시각·DB 기록 시각을 구분하고 필수 validate_reply 검증기가 deadline 준수를 확인해야 한다. wire 증빙이 합의되지 않은 상태에서 로컬 시각으로 대체하지 않으며 실제 어댑터는 여전히 비활성이다.
+
 - `SendClaim.authorization()`은 저장된 계정·컨테이너·계획 해시·전송 token을 제공한다. 내부 `send_id`는 기존 DB `send_token`과 같다. publisher는 이제 plan만이 아니라 claim 전체를 받는다. 실제 wire 필드명·정규화는 공통 계약에서 정한다.
 - `PublishReceipt`는 모든 결과의 계정·컨테이너·send_id·plan_hash를 대조한다. 구조/바인딩 불일치·알 수 없는 응답·응답 유실은 기존 unknown 경로다. `RemotePublication`도 같은 계정/컨테이너를 확인한다.
 - 내부 per-call 결과는 published / already_published / uncertain / not_sent / rejected로 구분해 새 `sns_publish.results`에 추가 전용 저장한다. `media_publish_sent=false`는 이번 호출 한정이다. `get().last_call_result`로 증빙을 확인할 수 있다. 요청의 기존 상태 이름은 바꾸지 않았다. not_sent/rejected 이후에도 요청은 보수적으로 unknown에 남고 자동 재게시하지 않는다. 이를 공통 DTO의 새 상태로 해석하지 않는다.
@@ -93,3 +109,5 @@ python -B backend/scripts/test_sns_publication_postgres.py --bin-dir <기존-Pos
 ## 이번 보완 검증 결과 (2026-12-11)
 
 Python 3.12.10: Backend 418개(SNS 단위 32개 포함), ComfyUI Mock 7개, pip check 통과. 새 localhost TLS PostgreSQL에서 후속 Migration rollback, 전송 전 커밋, 계정 차단, 미전송/거절 증빙, 준비 attempt·새 fencing·시한·늦은 응답 보존·unknown/세 번째 시도 차단 및 기존 공개/이미지/점주 회귀를 검증했고 임시 서버를 종료했다. 실제 LLM/Meta/R2·공유 DB·배포는 수행하지 않았다. 기존 TestClient deprecation 경고는 남아 있다.
+
+복구 리뷰 보완 후 Backend 421개(SNS 단위 35개)·Mock 7개·pip check를 재검증했다. 격리 DB에서 상태 갱신 전 실패 시 증빙 rollback, 원자 COMMIT 응답 유실 후 known media_id 유지, 재시작 후 기존 split 증빙의 published/media_id 복구를 확인했다. 변조 fingerprint·다른 계정/token·상충 media_id는 복구를 거부하는 단위 검증도 추가했다. 기존 증빙 복구의 외부 게시/조회는 모두 0건이다. 기존 공개/이미지/점주·SNS 회귀도 통과했고 임시 PostgreSQL을 종료했다.

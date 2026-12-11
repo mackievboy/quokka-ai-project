@@ -273,14 +273,8 @@ class PublicationService:
                     checked.close()
                 require(checked is True, 'UNVERIFIED_PUBLICATION_REJECTION')
             await self.repository.record_result(claim, receipt)
-            if receipt.outcome == 'published':
-                await self.repository.complete(claim, receipt.media_id)
-            elif receipt.outcome == 'already_published':
-                await self.repository.reconcile(claim.plan.request_id,claim.plan.sha256,'PUBLISHED')
-            else:
-                # Request lifecycle names remain unchanged pending shared contract.
-                # Evidence distinguishes this call's not_sent/rejected from unknown.
-                await self.repository.uncertain(claim)
+            # Repository atomically records evidence and the matching request
+            # state. There must be no second success-state transaction here.
         except asyncio.CancelledError:
             await self._uncertain(claim)
             raise
@@ -291,6 +285,9 @@ class PublicationService:
 
     async def reconcile(self, request_id):
         saved = await self.repository.get(request_id)
+        if saved['state'] in ('sending','unknown','published_id_unknown'):
+            if await self.repository.recover(request_id):
+                return await self.repository.get(request_id)
         if saved['state'] not in ('sending', 'unknown'):
             return saved
         plan = PreparedPublication.from_data(saved['plan'])

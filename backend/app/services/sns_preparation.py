@@ -83,7 +83,10 @@ class PreparationReply:
     request_id: UUID
     attempt: int
     token: UUID
-    outcome: str  # prepared / retryable / permanent; reply proves this call ended
+    # Internal classified reply; transport arrival/DB ended_at do not prove the
+    # producer finished child tasks by deadline. Actual evidence is a pending
+    # LLM contract checked by the required validate_reply policy.
+    outcome: str  # prepared / retryable / permanent
     plan: PreparedPublication | None = None
     error_code: str | None = None
 
@@ -157,6 +160,9 @@ class PreparationRepository:
                 lease.spec.request_id,lease.attempt,lease.token,result_hash,canonical(body).decode())
             latest=await c.fetchval('SELECT max(attempt) FROM sns_publish.preparations WHERE request_id=$1',lease.spec.request_id)
             now=await c.fetchval('SELECT clock_timestamp()')
+            # Backend recording time/local acceptance window, not LLM end time.
+            # Receipt at 980s alone proves neither violation nor compliance with
+            # the producer's 960s deadline; validate_reply needs remote evidence.
             if row['state']!='running' or latest!=lease.attempt or now>=row['timeout_at']:
                 if row['state']=='running':
                     await c.execute("UPDATE sns_publish.preparations SET state='unknown',outcome='unknown',result_hash=$3 WHERE request_id=$1 AND attempt=$2",

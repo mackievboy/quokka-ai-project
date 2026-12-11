@@ -3,14 +3,16 @@ import asyncio
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+import json
 import unittest
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 from app.services.sns_publication import (
     ExcludedImage, PreparedPublication, PublicationError, PublicationItem,
-    PublicationService, PublishReceipt, RemotePublication, SendClaim,
+    PublicationService, PublishReceipt, RemotePublication, SendClaim, fingerprint,
 )
+from app.services.sns_publication_sql import PublicationRepository
 
 
 def item():
@@ -103,11 +105,41 @@ class PublicationDataTests(unittest.TestCase):
             PreparedPublication.from_data({'private':'SECRET'})
 
 
+class RecoveryIntegrityTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.plan=plan();self.claim=SendClaim(self.plan,uuid4())
+        self.row=dict(id=self.plan.request_id,state='unknown',plan=self.plan.data(),
+                      send_token=self.claim.token,plan_hash=self.plan.sha256)
+        self.repository=PublicationRepository(None)
+        self.repository._complete_locked=AsyncMock()
+        self.connection=AsyncMock()
+
+    async def test_corrupt_or_cross_bound_evidence_never_completes(self):
+        for kind in ('hash','account','token'):
+            body=receipt(self.claim).data()
+            if kind=='account':body['account_id']='999'
+            if kind=='token':body['send_id']=str(uuid4())
+            sha='0'*64 if kind=='hash' else fingerprint(body)
+            self.connection.fetch.return_value=[dict(payload=json.dumps(body),result_hash=sha)]
+            with self.assertRaises(PublicationError):
+                await self.repository._recover_locked(self.connection,self.row)
+        self.repository._complete_locked.assert_not_awaited()
+
+    async def test_conflicting_media_ids_are_not_guessed(self):
+        bodies=[receipt(self.claim).data(),receipt(self.claim,media_id='888').data()]
+        self.connection.fetch.return_value=[dict(payload=json.dumps(b),result_hash=fingerprint(b)) for b in bodies]
+        with self.assertRaises(PublicationError) as caught:
+            await self.repository._recover_locked(self.connection,self.row)
+        self.assertEqual(caught.exception.code,'PUBLICATION_RESULT_CONFLICT')
+        self.repository._complete_locked.assert_not_awaited()
+
+
 class PublicationServiceTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.plan = plan()
         self.claim = SendClaim(self.plan, uuid4())
         self.repo, self.publisher = AsyncMock(), AsyncMock()
+        self.repo.recover.return_value=False
         self.repo.claim.return_value = self.claim
         self.repo.get.return_value = {'state':'published'}
         self.publisher.publish.return_value = receipt(self.claim)
@@ -125,7 +157,8 @@ class PublicationServiceTests(unittest.IsolatedAsyncioTestCase):
             return receipt(self.claim)
         self.repo.claim.side_effect, self.publisher.publish.side_effect = claim, publish
         await self.service.send(self.plan.request_id)
-        self.repo.complete.assert_awaited_once_with(self.claim, '789')
+        self.repo.record_result.assert_awaited_once_with(self.claim,receipt(self.claim))
+        self.repo.complete.assert_not_awaited()
         self.assertEqual(events, ['claim_committed', 'publish'])
 
     async def test_claim_or_save_failure_never_calls_publisher(self):
@@ -146,7 +179,7 @@ class PublicationServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_lost_reply_or_failed_result_commit_is_unknown_without_retry(self):
         for failure in ('remote', 'database'):
             self.publisher.publish.side_effect = TimeoutError('PRIVATE_REPLY') if failure == 'remote' else None
-            self.repo.complete.side_effect = PublicationError('PRIVATE_DATABASE') if failure == 'database' else None
+            self.repo.record_result.side_effect = PublicationError('PRIVATE_DATABASE') if failure == 'database' else None
             with self.assertRaises(PublicationError) as caught:
                 await self.service.send(self.plan.request_id)
             self.assertEqual(caught.exception.code, 'PUBLICATION_RESULT_UNKNOWN')
@@ -181,7 +214,7 @@ class PublicationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.publisher.publish.return_value=value
         await self.service.send(self.plan.request_id)
         self.repo.record_result.assert_awaited_once_with(self.claim,value)
-        self.repo.uncertain.assert_awaited_once_with(self.claim)
+        self.repo.uncertain.assert_not_awaited()
         self.repo.complete.assert_not_awaited()
 
     async def test_rejection_without_reviewed_classifier_is_unknown(self):
@@ -202,8 +235,18 @@ class PublicationServiceTests(unittest.IsolatedAsyncioTestCase):
         value=receipt(self.claim,media_id=None,outcome='already_published',media_publish_sent=False)
         self.publisher.publish.return_value=value
         await self.service.send(self.plan.request_id)
-        self.repo.reconcile.assert_awaited_once_with(self.plan.request_id,self.plan.sha256,'PUBLISHED')
+        self.repo.record_result.assert_awaited_once_with(self.claim,value)
+        self.repo.reconcile.assert_not_awaited()
         self.repo.complete.assert_not_awaited()
+
+    async def test_committed_success_evidence_recovers_without_network_lookup(self):
+        self.repo.get.side_effect=[{'state':'sending','plan':self.plan.data()},
+                                   {'state':'published','media_id':'789'}]
+        self.repo.recover.return_value=True
+        result=await self.service.reconcile(self.plan.request_id)
+        self.assertEqual(result['media_id'],'789')
+        self.publisher.lookup.assert_not_awaited()
+        self.publisher.publish.assert_not_awaited()
 
     async def test_wrong_reconcile_account_never_changes_saved_state(self):
         self.repo.get.return_value={'state':'unknown','plan':self.plan.data()}
