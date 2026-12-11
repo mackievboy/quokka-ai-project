@@ -49,7 +49,7 @@ async def run(port,password,certificate):
         p=await asyncpg.create_pool(user=role,min_size=0,max_size=2,**options)
         pools.append(p);return p
     try:
-        migration=(launcher.ROOT/'supabase/migrations/202612110001_archive_sources.sql').read_text(encoding='utf-8')
+        migration=(launcher.ROOT/'supabase/migrations/202612110000_archive_sources.sql').read_text(encoding='utf-8')
         try:await admin.execute(migration.replace('COMMIT;','SELECT 1/0; COMMIT;'))
         except asyncpg.DivisionByZeroError:await admin.execute('ROLLBACK')
         else:raise AssertionError('Migration failure was not atomic')

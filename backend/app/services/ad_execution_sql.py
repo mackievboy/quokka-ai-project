@@ -6,7 +6,10 @@ import json
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
-from app.security.store_access import CONTEXT_SQL, METADATA_SQL
+import asyncpg
+
+from app.security.store_access import CONTEXT_SQL, METADATA_SQL, OwnerError
+from app.services.ad_result_read_sql import read_owner_status
 from app.services.ad_execution import (Artifact, Binding, Budgets, CHANNEL_HOLD_REASONS, EnginePin, ExecutionError, Lease,
     Observation, RevisionBinding, StageLease, StageResult, WorkflowPlan, digest, observation_json,
     parse_observation, prepare_input, snapshot_hash, STAGE_HOLD_REASONS)
@@ -128,6 +131,9 @@ class ExecutionRepository:
                         yield connection
         except ExecutionError:
             raise
+        except asyncpg.CheckViolationError as error:
+            code = 'ARCHIVE_NOT_EXECUTABLE' if error.constraint_name == 'archive_review_is_not_executable' else 'EXECUTOR_UNAVAILABLE'
+            raise ExecutionError(code) from None
         except Exception:
             raise ExecutionError('EXECUTOR_UNAVAILABLE') from None
 
@@ -500,47 +506,14 @@ class ExecutionRepository:
             row=await c.fetchrow(WORKFLOW_CONTEXT+' WHERE w.job_id=$1 AND w.revision=$2',job_id,revision)
             return dict(row) if row else None
 
-    async def owner_status(self,actor,store_id,job_id):
-        """Future owner DTO projection only; no new HTTP route or polling policy."""
-        if any(not isinstance(v,UUID) for v in (actor,store_id,job_id)):
+    async def owner_status(self, actor, store_id, job_id):
+        """Retain the existing internal caller contract. HTTP uses OwnerResultRepository."""
+        if any(not isinstance(value, UUID) for value in (actor, store_id, job_id)):
             raise ExecutionError('JOB_NOT_AUTHORIZED')
-        async with self.transaction(isolation='repeatable_read') as c:
-            permitted=await c.fetchrow('SELECT j.state,j.version FROM public.ad_jobs j JOIN public.store_memberships m '
-                'ON m.store_id=j.store_id JOIN public.stores s ON s.id=j.store_id '
-                'WHERE j.id=$1 AND j.store_id=$2 AND m.user_id=$3 AND m.revoked_at IS NULL AND s.deleted_at IS NULL',job_id,store_id,actor)
-            if permitted is None: raise ExecutionError('JOB_NOT_AUTHORIZED')
-            head=await c.fetchrow('SELECT current_revision,confirmed_revision FROM ad_execution.heads WHERE job_id=$1',job_id)
-            if head is None: return None
-            current=await c.fetchrow(WORKFLOW_CONTEXT+' WHERE w.job_id=$1 AND w.revision=$2',job_id,head['current_revision'])
-            rows=await c.fetch(CONTEXT+' WHERE a.job_id=$1 AND '+CURRENT+' ORDER BY a.channel',job_id)
-            run=await c.fetchrow('SELECT max_attempts,deadline>clock_timestamp() AS in_time FROM ad_execution.runs WHERE job_id=$1 AND revision=$2',job_id,head['current_revision'])
-            channels=[]
-            for row in rows:
-                can_retry=(row['state']=='failed' and row['retry_safe'] and row['attempt']<run['max_attempts']
-                    and run['in_time'] and not current['cancel_requested'] and current['state'] not in ('held','unknown'))
-                channels.append(dict(channel=row['channel'],state=row['state'],attempt=row['attempt'],
-                    reason_code=row['hold_reason'] or ('RESULT_CONFIRMATION_PENDING' if row['state']=='unknown'
-                        else 'CHANNEL_FAILED' if row['state']=='failed' else 'REVIEW_REQUIRED' if row['state']=='held' else None
-                    ),allowed_actions=['retry'] if can_retry else []))
-            confirmed=None
-            if head['confirmed_revision'] is not None:
-                saved=await c.fetchrow('SELECT post_response FROM ad_execution.workflows WHERE job_id=$1 AND revision=$2',job_id,head['confirmed_revision'])
-                if saved and saved['post_response']:
-                    content=json.loads(saved['post_response'])['content']
-                    confirmed=dict(revision=head['confirmed_revision'],**{key:content[key]
-                        for key in ('instagram_caption','landing_intro','hashtags')})
-            reason=current['hold_reason'] or ('RESULT_CONFIRMATION_PENDING' if current['state']=='unknown'
-                    else 'REVIEW_REQUIRED' if current['state']=='held' else None)
-            states={item['state'] for item in channels}
-            execution_state=('stored' if head['confirmed_revision']==head['current_revision']
-                else 'unknown' if current['state']=='unknown' or 'unknown' in states
-                else 'held' if current['state']=='held' or 'held' in states
-                else 'partial' if 'stored' in states and states & {'failed','held','cancelled'}
-                else 'cancelled' if states=={'cancelled'} else 'processing')
-            if execution_state=='unknown': reason='RESULT_CONFIRMATION_PENDING'
-            if execution_state=='held' and reason is None: reason='REVIEW_REQUIRED'
-            return dict(current_revision=head['current_revision'],confirmed_revision=head['confirmed_revision'],
-                admission_state=permitted['state'],admission_version=permitted['version'],
-                stage=current['stage'],state=execution_state,workflow_state=current['state'],cancel_requested=current['cancel_requested'],
-                reason_code=reason,channels=channels,confirmed_result=confirmed,
-                allowed_actions=['cancel'] if current['state'] in ('queued','running','unknown') and not current['cancel_requested'] else [])
+        async with self.transaction(isolation='repeatable_read') as connection:
+            try:
+                return await read_owner_status(connection, actor, store_id, job_id)
+            except OwnerError as error:
+                if error.code == 'JOB_NOT_FOUND':
+                    raise ExecutionError('JOB_NOT_AUTHORIZED') from None
+                raise

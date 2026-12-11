@@ -1,6 +1,6 @@
 # Archive 입력 registry 권한·적용 검토
 
-정책 원본은 [신규 Migration](../migrations/202612110001_archive_sources.sql) 하나다. 별도 정책 적용 사본을 만들지 않는다. [Backend 조립 문서](../../backend/docs/archive-source-candidate.md)를 함께 검토한다.
+정책 원본은 [신규 Migration](../migrations/202612110000_archive_sources.sql) 하나다. 별도 정책 적용 사본을 만들지 않는다. [Backend 조립 문서](../../backend/docs/archive-source-candidate.md)를 함께 검토한다.
 
 - 목적: #66 실제 작업에 승인된 비공개 JPEG·fixture·고정 Image ID를 연결하고 원접수자의 현재 권한과 철회를 재검사한다.
 - 의존성: 기존 공개 조회, 대표 이미지, #66 `202612080001_owner_ad_jobs.sql`. #69 실행 Migration·#73 SNS Migration은 필요하지 않다. 신규 파일 순번은 기존 12/10 Migration을 수정하지 않는다.
