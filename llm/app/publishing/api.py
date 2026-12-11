@@ -2,6 +2,7 @@
 
 경로
   GET  /instagram/limit      남은 게시 한도 조회 (읽기만)
+  POST /instagram/prepare    게시 준비: 최종 컨테이너를 FINISHED까지 만들고 멈춘다. 게시 요청은 보내지 않는다
 
 서비스 토큰 (#74 4절 '서비스 인증', 전달 방식은 Infra와 확정 전까지 아래로 둔다)
 - 환경변수 LLM_SERVICE_TOKEN(32자 이상)과 요청 헤더 `Authorization: Bearer <토큰>`을 같은 시간이 걸리는 비교로 맞춘다.
@@ -26,6 +27,7 @@ import hmac
 import logging
 import os
 from collections.abc import Callable
+from datetime import datetime, timezone
 from typing import Annotated, TypeVar
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -34,14 +36,28 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.generators.caption import (
+    CaptionError,
+    CarouselPost,
+    PostStore,
+    build_single_caption,
+    carousel_caption_builder,
+    region_hashtags,
+)
 from app.publishing.api_schemas import (
     ExcludedImage,
     InstagramErrorDetail,
     InstagramErrorResponse,
     LimitResponse,
     MetaErrorInfo,
+    PrepareRequest,
+    PrepareResponse,
 )
+from app.publishing.checks import check_image_url
 from app.publishing.instagram import (
+    CarouselImageFailure,
+    CarouselPreparationError,
+    ContainerNotReadyError,
     DeadlineExceededError,
     InstagramApiError,
     InstagramClient,
@@ -49,6 +65,9 @@ from app.publishing.instagram import (
     InstagramConfig,
     InstagramConfigError,
     InstagramNetworkError,
+    PreparationRefusedError,
+    PreparationStoppedError,
+    is_caption_rejection,
     is_meta_unavailable,
 )
 
@@ -123,7 +142,7 @@ class InstagramFailure(Exception):
             **self.identifiers,
         )
         headers = {"WWW-Authenticate": "Bearer"} if status == 401 else None
-        return JSONResponse(status_code=status, content=body.model_dump(exclude_none=True), headers=headers)
+        return JSONResponse(status_code=status, content=body.model_dump(mode="json", exclude_none=True), headers=headers)
 
 
 def _check_service_token(authorization: str | None) -> None:
@@ -242,3 +261,138 @@ def get_limit(factory: ClientFactory) -> LimitResponse:
     return LimitResponse(
         used=limit.used, total=limit.total, window_seconds=limit.window_seconds, remaining=limit.remaining
     )
+
+
+# ---- POST /instagram/prepare ----
+
+
+def _excluded(failures: tuple[CarouselImageFailure, ...]) -> list[ExcludedImage]:
+    return [
+        ExcludedImage(
+            index=f.index,
+            reason=f.reason,
+            http_status=f.http_status,
+            meta_code=f.meta_code,
+            meta_subcode=f.meta_subcode,
+        )
+        for f in failures
+    ]
+
+
+def _caption_builder(request: PrepareRequest) -> Callable[[tuple[int, ...]], str]:
+    """요청 검사를 통과한 뒤 글 함수를 만든다. 문제가 있으면 INVALID_REQUEST(칸 이름) 또는 CAPTION_INVALID.
+
+    받은 글은 고치지 않고 가게 줄·해시태그만 붙인다(caption.py). '프로필 링크' 줄은 넣지 않는다(#74 정할 것 10).
+    """
+    fields: list[str] = []
+    if len(request.stores) != len(request.images):
+        fields.append("stores")
+    fields += [f"images[{i}]" for i, url in enumerate(request.images) if check_image_url(url)]
+    stores: list[PostStore] = []
+    for i, item in enumerate(request.stores):
+        try:
+            stores.append(PostStore(item.name, item.place, item.start_at, item.end_at))
+        except ValueError:  # 영업 끝 시각이 시작보다 앞섬
+            fields.append(f"stores[{i}].end_at")
+    carousel = len(request.images) >= 2
+    if carousel:
+        if request.region is None:
+            fields.append("region")
+        else:
+            try:
+                region_hashtags(request.region)
+            except ValueError:  # 기호만 있어 해시태그를 만들 수 없음
+                fields.append("region")
+        fields += [f"stores[{i}].short_post" for i, item in enumerate(request.stores) if item.short_post is None]
+    if fields:
+        raise _prepare_failure(request, "INVALID_REQUEST", fields=fields)
+    try:
+        if not carousel:
+            only, store = request.stores[0], stores[0]
+            build_single_caption(only.post, store, only.hashtags)  # 처음부터 한도를 넘으면 Meta를 부르기 전에 멈춘다
+            return lambda _included: build_single_caption(only.post, store, only.hashtags)
+        posts = [
+            CarouselPost(store=store, short_post=item.short_post or "", post=item.post, hashtags=tuple(item.hashtags))
+            for store, item in zip(stores, request.stores)
+        ]
+        return carousel_caption_builder(posts, request.region or "")
+    except CaptionError:
+        raise _prepare_failure(request, "CAPTION_INVALID") from None
+
+
+def _prepare_failure(request: PrepareRequest, code: str, *, finished_at: datetime | None = None, **detail: object) -> InstagramFailure:
+    """준비 오류. 요청 식별자와 execution_finished_at(Meta 요청이 모두 끝난 뒤의 LLM 서버 시각)을 함께 돌려준다."""
+    return InstagramFailure(
+        code,
+        request_id=request.request_id,
+        prepare_call_id=str(request.prepare_call_id),
+        execution_finished_at=finished_at or datetime.now(timezone.utc),
+        **detail,
+    )
+
+
+def _prepare_error(request: PrepareRequest, error: Exception) -> InstagramFailure:
+    """InstagramClient.prepare의 오류를 #74 4절 '준비 단계 오류' code로 바꾼다. 어느 경우든 올라간 것은 없다."""
+    finished_at = getattr(error, "execution_finished_at", None)
+
+    def fail(code: str, **detail: object) -> InstagramFailure:
+        return _prepare_failure(request, code, finished_at=finished_at, **detail)
+
+    if isinstance(error, PreparationRefusedError):  # DEADLINE_TOO_CLOSE·IMAGE_URL_EXPIRING
+        return fail(error.code)
+    if isinstance(error, PreparationStoppedError):  # IMAGE_FETCH_FAILED·IMAGE_CONTAINER_FAILED·CONTAINER_NOT_READY
+        meta = None
+        if error.http_status is not None:
+            meta = MetaErrorInfo(http_status=error.http_status, code=error.meta_code, subcode=error.meta_subcode)
+        return fail(error.code, indexes=list(error.indexes), meta=meta)
+    if isinstance(error, CarouselPreparationError):  # 모든 사진이 사진 내용 code로 빠짐
+        return fail("IMAGES_REJECTED", excluded_images=_excluded(error.failures))
+    if isinstance(error, CaptionError):
+        return fail("CAPTION_INVALID")
+    if isinstance(error, (ContainerNotReadyError, DeadlineExceededError)):
+        # 정해진 시간 안에 준비되지 않음. 끝 시각(최대 960초)에 감시 타이머가 끊은 경우도 여기다(PR 2 제안)
+        return fail("CONTAINER_NOT_READY")
+    if isinstance(error, InstagramApiError) and is_caption_rejection(error):
+        return fail("CAPTION_INVALID", meta=MetaErrorInfo(http_status=error.http_status, code=error.code, subcode=error.subcode))
+    if isinstance(error, (InstagramNetworkError, InstagramApiError)):
+        failure = _meta_failure(error)
+        return fail(failure.code, meta=failure.meta)
+    raise error
+
+
+@router.post("/prepare", response_model=PrepareResponse, responses=_ERROR_RESPONSES)
+def prepare(request: PrepareRequest, factory: ClientFactory) -> PrepareResponse:
+    """게시 준비 (#74 2·4절). 최종 컨테이너를 FINISHED까지 만들고 멈춘다. 게시 요청은 보내지 않는다.
+
+    받은 때부터 최대 960초(또는 deadline_at 중 이른 쪽) 안에 답한다. 사진 주소는 응답·로그에 넣지 않는다.
+    """
+    caption = _caption_builder(request)
+
+    def work(client: InstagramClient) -> PrepareResponse:
+        try:
+            prepared = client.prepare(
+                request.images, caption, deadline_at=request.deadline_at, url_expires_at=request.url_expires_at
+            )
+        except Exception as error:  # noqa: BLE001 - 아는 오류만 code로 바꾸고 나머지는 그대로 낸다
+            raise _prepare_error(request, error) from None
+        return PrepareResponse(
+            result="prepared",
+            request_id=request.request_id,
+            prepare_call_id=str(request.prepare_call_id),
+            account_id=client.account_id,
+            container_id=prepared.container_id,
+            included_indexes=list(prepared.included_indexes),
+            excluded_images=_excluded(prepared.excluded_images),
+            single_image_fallback=prepared.single_image_fallback,
+            caption=prepared.caption,
+            prepared_at=prepared.prepared_at,
+            execution_finished_at=prepared.execution_finished_at,
+            expires_at=prepared.expires_at,
+        )
+
+    try:
+        return _with_client(factory, work)
+    except InstagramFailure as failure:
+        if failure.code == "SERVICE_UNAVAILABLE" and "request_id" not in failure.identifiers:
+            raise _prepare_failure(request, "SERVICE_UNAVAILABLE") from None  # 설정 없음: 식별자를 붙여 돌려준다
+        raise

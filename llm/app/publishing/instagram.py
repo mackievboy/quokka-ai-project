@@ -525,6 +525,11 @@ class InstagramClient:
         self._timer = timer  # prepare의 끝 시각 감시 타이머 (확인용으로 가짜 타이머를 끼울 수 있다)
         self._aborted = False  # 감시 타이머가 연결을 닫았으면 True. 그 뒤로는 요청을 보내지 않는다
 
+    @property
+    def account_id(self) -> str:
+        """이 서버가 게시하는 계정 ID (IG_USER_ID). 준비 응답의 account_id로 돌려준다."""
+        return self._config.user_id
+
     # ---- 연결 정리 ----
 
     def close(self) -> None:

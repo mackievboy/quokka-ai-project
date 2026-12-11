@@ -3,7 +3,9 @@
 진짜 InstagramClient에 가짜 Meta(httpx2.MockTransport)와 가짜 감시 타이머를 끼운다. 실제 Meta는 부르지 않는다.
 """
 
+import copy
 import logging
+from datetime import datetime, timedelta, timezone
 
 import httpx2
 import pytest
@@ -12,7 +14,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.publishing import api
 from app.publishing.api import SERVICE_TOKEN_ENV, get_instagram_client_factory
-from tests.test_instagram import TOKEN, FakeMeta, FakeTimer, limit_reply, meta_error
+from tests.test_instagram import USER, TOKEN, FakeMeta, FakeTimer, limit_reply, meta_error, ok_id, status
 
 SERVICE_TOKEN = "service-token-for-tests-0123456789abcdef"
 AUTH = {"Authorization": f"Bearer {SERVICE_TOKEN}"}
@@ -270,3 +272,322 @@ def test_오류_code의_HTTP_상태_번호() -> None:
 def test_정해지지_않은_code로는_오류를_만들_수_없다() -> None:
     with pytest.raises(ValueError):
         api.InstagramFailure("SOMETHING_NEW")
+
+
+# ---- POST /instagram/prepare ----
+
+START = datetime(2026, 12, 16, 8, 0, tzinfo=timezone.utc)  # 가짜 실제 시각의 시작 (가짜 시계 0초)
+CALL_ID = "0b6f3c2e-1d4a-4c5b-9e8f-7a6b5c4d3e2f"
+IMAGE_URLS = [f"https://img.example.com/secret-signed-{i}.jpg?X-Sig=SIGNATURE{i}" for i in range(3)]
+
+
+def store(i: int) -> dict:
+    return {
+        "name": f"가게{i}",
+        "place": f"장소{i}",
+        "start_at": "2026-12-16T17:00:00+09:00",
+        "end_at": "2026-12-16T22:00:00+09:00",
+        "post": f"가게{i} 게시글 본문",
+        "short_post": f"가게{i} 짧은 글",
+        "hashtags": [f"#가게{i}", "#푸드트럭"],
+    }
+
+
+def prepare_body(n: int = 1, **changes: object) -> dict:
+    body = {
+        "request_id": "prep-0001",
+        "prepare_call_id": CALL_ID,
+        "deadline_at": (START + timedelta(seconds=960)).isoformat(),
+        "images": IMAGE_URLS[:n],
+        "url_expires_at": (START + timedelta(minutes=30)).isoformat(),
+        "region": "마포구",
+        "stores": [store(i) for i in range(n)],
+    }
+    body.update(changes)
+    return body
+
+
+def use_preparer(meta: _ClosingFakeMeta) -> _ClosingFakeMeta:
+    """가짜 시계(meta.now 초)에 맞춰 흐르는 가짜 실제 시각을 끼운다."""
+    app.dependency_overrides[get_instagram_client_factory] = lambda: lambda: meta.client(
+        now=lambda: START + timedelta(seconds=meta.now)
+    )
+    return meta
+
+
+def post_prepare(body: dict, headers: dict | None = None):
+    return http.post("/instagram/prepare", json=body, headers=AUTH if headers is None else headers)
+
+
+def publish_requests(meta: FakeMeta) -> list:
+    return [r for r in meta.requests if r.url.path.endswith("/media_publish")]
+
+
+def ids_of(body: dict) -> tuple:
+    return body["request_id"], body["prepare_call_id"]
+
+
+def test_사진_1장_준비_성공() -> None:
+    meta = use_preparer(_ClosingFakeMeta(ok_id("400"), status("FINISHED")))
+    meta.tick = 1
+    response = post_prepare(prepare_body(1))
+    assert response.status_code == 200
+    body = response.json()
+    assert body["result"] == "prepared"
+    assert ids_of(body) == ("prep-0001", CALL_ID)
+    assert body["account_id"] == USER
+    assert body["container_id"] == "400"
+    assert body["included_indexes"] == [0]
+    assert body["excluded_images"] == []
+    assert body["single_image_fallback"] is False
+    assert body["caption"].startswith("가게0 게시글 본문\n\n🚚 가게0\n📍 장소0\n⏰ ")
+    assert body["caption"].endswith("#가게0 #푸드트럭")
+    prepared_at = datetime.fromisoformat(body["prepared_at"])
+    assert datetime.fromisoformat(body["expires_at"]) == prepared_at + timedelta(hours=24)
+    assert datetime.fromisoformat(body["execution_finished_at"]) >= prepared_at
+    assert publish_requests(meta) == []  # 준비는 게시 요청을 보내지 않는다
+    assert meta.closed == 1
+    assert "secret-signed" not in response.text  # 사진 주소는 응답에 넣지 않는다
+
+
+def test_캐러셀_준비에서_사진_내용_code로_거절된_사진만_뺀다() -> None:
+    meta = use_preparer(
+        _ClosingFakeMeta(
+            ok_id("10"),
+            meta_error(400, 36003, 2207009),
+            ok_id("12"),
+            status("FINISHED"),
+            status("FINISHED"),
+            ok_id("500"),
+            status("FINISHED"),
+        )
+    )
+    response = post_prepare(prepare_body(3))
+    assert response.status_code == 200
+    body = response.json()
+    assert body["container_id"] == "500"
+    assert body["included_indexes"] == [0, 2]
+    assert body["excluded_images"] == [
+        {"index": 1, "reason": "image_rejected", "http_status": 400, "meta_code": 36003, "meta_subcode": 2207009}
+    ]
+    assert body["single_image_fallback"] is False
+    assert "가게0 짧은 글" in body["caption"] and "가게2 짧은 글" in body["caption"]
+    assert "가게1" not in body["caption"]  # 빠진 사진의 가게 글은 남지 않는다
+    assert body["caption"].endswith("#마포구 #마포구푸드트럭 #푸드트럭 #마포구맛집")
+    assert publish_requests(meta) == []
+
+
+def test_캐러셀에서_1장만_남으면_가게_1곳_글로_바꾼다() -> None:
+    meta = use_preparer(
+        _ClosingFakeMeta(
+            meta_error(400, 36001, 2207005),
+            ok_id("11"),
+            status("FINISHED"),
+            ok_id("600"),
+            status("FINISHED"),
+        )
+    )
+    body = post_prepare(prepare_body(2)).json()
+    assert body["container_id"] == "600"
+    assert body["included_indexes"] == [1]
+    assert body["single_image_fallback"] is True
+    assert body["caption"].startswith("가게1 게시글 본문")
+    assert body["caption"].endswith("#가게1 #푸드트럭")
+
+
+def assert_prepare_error(response, status_code: int, code: str) -> dict:
+    assert response.status_code == status_code, response.text
+    body = response.json()
+    assert body["error"]["code"] == code
+    assert body["error"]["message"] == api._ERRORS[code][1]
+    assert ids_of(body) == ("prep-0001", CALL_ID)
+    datetime.fromisoformat(body["execution_finished_at"])
+    assert "media_publish_sent" not in body
+    assert "secret-signed" not in response.text and "SIGNATURE" not in response.text
+    return body
+
+
+def test_마감이_가까우면_Meta를_부르지_않고_DEADLINE_TOO_CLOSE() -> None:
+    meta = use_preparer(_ClosingFakeMeta())
+    response = post_prepare(prepare_body(1, deadline_at=(START + timedelta(seconds=60)).isoformat()))
+    assert_prepare_error(response, 409, "DEADLINE_TOO_CLOSE")
+    assert meta.requests == []
+
+
+def test_사진_주소가_20분_미만이면_IMAGE_URL_EXPIRING() -> None:
+    meta = use_preparer(_ClosingFakeMeta())
+    response = post_prepare(prepare_body(1, url_expires_at=(START + timedelta(minutes=19)).isoformat()))
+    assert_prepare_error(response, 409, "IMAGE_URL_EXPIRING")
+    assert meta.requests == []
+
+
+def test_사진을_못_가져오면_IMAGE_FETCH_FAILED와_위치_meta() -> None:
+    use_preparer(_ClosingFakeMeta(ok_id("10"), meta_error(400, 9004, 2207052)))
+    body = assert_prepare_error(post_prepare(prepare_body(2)), 422, "IMAGE_FETCH_FAILED")
+    assert body["error"]["indexes"] == [1]
+    assert body["error"]["meta"] == {"http_status": 400, "code": 9004, "subcode": 2207052}
+
+
+def test_사진_컨테이너가_ERROR면_IMAGE_CONTAINER_FAILED() -> None:
+    use_preparer(_ClosingFakeMeta(ok_id("400"), status("ERROR")))
+    body = assert_prepare_error(post_prepare(prepare_body(1)), 422, "IMAGE_CONTAINER_FAILED")
+    assert body["error"]["indexes"] == [0]
+    assert "meta" not in body["error"]
+
+
+def test_모든_사진이_빠지면_IMAGES_REJECTED와_뺀_사진() -> None:
+    use_preparer(_ClosingFakeMeta(meta_error(400, 36000, 2207004), meta_error(400, 100, 2207023)))
+    body = assert_prepare_error(post_prepare(prepare_body(2)), 422, "IMAGES_REJECTED")
+    assert [item["index"] for item in body["error"]["excluded_images"]] == [0, 1]
+    assert body["error"]["excluded_images"][1]["meta_code"] == 100
+
+
+def test_끝_시각에_감시_타이머가_끊으면_CONTAINER_NOT_READY() -> None:
+    def timer_rings() -> Exception:
+        FakeTimer.made[0].fire()
+        return httpx2.ReadError("connection closed")
+
+    meta = use_preparer(_ClosingFakeMeta(timer_rings))
+    assert_prepare_error(post_prepare(prepare_body(1)), 409, "CONTAINER_NOT_READY")
+    assert len(meta.requests) == 1
+
+
+def test_글이_처음부터_한도를_넘으면_Meta를_부르지_않고_CAPTION_INVALID() -> None:
+    meta = use_preparer(_ClosingFakeMeta())
+    stores = [dict(store(0), post="가" * 2300)]
+    body = assert_prepare_error(post_prepare(prepare_body(1, stores=stores)), 422, "CAPTION_INVALID")
+    assert "가가가" not in str(body)
+    assert meta.requests == []
+
+
+def test_Meta가_글_길이로_거절하면_CAPTION_INVALID() -> None:
+    use_preparer(
+        _ClosingFakeMeta(
+            ok_id("10"), ok_id("11"), status("FINISHED"), status("FINISHED"), meta_error(400, 36004, 2207010)
+        )
+    )
+    body = assert_prepare_error(post_prepare(prepare_body(2)), 422, "CAPTION_INVALID")
+    assert body["error"]["meta"] == {"http_status": 400, "code": 36004, "subcode": 2207010}
+
+
+def test_토큰_권한_오류는_META_REJECTED() -> None:
+    use_preparer(_ClosingFakeMeta(meta_error(400, 190, 463)))
+    body = assert_prepare_error(post_prepare(prepare_body(1)), 424, "META_REJECTED")
+    assert body["error"]["meta"] == {"http_status": 400, "code": 190, "subcode": 463}
+
+
+def test_연결_실패는_META_UNAVAILABLE() -> None:
+    use_preparer(_ClosingFakeMeta(httpx2.ConnectError("refused")))
+    assert_prepare_error(post_prepare(prepare_body(1)), 424, "META_UNAVAILABLE")
+
+
+def test_준비에서_Meta_설정이_없으면_식별자와_함께_SERVICE_UNAVAILABLE(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(api, "_new_client", lambda: api.InstagramClient(api.InstagramConfig.from_env()))
+    assert_prepare_error(post_prepare(prepare_body(1)), 503, "SERVICE_UNAVAILABLE")
+
+
+def test_준비_오류_로그에_사진_주소와_글이_없다(caplog: pytest.LogCaptureFixture) -> None:
+    use_preparer(_ClosingFakeMeta(meta_error(400, 9004, 2207052)))
+    with caplog.at_level(logging.DEBUG):
+        post_prepare(prepare_body(1))
+    for secret in ("secret-signed", "SIGNATURE", "게시글 본문", TOKEN, SERVICE_TOKEN, "원문 오류 메시지"):
+        assert secret not in caplog.text
+
+
+# 요청 형식 오류: 요청을 해석하지 못했으므로 식별자를 돌려주지 않는다
+
+
+def _without(key: str) -> dict:
+    body = prepare_body(2)
+    del body[key]
+    return body
+
+
+def _store_change(index: int, **changes: object) -> dict:
+    body = prepare_body(2)
+    body["stores"][index].update(changes)
+    return body
+
+
+@pytest.mark.parametrize(
+    ("body", "fields"),
+    [
+        (_without("request_id"), ["request_id"]),
+        (_without("prepare_call_id"), ["prepare_call_id"]),
+        (_without("deadline_at"), ["deadline_at"]),
+        (prepare_body(1, request_id="공백 있는 id"), ["request_id"]),
+        (prepare_body(1, prepare_call_id="not-a-uuid"), ["prepare_call_id"]),
+        (prepare_body(1, deadline_at="2026-12-16T08:16:00"), ["deadline_at"]),  # 시간대 없음
+        (prepare_body(1, images=[]), ["images"]),
+        (prepare_body(1, images=IMAGE_URLS[:1] * 11, stores=[store(0)] * 11), ["images", "stores"]),
+        (prepare_body(1, extra="x"), ["extra"]),
+        (_store_change(0, hashtags=["꿀떡"]), ["stores[0].hashtags[0]"]),
+        (_store_change(0, hashtags=["#a b"]), ["stores[0].hashtags[0]"]),
+        (_store_change(1, hashtags=[f"#t{i}" for i in range(6)]), ["stores[1].hashtags"]),
+        (_store_change(0, name="   "), ["stores[0].name"]),
+        (_store_change(0, start_at="2026-12-16T17:00:00"), ["stores[0].start_at"]),
+    ],
+)
+def test_요청_형식_오류는_400이고_식별자를_돌려주지_않는다(body: dict, fields: list[str]) -> None:
+    meta = use_preparer(_ClosingFakeMeta())
+    response = post_prepare(body)
+    assert response.status_code == 400
+    result = response.json()
+    assert result["error"]["code"] == "INVALID_REQUEST"
+    assert result["error"]["fields"] == fields
+    assert set(result) == {"error"}
+    assert meta.made == []
+    assert "secret-signed" not in response.text
+
+
+@pytest.mark.parametrize(
+    ("body", "fields"),
+    [
+        (prepare_body(2, stores=[store(0)]), ["stores"]),
+        (prepare_body(2, images=["http://img.example.com/a.jpg", IMAGE_URLS[1]]), ["images[0]"]),
+        (prepare_body(2, images=[IMAGE_URLS[0], "https://user:pw@img.example.com/b.jpg"]), ["images[1]"]),
+        (_store_change(1, end_at="2026-12-16T16:00:00+09:00"), ["stores[1].end_at"]),
+        (prepare_body(2, region=None), ["region"]),
+        (prepare_body(2, region="!!"), ["region"]),
+        (_store_change(0, short_post=None), ["stores[0].short_post"]),
+    ],
+)
+def test_칸끼리_맞지_않으면_400이고_Meta를_부르지_않는다(body: dict, fields: list[str]) -> None:
+    meta = use_preparer(_ClosingFakeMeta())
+    response = post_prepare(body)
+    assert response.status_code == 400
+    result = response.json()
+    assert result["error"]["fields"] == fields
+    assert ids_of(result) == ("prep-0001", CALL_ID)  # 요청은 해석했으므로 식별자를 돌려준다
+    assert meta.made == []
+    assert "user:pw" not in response.text
+
+
+def test_사진_1장이면_region과_short_post가_없어도_된다() -> None:
+    body = prepare_body(1, region=None)
+    body["stores"][0]["short_post"] = None
+    use_preparer(_ClosingFakeMeta(ok_id("400"), status("FINISHED")))
+    assert post_prepare(body).status_code == 200
+
+
+def test_해시태그는_0개도_된다() -> None:
+    use_preparer(_ClosingFakeMeta(ok_id("400"), status("FINISHED")))
+    response = post_prepare(prepare_body(1, stores=[dict(store(0), hashtags=[])]))
+    assert response.status_code == 200
+    assert "#" not in response.json()["caption"]
+
+
+def test_인증은_본문을_읽기_전에_한다() -> None:
+    response = http.post(
+        "/instagram/prepare", content=b"{not json", headers={"Content-Type": "application/json"}
+    )
+    assert response.status_code == 401
+    assert set(response.json()) == {"error"}
+
+
+def test_깨진_JSON은_400_INVALID_REQUEST() -> None:
+    response = http.post(
+        "/instagram/prepare", content=b"{not json", headers={**AUTH, "Content-Type": "application/json"}
+    )
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "INVALID_REQUEST"
