@@ -147,6 +147,23 @@ async def run(port, password, certificate):
         # fresh fencing and no retry from unknown merely because a lease expired.
         from app.services.sns_preparation import PreparationSpec,PreparationRepository,PreparationReply
         preparations=PreparationRepository(repo)
+        remote_plan=replace(await prepared(),expires_at=now+timedelta(hours=24),
+            excluded_images=(ExcludedImage(1,'image_rejected',400,36003,2207009),))
+        bounded_spec=PreparationSpec(remote_plan.request_id,ACCOUNT,remote_plan.items,'e'*64,
+            now+timedelta(minutes=30))
+        bounded_lease=await preparations.begin(bounded_spec)
+        remote_reply=PreparationReply(remote_plan.request_id,1,bounded_lease.token,'prepared',remote_plan)
+        assert await preparations.finish(bounded_lease,remote_reply)
+        bounded_plan=remote_reply.bounded(bounded_lease).plan
+        await preparations.materialize(bounded_lease,bounded_plan)
+        saved=await repo.get(remote_plan.request_id)
+        assert saved['plan']==bounded_plan.data()
+        assert saved['plan']['excluded_images']==[dict(index=1,reason='image_rejected',
+            http_status=400,meta_code=36003,meta_subcode=2207009)]
+        assert saved['plan']['expires_at']==bounded_spec.valid_until.isoformat()
+        assert saved['plan_hash']==bounded_plan.sha256
+        assert not any(v[0]==remote_plan.request_id for v in fake.calls)
+        print('PASS: 24h Meta expiry capped by approval before durable plan hash; exclusion codes survive SQL roundtrip; no publish',flush=True)
         prepared_plan=await prepared(1)
         spec=PreparationSpec(prepared_plan.request_id,ACCOUNT,prepared_plan.items,'d'*64,
                              datetime.now(timezone.utc)+timedelta(minutes=30))

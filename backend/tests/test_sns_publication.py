@@ -34,6 +34,19 @@ def receipt(claim, **changes):
 
 
 class PublicationDataTests(unittest.TestCase):
+    def test_exclusion_evidence_roundtrip_and_legacy_fingerprint(self):
+        legacy=plan()
+        self.assertEqual(legacy.data()['excluded_images'],[{'index':1,'reason':'image_rejected'}])
+        self.assertEqual(PreparedPublication.from_data(legacy.data()).sha256,legacy.sha256)
+        evidence=ExcludedImage(1,'image_rejected',400,36003,2207009)
+        value=replace(legacy,excluded_images=(evidence,))
+        self.assertEqual(PreparedPublication.from_data(value.data()),value)
+        self.assertNotEqual(value.sha256,legacy.sha256)
+        for field,bad in (('http_status',True),('http_status',600),('meta_code',-1),
+                          ('meta_code','PRIVATE'),('meta_subcode',False),('meta_subcode',2147483648)):
+            with self.subTest(field=field,bad=bad),self.assertRaises(PublicationError):
+                replace(evidence,**{field:bad})
+
     def test_unknown_container_failure_is_not_an_excludable_photo(self):
         for reason in ('container_error','container_wait_timeout'):
             with self.assertRaises(PublicationError):ExcludedImage(0,reason)

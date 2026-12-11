@@ -70,6 +70,16 @@ HTTP Router, 작업 큐, 실제 LLM 어댑터, 승인 등록 API 및 운영 환�
 
 ## 상태·멱등성·동시성
 
+### 병합된 #74 후속 반영
+
+`main`의 #74 병합본 `53b1353`을 기준으로 준비 응답의 Meta 컨테이너 만료와 `PreparationSpec.valid_until` 중 이른 시각을 최종 계획에 적용한다. 이 정규화는 승인 정책 검사·응답 증빙 저장·계획 해시 계산 전에 수행한다. 더 이른 Meta 만료는 연장하지 않으며, 계정·요청·원본·attempt 바인딩 검증도 유지한다. 최종 저장 단계에서는 기존 DB 승인별 기한과 현재 인가를 다시 검사한다.
+
+제외 항목에는 `http_status`, `meta_code`, `meta_subcode`를 함께 직렬화해 불변 계획 JSON과 준비 응답 증빙에 저장한다. HTTP 상태는 100~599, Meta 코드는 비음수 32비트 정수만 허용하며 bool·문자열·원시 오류 본문은 받지 않는다. 기존 저장본은 없는 필드를 추가하지 않아 계획 지문을 유지한다. 코드 보관 자체는 사진 제외 허가가 아니며, 허용 코드 목록과 승인 범위는 주입된 검증 정책이 확인한다. 실제 어댑터 연결 전에는 합의된 wire의 필수/null 규칙을 적용해야 한다.
+
+응답 바인딩, `prepare_call_id`, `execution_finished_at`의 의미는 병합된 `llm/docs/instagram-publish-proposal.md`를 따른다. 실제 HTTP 어댑터·공통 wire 스키마는 이 후보에 추가하지 않았다. 시계 허용 오차, 검증 규칙 제공 방식, 재승인 조회 DTO/version/allowed_actions는 별도 협의가 남아 있다.
+
+이번 변경은 Backend 424개·ComfyUI Mock 7개·pip check를 통과했다. 새 localhost TLS PostgreSQL에서 24시간 Meta 만료를 30분 승인 기한으로 제한한 계획의 저장·해시와 제외 코드 3개의 조회 일치를 확인했다. 이 신규 사례의 게시 호출은 0건이며 기존 SNS·공개/이미지/점주 회귀도 통과했고 임시 서버를 종료했다.
+
 | 상태 | 의미와 다음 동작 |
 |---|---|
 | `prepared` | 계획 저장 완료. 재검사 후 `sending` 또는 `blocked` |

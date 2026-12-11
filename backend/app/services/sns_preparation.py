@@ -4,7 +4,7 @@ The injected producer validates its wire response. The injected policy checks
 current authority and approved inputs/URL lifetime before EVERY attempt.
 """
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass,replace
 from datetime import datetime,timedelta,timezone
 import json
 from uuid import UUID,uuid4
@@ -90,6 +90,14 @@ class PreparationReply:
     plan: PreparedPublication | None = None
     error_code: str | None = None
 
+    def bounded(self,lease):
+        """Freeze the effective Backend deadline before hashing/approval checks."""
+        self.data()
+        if self.plan:
+            return replace(self,plan=replace(self.plan,expires_at=min(
+                aware(self.plan.expires_at),aware(lease.spec.valid_until))))
+        return self
+
     def data(self):
         import re
         require(isinstance(self.request_id,UUID) and isinstance(self.token,UUID)
@@ -147,6 +155,7 @@ class PreparationRepository:
             return lease  # committed before producer is called
 
     async def finish(self,lease,reply):
+        reply=reply.bounded(lease)
         reply.check(lease)
         body=reply.data();result_hash=fingerprint(body)
         async with self.publications.transaction() as c:
@@ -226,6 +235,7 @@ class PreparationService:
             async with asyncio.timeout(remaining):
                 reply=await self.producer.prepare(lease,url_expires_at=url_expires_at)
             require(type(reply) is PreparationReply,'INVALID_PREPARATION_RESULT')
+            reply=reply.bounded(lease)
             reply.check(lease)
             # Confirms classified image exclusions and final caption/subset remain
             # inside the registered owner's approval. Structural checks alone do not.

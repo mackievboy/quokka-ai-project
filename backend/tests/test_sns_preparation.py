@@ -42,6 +42,23 @@ class PreparationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(PublicationError):await self.service.execute(self.spec,url_expires_at=self.expiry)
         self.repo.begin.assert_not_awaited();self.producer.prepare.assert_not_awaited()
 
+    async def test_meta_expiry_is_capped_before_policy_observation_and_save(self):
+        remote=replace(self.plan,expires_at=self.spec.valid_until+timedelta(hours=24))
+        self.producer.prepare.return_value=replace(self.reply,plan=remote)
+        await self.service.execute(self.spec,url_expires_at=self.expiry)
+        expected=replace(self.reply,plan=replace(remote,expires_at=self.spec.valid_until))
+        self.service.validate_reply.assert_awaited_once_with(self.lease,expected)
+        self.repo.finish.assert_awaited_once_with(self.lease,expected)
+        self.repo.materialize.assert_awaited_once_with(self.lease,expected.plan)
+        self.assertGreater(remote.expires_at,self.spec.valid_until)
+
+    async def test_other_binding_still_rejected_after_expiry_cap(self):
+        self.producer.prepare.return_value=replace(self.reply,plan=replace(
+            self.plan,account_id='999',expires_at=self.spec.valid_until+timedelta(hours=24)))
+        with self.assertRaises(PublicationError):
+            await self.service.execute(self.spec,url_expires_at=self.expiry)
+        self.repo.finish.assert_not_awaited()
+
     async def test_reply_from_other_attempt_or_token_never_materializes(self):
         for reply in (replace(self.reply,attempt=2),replace(self.reply,token=uuid4()),
                       replace(self.reply,request_id=uuid4())):

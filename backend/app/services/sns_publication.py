@@ -79,11 +79,22 @@ class PublicationItem:
 class ExcludedImage:
     index: int
     reason: str
+    http_status: int | None = None
+    meta_code: int | None = None
+    meta_subcode: int | None = None
 
     def __post_init__(self):
         require(type(self.index) is int and 0 <= self.index < 10)
         # #74: unknown container errors/timeouts stop the entire preparation.
         require(self.reason == 'image_rejected')
+        require(self.http_status is None or
+                (type(self.http_status) is int and 100 <= self.http_status <= 599))
+        for code in (self.meta_code, self.meta_subcode):
+            require(code is None or (type(code) is int and 0 <= code <= 2147483647))
+
+    def data(self):
+        # Absent evidence keeps historical plan fingerprints unchanged.
+        return {key: value for key, value in asdict(self).items() if value is not None}
 
 
 @dataclass(frozen=True, repr=False)
@@ -130,7 +141,7 @@ class PreparedPublication:
         return dict(request_id=str(self.request_id), account_id=self.account_id,
                     container_id=self.container_id, caption=self.caption,
                     items=[v.data() for v in self.items], included_indexes=list(self.included_indexes),
-                    excluded_images=[asdict(v) for v in self.excluded_images],
+                    excluded_images=[v.data() for v in self.excluded_images],
                     expires_at=aware(self.expires_at).isoformat())
 
     @property
