@@ -75,21 +75,27 @@ async def audit_executor(connection):
     if metadata['schema_create'] or metadata['owns_objects'] or len(columns)>10000 or len(tables)>10000:
         raise ExecutionError('EXECUTOR_UNAVAILABLE')
     found = set()
+    selects = dict(SELECTS)
+    inserts = dict(INSERTS)
+    runtime_key=('ad_execution','image_runtime_pins')
+    if any((t['schema_name'],t['table_name'])==runtime_key for t in tables):
+        selects[runtime_key]={'job_id','revision','pin_hash','pin'}
+        inserts['image_runtime_pins']=selects[runtime_key]
     for c in columns:
         key, name = (c['schema_name'],c['table_name']),c['column_name']
-        select = name in SELECTS.get(key,())
-        insert = key[0]=='ad_execution' and name in INSERTS.get(key[1],())
+        select = name in selects.get(key,())
+        insert = key[0]=='ad_execution' and name in inserts.get(key[1],())
         update = key[0]=='ad_execution' and name in UPDATES.get(key[1],())
         if (c['can_select'] != select or c['can_insert'] != insert or c['can_update'] != update or c['can_reference']):
             raise ExecutionError('EXECUTOR_UNAVAILABLE')
         if select:
             found.add((*key,name))
-    if found != {(*key,name) for key,names in SELECTS.items() for name in names}:
+    if found != {(*key,name) for key,names in selects.items() for name in names}:
         raise ExecutionError('EXECUTOR_UNAVAILABLE')
     for t in tables:
         if t['table_select'] or t['can_write']:
             raise ExecutionError('EXECUTOR_UNAVAILABLE')
-        if (t['schema_name'],t['table_name']) in SELECTS:
+        if (t['schema_name'],t['table_name']) in selects:
             if t['relkind']!='r' or not t['relrowsecurity'] or not t['relforcerowsecurity']:
                 raise ExecutionError('EXECUTOR_UNAVAILABLE')
 

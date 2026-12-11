@@ -1,0 +1,96 @@
+"""Fresh localhost TLS only: durable candidate pins and saved Brief provenance.
+
+Synthetic data/engine approvals, no real Image/LLM/R2 requests or shared DB.
+"""
+from dataclasses import replace
+import json
+import ssl
+from uuid import UUID,uuid4
+
+import asyncpg
+import test_ad_execution_postgres as execution
+from app.core.owner_database import OwnerDatabase
+from app.schemas.ad_jobs import JobCreate
+from app.services.ad_jobs_sql import OwnerRepository
+from app.services.ad_execution import StageResult
+from app.services.ad_execution_sql import ExecutionRepository
+from app.services.image_candidate import ImageCandidate,ImageCandidatePins
+
+launcher=execution.launcher
+owner=execution.owner_checks
+
+
+async def run(port,password,certificate):
+    await execution.run(port,password,certificate)
+    options=dict(host='127.0.0.1',port=port,database='postgres',password=password,
+        ssl=ssl.create_default_context(cafile=str(certificate)))
+    admin=await asyncpg.connect(user='postgres',**options)
+    pools=[]
+    try:
+        migration=(launcher.ROOT/'supabase/migrations/202612110004_image_runtime_candidate.sql').read_text(encoding='utf-8')
+        try:await admin.execute(migration.replace('COMMIT;','SELECT 1/0; COMMIT;'))
+        except asyncpg.DivisionByZeroError:await admin.execute('ROLLBACK')
+        else:raise AssertionError('Candidate migration did not roll back')
+        assert await admin.fetchval("SELECT to_regclass('ad_execution.image_runtime_pins')") is None
+        await admin.execute(migration)
+        async def pool(user):
+            value=await asyncpg.create_pool(user=user,min_size=0,max_size=2,**options)
+            pools.append(value);return value
+        op=await pool('quokka_owner_api_login')
+        ep=await pool('quokka_ad_executor_login')
+        repo=ExecutionRepository(ep)
+        # Retire unrelated synthetic work left by the preceding regression only.
+        await admin.execute('UPDATE ad_execution.runs SET cancel_requested=true')
+        store,menu,session=uuid4(),uuid4(),uuid4()
+        category=await admin.fetchval('SELECT category_code FROM public.stores WHERE id=$1',owner.STORE)
+        await admin.execute("INSERT INTO public.stores(id,name,category_code) VALUES($1,'Synthetic runtime truck',$2)",store,category)
+        await admin.execute('INSERT INTO public.store_memberships(store_id,user_id) VALUES($1,$2)',store,owner.A)
+        await admin.execute("INSERT INTO public.menus(id,store_id,name,price,is_selling) VALUES($1,$2,'Synthetic meal',5000,true)",menu,store)
+        await admin.execute("INSERT INTO public.business_sessions(id,store_id,start_at,end_at,status,place_name) VALUES($1,$2,'2026-12-12 08:00:00Z','2026-12-12 12:00:00Z','confirmed','Synthetic place')",session,store)
+        record,_=await OwnerRepository(OwnerDatabase(op)).submit(owner.A,store,'runtime-'+str(uuid4()),
+            JobCreate(menu_ids=[str(menu)],featured_menu_id=str(menu),session_id=str(session)))
+        job=UUID(record.id)
+        await repo.enqueue(store,job,uuid4(),execution.SHA,execution.BUDGET,uuid4(),plan=execution.PLAN)
+        stage=await repo.claim_stage()
+        assert stage is not None and stage.binding.job_id==job and stage.stage=='brief'
+        approval=ImageCandidate(stage.binding,'https://candidate.example.invalid','synthetic',
+            'synthetic-runtime-rc1','c'*64)
+        registry=ImageCandidatePins(repo)
+        await registry.ensure(approval)
+        # JSONB roundtrip preserves nested metadata and actual stage binding.
+        meta=dict(model='synthetic',elapsed_seconds=.25,input_tokens=7,output_tokens=11,
+            provenance={'release':'synthetic','values':[1,'unchanged']})
+        await repo.finish_stage(stage,StageResult(stage.binding,'brief',stage.operation_id,
+            {**execution.BRIEF_RESPONSE,'meta':meta}))
+        await ep.close()
+        restarted=ExecutionRepository(await pool('quokka_ad_executor_login'))
+        registry=ImageCandidatePins(restarted)
+        assert json.loads((await restarted.workflow_status(job,1))['brief_response'])['meta']==meta
+        await registry.ensure(approval)
+        for change in ({'runtime_sha256':'d'*64},{'runtime_revision':'different'},
+                       {'origin':'https://other.example.invalid'},{'scope':'different'}):
+            await execution.rejects(registry.ensure(replace(approval,**change)),'IMAGE_CANDIDATE_PIN_CONFLICT')
+        await execution.rejects(registry.ensure(replace(approval,binding=replace(stage.binding,source_sha256='b'*64))),
+            'IMAGE_CANDIDATE_BINDING_REJECTED')
+        assert await admin.fetchval('SELECT count(*) FROM ad_execution.image_runtime_pins WHERE job_id=$1',job)==1
+        async with restarted.transaction() as c:
+            await owner.denied(c,'UPDATE ad_execution.image_runtime_pins SET pin_hash=repeat(\'b\',64) WHERE job_id=$1',job)
+            await owner.denied(c,'DELETE FROM ad_execution.image_runtime_pins WHERE job_id=$1',job)
+        await owner.denied(admin,'DELETE FROM ad_execution.image_runtime_pins WHERE job_id=$1',job,error_type=asyncpg.RaiseError)
+        for role in ('quokka_owner_api_login','quokka_ad_job_worker_login','anon','authenticated','service_role'):
+            async with admin.transaction():
+                await admin.execute('SET LOCAL ROLE '+role)
+                await owner.denied(admin,'SELECT pin FROM ad_execution.image_runtime_pins')
+        await admin.execute('GRANT UPDATE(pin) ON ad_execution.image_runtime_pins TO quokka_ad_executor')
+        await execution.rejects(registry.ensure(approval),'EXECUTOR_UNAVAILABLE')
+        await admin.execute('REVOKE UPDATE(pin) ON ad_execution.image_runtime_pins FROM quokka_ad_executor')
+        await registry.ensure(approval)
+        print('PASS: candidate migration rollback, actual executor audit/RLS, original Brief meta persistence, restart pin equality/conflict, immutable history, owner/worker isolation and privilege drift',flush=True)
+    finally:
+        for value in pools:await value.close()
+        await admin.close()
+
+
+if __name__=='__main__':
+    launcher.run_database_checks=run
+    raise SystemExit(launcher.main())

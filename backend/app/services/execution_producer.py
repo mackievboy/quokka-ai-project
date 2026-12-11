@@ -16,7 +16,7 @@ from uuid import UUID, uuid5
 
 from app.schemas.ad_jobs import InputSnapshot
 from app.services.ad_execution import (Artifact, Binding, ExecutionError, IMAGE_NAMES,
-    Observation, StageLease, StageResult, image_artifacts, prepare_input, snapshot_hash)
+    Observation, StageLease, StageResult, image_artifacts, prepare_input, snapshot_hash,validated_brief_meta)
 from app.services.image_client import ImageClient
 from app.services.llm_stages import LLMStages
 from app.services.service_http import ServiceHTTPError, budget, json_bytes
@@ -69,6 +69,8 @@ class ExecutionProducer:
             raise ExecutionError('INVALID_PRODUCER_CONFIGURATION')
         validation.__post_init__()
         self.llm, self.image, self.resolve, self.validation = llm, image, resolve, validation
+        if image.candidate_enabled and not llm.preserve_meta:
+            raise ExecutionError('IMAGE_CANDIDATE_BRIEF_META_REQUIRED')
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
     @property
@@ -175,6 +177,9 @@ class ExecutionProducer:
             if (type(expected) is not dict or set(expected) != {'sns', 'landing'}
                     or any(type(a) is not int or not 1 <= a <= 5 for a in expected.values())):
                 raise ValueError()
+            candidate=self.image.candidate(binding)
+            if candidate is not None and expected!=dict(candidate.attempts):
+                raise ValueError()
             receipt = self.validation.delivery_receipt(self._dispatch(binding, c), status, expected)
             for asset in receipt['assets'].values():
                 self._pixels(asset, binding)
@@ -199,10 +204,26 @@ class ExecutionProducer:
             # Do not silently regenerate a revision with the wrong operation.
             raise ExecutionError('IMAGE_REVISION_NOT_SUPPORTED')
 
-    @staticmethod
-    def _llm_result(value, result):
-        return StageResult(value.binding, value.stage, value.operation_id,
-                           {'content': result.content, 'issues': list(result.issues)})
+    def _llm_result(self,value,result):
+        response={'content':deepcopy(result.content),'issues':list(result.issues)}
+        if value.stage=='brief' and self.image.candidate(value.binding) is not None:
+            response['meta']=validated_brief_meta(result.meta)
+        return StageResult(value.binding,value.stage,value.operation_id,response)
+
+    def _submission(self,value,c):
+        if self.image.candidate(value.binding) is None:
+            return c.submission
+        brief=value.brief_response
+        if (type(brief) is not dict or set(brief)!={'content','issues','meta'} or brief['issues']!=[]
+                or brief['content']!=c.submission['job']['design_brief']):
+            raise ExecutionError('IMAGE_CANDIDATE_BRIEF_REJECTED')
+        validated_brief_meta(brief['meta'])
+        saved,held=StageResult(value.binding,'brief',value.operation_id,deepcopy(brief)).validated_response()
+        if held or saved!=brief:
+            raise ExecutionError('IMAGE_CANDIDATE_BRIEF_REJECTED')
+        # The original three-key submission and its persisted hash stay intact.
+        # Only the candidate wire copy receives the saved, fully validated Brief.
+        return {**deepcopy(c.submission),'brief_response':deepcopy(brief)}
 
     async def brief(self, value, remaining):
         self._stage(value, 'brief')
@@ -210,7 +231,7 @@ class ExecutionProducer:
             c = await self._load(value.binding, left(), generate=True)
             if value.prepared_input != prepare_input(c.record['input_snapshot']):
                 raise ExecutionError('SOURCE_BINDING_REJECTED')
-            await self.image.ready(value.binding, left())
+            await self.image.ready(value.binding, left(),require_admission=True)
             c = await self._refresh(value.binding, c, left())
             result = await self.llm.call('brief', value.prepared_input, c.photo_bytes,
                                          c.photo_asset['content_type'], left())
@@ -225,10 +246,11 @@ class ExecutionProducer:
             if c.image_parent_job_id != value.image_parent_job_id:
                 raise ExecutionError('IMAGE_SUBMISSION_BINDING_REJECTED')
             self._dispatch(value.binding, c, brief=value.brief_response)
-            await self.image.ready(value.binding, left())
+            self._submission(value,c)  # reject incomplete/changed Brief before even readyz
+            await self.image.ready(value.binding, left(),require_admission=True)
             c = await self._refresh(value.binding, c, left())
             self._dispatch(value.binding, c, brief=value.brief_response)
-            reply = await self.image.submit(value.binding, c.submission, left())
+            reply = await self.image.submit(value.binding, self._submission(value,c), left())
             if 'job_id' in reply and reply['job_id'] != str(value.binding.image_job_id):
                 raise ExecutionError('IMAGE_RESULT_BINDING_REJECTED')
             # A 202 alone is not binding evidence. Read the SAME persisted ID.
@@ -305,6 +327,8 @@ class ExecutionProducer:
 
     async def retry_channel(self, binding, remaining):
         self._generating()
+        if type(binding) is Binding and self.image.candidate(binding.revision_binding()) is not None:
+            raise ExecutionError('IMAGE_CANDIDATE_RETRY_NOT_SUPPORTED')
         if type(binding) is not Binding or binding.attempt <= 1:
             raise ExecutionError('INVALID_IMAGE_RETRY')
         budget(remaining)

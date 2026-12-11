@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import math
+from copy import deepcopy
 import re
 from typing import Literal
 from uuid import UUID, uuid5
@@ -40,6 +42,21 @@ def digest(value):
 def snapshot_hash(snapshot):
     return hashlib.sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False,
         separators=(',', ':'), allow_nan=False).encode('utf-8')).hexdigest()
+
+
+def validated_brief_meta(meta):
+    """Preserve producer-validated provenance; never expose it as an owner DTO."""
+    if (type(meta) is not dict or type(meta.get('model')) is not str
+            or type(meta.get('elapsed_seconds')) not in (int,float)
+            or not math.isfinite(meta['elapsed_seconds']) or meta['elapsed_seconds']<0
+            or any(type(meta.get(k)) is not int or meta[k]<0 for k in ('input_tokens','output_tokens'))):
+        raise ExecutionError('INVALID_LLM_RESULT')
+    try:
+        if len(json.dumps(meta,ensure_ascii=False,allow_nan=False).encode('utf-8'))>65536:
+            raise ValueError()
+    except (TypeError,ValueError,UnicodeError,RecursionError):
+        raise ExecutionError('INVALID_LLM_RESULT') from None
+    return deepcopy(meta)
 
 
 @dataclass(frozen=True, repr=False)
@@ -342,6 +359,8 @@ class StageResult:
                 raise ExecutionError('INVALID_LLM_RESULT')
             safe_issues.append({k:issue[k] for k in ('field','code')})
         value={'content':projected,'issues':safe_issues}
+        if self.stage=='brief' and 'meta' in self.response:
+            value['meta']=validated_brief_meta(self.response['meta'])
         if len(json.dumps(value,ensure_ascii=False,allow_nan=False).encode('utf-8'))>65536:
             raise ExecutionError('LLM_RESULT_TOO_LARGE')
         return value,bool(safe_issues) or (self.stage=='post' and bool(projected['image_read']['fact_check']))

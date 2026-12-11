@@ -20,6 +20,7 @@ IMAGE_PIN_HEADERS = frozenset({
     'x-image-store-id', 'x-image-engine-version',
     'x-image-engine-sha256', 'x-image-execution-mode',
 })
+IMAGE_RUNTIME_HEADERS = frozenset({'x-image-runtime-revision','x-image-runtime-sha256'})
 
 
 class ServiceHTTPError(ExecutionError):
@@ -147,7 +148,7 @@ class ServiceHTTP:
 
     async def request(self, method, path, *, remaining, credential=None, payload=None,
                       statuses=(200,), content_type='application/json', limit=None, decode_json=True,
-                      return_status=False, pin_headers=None, expected_length=None):
+                      return_status=False, pin_headers=None, expected_length=None, runtime_headers=None):
         """Only adapter-built relative paths; credentials are never owner JWT input."""
         state = 'not_sent'
         token = None
@@ -172,6 +173,17 @@ class ServiceHTTP:
                 if set(pins) != IMAGE_PIN_HEADERS:
                     raise ServiceHTTPError('INVALID_SERVICE_INPUT')
                 headers.update(pins)
+            runtime = {}
+            if runtime_headers is not None:
+                if (not pins or type(runtime_headers) is not dict
+                        or set(runtime_headers) != IMAGE_RUNTIME_HEADERS
+                        or type(runtime_headers.get('x-image-runtime-revision')) is not str
+                        or re.fullmatch(r'[A-Za-z0-9._-]{1,80}',runtime_headers['x-image-runtime-revision']) is None
+                        or type(runtime_headers.get('x-image-runtime-sha256')) is not str
+                        or re.fullmatch(r'[0-9a-f]{64}',runtime_headers['x-image-runtime-sha256']) is None):
+                    raise ServiceHTTPError('INVALID_SERVICE_INPUT')
+                # Expected response pins only. Do not invent new request headers.
+                runtime = dict(runtime_headers)
             if credential is not None:
                 if type(credential) is not ServiceCredential:
                     raise ServiceHTTPError('INVALID_SERVICE_CREDENTIAL')
@@ -203,6 +215,8 @@ class ServiceHTTP:
                         raise ServiceHTTPError('SERVICE_HTTP_REJECTED', request_state='response_received',
                                                status=response.status_code)
                     if any(response.headers.get_list(key) != [value] for key, value in pins.items()):
+                        raise ServiceHTTPError('SERVICE_RESPONSE_INVALID', request_state='response_received')
+                    if any(response.headers.get_list(key) != [value] for key,value in runtime.items()):
                         raise ServiceHTTPError('SERVICE_RESPONSE_INVALID', request_state='response_received')
                     if (len(response.headers.get_list('content-type')) != 1
                             or len(response.headers.get_list('content-encoding')) > 1

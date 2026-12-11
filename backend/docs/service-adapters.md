@@ -106,3 +106,7 @@ python -B backend/scripts/check.py
 2026-12-10 Python 3.12.10 최종 검증: Backend **464개**(신규 어댑터 **29개** 포함), ComfyUI Mock **7개**, pip check 통과. 기존 PostgreSQL 17.12 localhost TLS 검사에서 공개/대표 이미지/#66 및 #69의 세 Migration·큐/CAS·대조/복구·권한·저장 증빙 회귀가 통과했고 임시 서버 종료를 확인했다. PostgreSQL 검사는 기존 가상 Producer/Mock R2를 사용했으며 새 어댑터의 실제 생산자 패키지/원격 서비스를 검증한 것은 아니다. UTF-8·Python 구문·문서 상대 링크·diff 검사를 통과했다. 기존 Starlette TestClient deprecation 경고는 남아 있다.
 
 같은 날 PR #69 후속 리뷰 보완 검증은 Python 3.12.10의 `backend/scripts/check.py`로 Backend **474개**(어댑터 **39개**, 기존 대비 **10개** 추가), ComfyUI Mock **7개**, pip check를 통과했다. 위 464개 및 PostgreSQL 검증은 앞선 구현 당시 기록이다. 이번에는 SQL/DB 경계를 변경하지 않아 PostgreSQL 검사를 반복하지 않았고, 실제 LLM/Image/R2·공유 DB·GPU·배포를 실행하지 않았다. 검증기 wheel과 소형 Archive 연동 ZIP의 첨부 체크섬 대조는 자료 확인이며, wheel 설치·실제 디코더 연동 검증과 구분한다. 기존 Starlette TestClient deprecation 경고는 유지된다.
+
+## X-051 후보 후속
+
+기존 X-024 소비자 위에 명시적 후보 조립을 추가했다. Brief 원문 meta 보관, 기존 입력 지문과 확장 HTTP 본문의 구분, 불변 runtime pin과 admission 중단 후 조회, 검증 한계는 [후보 연동 문서](image-candidate-integration.md)를 참조한다. 기본 client·운영 worker를 자동 활성화하거나 실제 생성/공유 DB 적용을 수행하지 않는다.

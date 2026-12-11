@@ -54,13 +54,16 @@ class LLMContracts:
 
 
 class LLMStages:
-    def __init__(self, http: ServiceHTTP, contracts: LLMContracts, *, credentials=None):
+    def __init__(self, http: ServiceHTTP, contracts: LLMContracts, *, credentials=None, preserve_meta=False):
         if type(http) is not ServiceHTTP or type(contracts) is not LLMContracts:
             raise ExecutionError('LLM_CONTRACT_REQUIRED')
         contracts.__post_init__()
         if credentials is not None and not callable(credentials):
             raise ExecutionError('INVALID_SERVICE_CREDENTIAL')
         self.http, self.contracts, self.credentials = http, contracts, credentials
+        if type(preserve_meta) is not bool:
+            raise ExecutionError('LLM_CONTRACT_REQUIRED')
+        self.preserve_meta = preserve_meta
 
     async def call(self, stage, prepared, image, media_type, remaining, *, brief=None):
         async with asyncio.timeout(budget(remaining)):
@@ -106,6 +109,8 @@ class LLMStages:
             try:
                 value = self.contracts.validate_response(stage, deepcopy(response))
                 content, issues, meta = value['content'], value['issues'], value['meta']
+                if self.preserve_meta and meta!=response.get('meta'):
+                    raise ValueError()  # never silently normalize/drop the saved provenance
                 if (type(content) is not dict or type(issues) is not list or type(meta) is not dict
                         or any(type(i) is not dict or any(type(i[k]) is not str for k in ('field', 'code', 'message')) for i in issues)
                         or type(meta['model']) is not str or type(meta['elapsed_seconds']) not in (int, float)
@@ -114,6 +119,7 @@ class LLMStages:
                     raise ValueError()
                 return LLMGenerationResult(deepcopy(content),
                     tuple({k:i[k] for k in ('field', 'code', 'message')} for i in issues),
+                    deepcopy(meta) if self.preserve_meta else
                     {k:meta[k] for k in ('model', 'elapsed_seconds', 'input_tokens', 'output_tokens')})
             except Exception:
                 raise ExecutionError('INVALID_LLM_RESULT') from None
