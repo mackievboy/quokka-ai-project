@@ -25,20 +25,55 @@ media_publish_sent 값만으로 미전송으로 확정하지 않는다. 게시 �
    예약**하여 반환한다. 어댑터는 UUID를 임의 발급하거나 재사용하지 않는다.
 2. `validate_prepare_request(lease, payload)`: 생산자 소유 스키마 검증과 현재 인가,
    승인 입력 content_hash 대조, URL 출처·만료·최소 수명 확인 후 True를 반환한다.
-3. `decode_prepare_response(lease, payload, response)`: 생산자 소유 응답 검증기로
-   PreparationReply를 만든다. execution_finished_at의 마감·시계 오차 검증,
-   account·원본 인덱스·제외 근거·최종 caption·컨테이너 만료를 검증해야 한다.
-   오류의 retryable 분류도 합의된 근거가 있을 때만 수행한다.
+3. `decode_prepare_response(lease, payload, response)`: 아래의 Backend 소비 검증기를
+   사용할 수 있다. 생산자 계약의 알려진 응답을 검증해 PreparationReply를 만든다.
+   요청·승인·최종 caption의 실제 승인 범위는 기존 정책으로 별도 확인한다.
 
 어댑터는 request_id/prepare_call_id를 먼저 대조하고, 반환된 내부 reply의
 attempt/token/계정/items를 재검증하며 만료를 Backend 승인 만료로 제한한다.
 기존 PreparationService의 recheck/retry_validator/validate_reply도 계속 필수다.
 
-영속 prepare_call_id 예약 저장소·실제 생산자 검증기·URL 발급·서비스 자격증명
-공급자의 런타임 조립은 이 파일만으로 제공되지 않는다. #76 신규 오류 코드와 시계
-오차 정책이 승인되기 전에는 이를 자동 분류하거나 공개 Router에 활성화하지 않는다.
+영속 prepare_call_id 예약 저장소·생산자 요청/승인 검증·URL 발급·서비스 자격증명과
+승인된 시계 정책의 런타임 조립은 이 파일만으로 제공되지 않는다. #76 신규 오류 코드와
+시계 오차 정책이 승인되기 전에는 이를 자동 분류하거나 공개 Router에 활성화하지 않는다.
 Migration 번호는 후속 정리에서 SNS 기본 202612110005, 후속 202612110006으로
 확정했다. SQL 본문은 보존하며 #78의 기존 적용 번호를 유지한다. 공유 DB 적용은 별도다.
 
 검증: Python 3.12의 `python -B backend/scripts/check.py`.
 HTTP 시험은 MockTransport만 사용하며 Meta·LLM·R2에 접속하지 않는다.
+
+## 준비 성공 응답 소비 검증기
+
+`SNSPrepareResponseDecoder(clock_policy=...)`를 기존 `decode_prepare_response`에 주입한다.
+기준은 #76 18c09ac의 `shared/contracts/instagram-publish.md` 초안 및 77a0bbe API이며,
+그 문서를 수정/확정하거나 LLM의 schema를 Backend 공통 계약으로 복제하는 작업이 아니다.
+
+- 필수 필드·prepared 결과·논리 요청/영속 예약 call ID·계정·숫자 컨테이너 ID를 검사한다.
+- images 개수와 동결 items를 대조하고 사진 인덱스의 strict int·정렬·중복·분할,
+  image_rejected 이유·제외 근거의 null/정수 범위와 fallback boolean을 검사한다.
+- 모르는 추가 JSON 필드는 최상위/제외 항목 모두 버린다. 모르는 result/reason이나
+  필수 키 누락/잘못된 타입·값은 거절하며, 원문 응답/사진 URL을 관측 자료에 넣지 않는다.
+- caption은 변형하지 않고 비어 있지 않음/2,200자 상한을 검사한다. LLM 문구·태그 조립과
+  점주 승인 검증을 중복 구현하지 않으며 validate_reply 등의 기존 정책이 계속 필수다.
+- UTC aware 시각, 같은 LLM 서버의 prepared_at ≤ execution_finished_at,
+  expires_at == prepared_at + 24시간을 검사한다. 계획 만료는 승인 만료와 더 이른 값이다.
+- `PreparationEvidence`에 call ID, 원격 준비/종료/만료, Backend에서 decoder 진입 시 관측한
+  수신 시각, 요청 deadline을 분리해 보존한다. 실제 소켓 수신 순간이나 DB 기록 시각이라고
+  주장하지 않는다. 기존 JSONB observations에 저장하고 evidence 없는 이전 reply의 해시
+  형식은 유지한다. SQL/권한 변경은 없다.
+
+`clock_policy(lease, evidence)`는 **필수 async 서버 정책**이며 strict True여야 한다.
+원격 종료↔Backend deadline/수신 시각의 대조, 독립 승인된 시각 동기화·오차 한도는
+이 정책에서 확인한다. 기본 허용 초 수를 만들지 않았고 응답 값에서 허용 오차를 배우지 않는다.
+정책을 공급하지 못하면 디코더를 구성하지 않는다. false/잘못된 정책/실패는 결과 수용을 막는다.
+테스트의 0초 오차 비교는 합성 정책 예시이며 공동 환경의 합의된 허용값이 아니다.
+980초에 받은 응답이 960초 전에 끝났을 수 있으므로 수신 시각으로 종료를 대체하지 않는다.
+
+게시 4xx의 미전송 수용은 오류 표/코드별 보장 검토 전까지 추가하지 않는다. 네 식별자 일치와
+media_publish_sent=false만으로 포괄 수용하거나 같은 ID를 자동 재전송하지 않는다.
+window_seconds=0도 기존처럼 거부한다. 통과 편의를 위해 임의 양수로 보정하지 않는다.
+
+추가 검증: Python 3.12 Backend 446개(신규 소비 검증기 13개)·Mock 7개·pip check 통과.
+새 localhost TLS PostgreSQL에서 실제 publisher 역할의 종료 증빙 JSONB 저장/별도 연결 재조회,
+승인 만료 제한·제외 code 보존·기존 접수/재시도/원자 복구/RLS 회귀를 통과했다.
+임시 서버는 종료했으며 실제 LLM/Meta/R2·공유 DB 변경·서비스 활성화는 수행하지 않았다.

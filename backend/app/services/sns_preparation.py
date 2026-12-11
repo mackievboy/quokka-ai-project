@@ -79,16 +79,34 @@ class PreparationLease:
 
 
 @dataclass(frozen=True,repr=False)
+class PreparationEvidence:
+    """Safe wire timestamps; arrival and remote execution finish stay distinct."""
+    prepare_call_id: UUID
+    prepared_at: datetime
+    execution_finished_at: datetime
+    received_at: datetime
+    deadline_at: datetime
+    remote_expires_at: datetime
+
+    def data(self):
+        require(isinstance(self.prepare_call_id,UUID))
+        return dict(prepare_call_id=str(self.prepare_call_id), **{
+            name:aware(getattr(self,name)).isoformat() for name in (
+                'prepared_at','execution_finished_at','received_at','deadline_at','remote_expires_at')})
+
+
+@dataclass(frozen=True,repr=False)
 class PreparationReply:
     request_id: UUID
     attempt: int
     token: UUID
     # Internal classified reply; transport arrival/DB ended_at do not prove the
-    # producer finished child tasks by deadline. Actual evidence is a pending
-    # LLM contract checked by the required validate_reply policy.
+    # producer finished child tasks by deadline. The optional consumed wire
+    # evidence below still needs approved clock and validate_reply policies.
     outcome: str  # prepared / retryable / permanent
     plan: PreparedPublication | None = None
     error_code: str | None = None
+    evidence: PreparationEvidence | None = None
 
     def bounded(self,lease):
         """Freeze the effective Backend deadline before hashing/approval checks."""
@@ -109,13 +127,21 @@ class PreparationReply:
         else:
             require(self.plan is None and type(self.error_code) is str
                     and re.fullmatch('[A-Z][A-Z0-9_]{0,79}',self.error_code))
-        return dict(request_id=str(self.request_id),attempt=self.attempt,token=str(self.token),
+        result=dict(request_id=str(self.request_id),attempt=self.attempt,token=str(self.token),
                     outcome=self.outcome,plan=self.plan.data() if self.plan else None,error_code=self.error_code)
+        if self.evidence is not None:
+            require(type(self.evidence) is PreparationEvidence)
+            result['evidence']=self.evidence.data()
+        return result
 
     def check(self,lease):
         self.data()
         require((self.request_id,self.attempt,self.token)==
                 (lease.spec.request_id,lease.attempt,lease.token),'PREPARATION_REPLY_MISMATCH')
+        if self.evidence is not None:
+            require(self.evidence.prepare_call_id!=lease.token
+                    and aware(self.evidence.deadline_at)==aware(lease.deadline_at),
+                    'PREPARATION_REPLY_MISMATCH')
         if self.plan:
             require((self.plan.request_id,self.plan.account_id,self.plan.items)==
                     (lease.spec.request_id,lease.spec.account_id,lease.spec.items)

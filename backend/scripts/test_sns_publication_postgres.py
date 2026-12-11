@@ -152,8 +152,30 @@ async def run(port, password, certificate):
         bounded_spec=PreparationSpec(remote_plan.request_id,ACCOUNT,remote_plan.items,'e'*64,
             now+timedelta(minutes=30))
         bounded_lease=await preparations.begin(bounded_spec)
-        remote_reply=PreparationReply(remote_plan.request_id,1,bounded_lease.token,'prepared',remote_plan)
+        from app.services.sns_prepare_response import SNSPrepareResponseDecoder
+        remote_time=datetime.now(timezone.utc)
+        remote_plan=replace(remote_plan,expires_at=remote_time+timedelta(hours=24))
+        wire_payload=dict(request_id=str(remote_plan.request_id),prepare_call_id=str(uuid4()),
+                          deadline_at=bounded_lease.deadline_at.isoformat(),images=['https://synthetic.invalid/image']*len(remote_plan.items))
+        wire_response=dict(result='prepared',request_id=wire_payload['request_id'],
+            prepare_call_id=wire_payload['prepare_call_id'],account_id=remote_plan.account_id,
+            container_id=remote_plan.container_id,caption=remote_plan.caption,
+            included_indexes=list(remote_plan.included_indexes),
+            excluded_images=[dict(index=v.index,reason=v.reason,http_status=v.http_status,
+                                  meta_code=v.meta_code,meta_subcode=v.meta_subcode) for v in remote_plan.excluded_images],
+            single_image_fallback=remote_plan.single_image_fallback,prepared_at=remote_time.isoformat(),
+            execution_finished_at=remote_time.isoformat(),expires_at=remote_plan.expires_at.isoformat(),
+            unknown='discarded')
+        async def synthetic_clock_policy(lease,evidence):
+            return evidence.execution_finished_at<=lease.deadline_at and evidence.execution_finished_at<=evidence.received_at
+        remote_reply=await SNSPrepareResponseDecoder(clock_policy=synthetic_clock_policy)(bounded_lease,wire_payload,wire_response)
         assert await preparations.finish(bounded_lease,remote_reply)
+        reader=await asyncpg.connect(user='quokka_sns_publisher_login',**options)
+        try:
+            payload=json.loads(await reader.fetchval('SELECT payload FROM sns_publish.preparation_observations WHERE token=$1',bounded_lease.token))
+            assert payload['evidence']==remote_reply.evidence.data()
+            assert 'unknown' not in payload and 'images' not in payload
+        finally:await reader.close()
         bounded_plan=remote_reply.bounded(bounded_lease).plan
         await preparations.materialize(bounded_lease,bounded_plan)
         saved=await repo.get(remote_plan.request_id)
