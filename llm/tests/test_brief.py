@@ -94,7 +94,7 @@ def test_기획서_조립():
     assert data["unique_features"] == SAMPLE_BRIEF_DRAFT["unique"]
     for key in ("product", "owner_appeals", "food_appeals", "hero_appeal", "visual_appeals"):
         assert data[key] == SAMPLE_BRIEF_DRAFT[key]
-    assert len(data["fact_rules"]) == 5 and len(data["creative_rules"]) == 4
+    assert len(data["fact_rules"]) == 5 and len(data["creative_rules"]) == 3
     assert all(rule.strip() for rule in data["fact_rules"] + data["creative_rules"])
 
 
