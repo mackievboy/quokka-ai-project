@@ -1,0 +1,44 @@
+# Archive 입력의 영속 등록·조회 후보
+
+## 목적과 범위
+
+#69의 합의된 비공개 원본·원접수자 인가·fixture 해시 연결을 Backend/Supabase 내부 구현으로 제공한다. 생산자는 Backend 등록 프로세스, 소비자는 기존 `ExecutionProducer`와 Image/Infra 입력 사전 점검이다. Backend 보안, Image의 실제 디코더·릴리스 매핑, Infra의 비공개 파일 전달·제한 LOGIN, Frontend의 기존 공개 데이터 비노출 회귀가 리뷰 대상이다.
+
+변경은 신규 서비스·테스트·Migration·이 문서와 권한 검토 문서뿐이다. 기존 owner/executor의 grants, 운영 worker, 공통 계약, 다른 pipeline을 수정하지 않는다. 신규 역할만을 대상으로 기존 public 테이블에 SELECT 정책을 추가한다. Migration 후보는 아직 공유 환경에 적용하지 않았다. 공유 ERD/SECURITY의 정식 반영은 별도 공동 검토이며 이 문서가 공통 계약을 확정하지 않는다.
+
+## 저장 및 인가
+
+- `archive_source.assets`: JPEG의 매장·등록자·opaque blob UUID·실제 SHA/길이/치수·승인 릴리스 UUID·철회 시각. 공개 대표 이미지와 분리한다. 파일이나 Base64는 DB에 저장하지 않는다.
+- `archive_source.bindings`: 실제 #66 작업·revision 1·원본·원접수자·고정 Image ID/revision 1·엔진 pin·명시적인 담당자 Auth UUID·릴리스/요청 SHA·동결 스냅샷/제출 SHA·fixture job 및 검토된 사실 매핑·철회 시각. 이 스키마 전체가 Archive 전용이다. `brief_applied=false`, `publish_eligible=false`, `generation_calls=0`인 입력 사전 점검으로만 해석한다. 실제 접수·생성·저장 성공 영수증이 아니다.
+- 최초 등록은 별도 `quokka_archive_registrar_login`, 조회는 별도 `quokka_archive_reader_login`을 사용한다. NOLOGIN 그룹과 NULL 비밀번호 LOGIN을 분리하며 자격증명 공급·TLS pool 구성은 Infra와 별도 진행한다.
+- 매 트랜잭션 역할·상속·우회 권한·소유권·컬럼 grants·RLS/FORCE RLS를 감사한다. 내부 프로세스가 검증한 actor UUID를 transaction-local 문맥으로 지정한다. HTTP 본문·GitHub ID를 인증 정보로 사용하지 않는다. registrar는 신뢰하는 관리 조립에만 주입하며 점주 요청에 노출하지 않는다.
+- 등록·조회는 원접수자이면서 현재 활성 membership인 사용자만 가능하다. 공동 관리자의 이 입력 조회는 이번 Archive 원본 handoff에 제공하지 않는다. 일반 실행 DTO 조회 정책과 혼동하지 않는다.
+- 같은 등록은 멱등하게 대조하고 변경된 Image ID·원본·담당자·fixture·지문은 충돌로 거부한다. 새 ID로 기존 Image ID를 재사용할 수 없다. 원본/바인딩은 불변이며 철회는 되돌릴 수 없다. 기존 public 업무 테이블에는 trigger를 추가하지 않는다.
+
+## 조립
+
+`ArchiveSources(pool, read_blob=..., verify_bytes=..., registrar=...)`를 생성한다.
+
+1. 실제 #66 접수 경로로 생성된 작업이 필요하다. 이 서비스는 메뉴·영업·Auth 계정·membership·작업을 자동 생성하지 않는다. 시험 매장 식별자나 담당자를 하드코딩하지 않는다.
+2. `ApprovedFixture`에는 인증 다운로드·외부 체크섬 확인을 마친 릴리스 request 원문 bytes, 신뢰하는 release UUID/요청 SHA/사진 SHA, `FixtureFacts`를 제공한다. 생성자에 임의 해시를 넣는 것은 승인 절차가 아니다. 서비스 인증·권한이 없는 클라이언트에게 생성자를 노출하지 않는다.
+3. `FixtureFacts`는 해당 릴리스에서 검토한 대표 메뉴명·KRW 가격·시간대 포함 시작/종료·장소의 명시적 매핑이다. 고정 X-024의 `product`, `year`, `business.price/date/time/place`와 검토된 매핑을 먼저 대조한다. 지원 형식은 원 단위 정수/쉼표 가격, `12월 12일(토)` 형식 날짜, `17:00–21:00` 또는 하이픈 시간 범위, 한국 시간의 같은 날짜다. 다른 형식·익일 영업·요일/금액/장소 불일치는 추정하거나 보정하지 않고 거부한다. 전체 Image 스키마를 복제하지 않으며 릴리스의 사실 필드만 소비한다. 등록 시 기존 작업의 단일 선택 메뉴·대표 메뉴·동결 회차와도 정확히 대조한다. 고정 릴리스 request의 전체 job은 원문과 비교·저장하고 Brief는 그 `job.design_brief`를 사용한다.
+4. `read_blob(blob_id, remaining=...)`는 서버 승인 저장소의 불변 객체를 UUID로 읽는 async 함수다. 제공된 `PrivateJPEGFiles(approved_private_root)`는 서버 전용 디렉터리의 `<blob UUID>.jpg`를 최대 10MiB까지만 읽고 경로 이탈·심볼릭 링크·비정규 파일·읽기 중 교체/크기 변경을 거부한다. 파일 I/O는 thread로 이동하며 event loop를 막지 않는다. 디렉터리는 클라이언트가 쓸 수 없는 권한이어야 한다. 원본을 해당 비공개 위치에 전달하고 UUID 이름으로 보존하는 실제 절차는 Infra와 별도 실행한다. URL·파일 경로를 사용자에게 받지 않으며 다운로드·복사·R2 쓰기 fallback은 없다. 다른 저장소를 사용하면 동일한 제한을 갖춘 읽기 함수를 명시적으로 주입한다.
+5. `verify_bytes(asset, bytes, content_type=..., content_length=...)`에는 Image 소유 실제 디코딩 검증 함수를 동기 주입한다. MIME/JPEG 전체 디코딩·길이·SHA·치수 검증을 수행해야 한다. 이 서비스의 JPEG magic 검사는 디코딩을 대신하지 않는다. 서비스 자체에서 Pillow를 설치하거나 Image 코드를 복제하지 않는다.
+6. `registrar.register(actor, job_id=..., asset_id=..., blob_id=..., image_job_id=..., handler_id=..., engine=..., fixture=..., byte_length=..., width=..., height=..., remaining=...)`를 호출한다. 실제 바이트 I/O 전과 저장 시 권한을 확인한다. 외부 I/O 동안 DB 트랜잭션을 유지하지 않는다.
+7. 조회용 pool로 만든 `reader.resolver(verified_actor)`를 기존 Archive `ExecutionProducer`의 source resolver로 주입한다. 반환값은 기존 `PreparedExecution`이며 `can_generate=False`다. `purpose='generate'`는 거부한다. 원본을 읽기 전/후 DB의 현재 권한·철회·불변 바인딩을 다시 대조하고 해시와 fixture facts를 확인한다. 같은 고정 Image ID와 SNS/landing attempt 1만 제공한다.
+8. 운영 `ExecutionWorker`의 Archive 차단을 유지한다. 이번 입력 연결로 Image POST·LLM 호출·R2 PUT·confirmed revision·SNS 게시를 활성화하지 않는다.
+
+`reader.preflight(actor, binding, remaining=...)`는 읽기 전용 대조 후 요청된 `record`, `photo_asset`, `validated_brief`, 고정 Image ID, 담당자 UUID 및 출처/Archive 플래그를 반환한다. 자동 출력·파일 저장·외부 전송은 하지 않는다. 비공개 인계 채널과 전달 여부는 별도로 확인한다.
+
+원본 파일의 실제 private 저장소 준비, 메뉴/회차의 비공개 등록, 실제 사용자·담당자 및 고정 Image ID 확정, 공유 DB 적용은 여전히 실행 시 필요한 준비 항목이다. 후보 코드 완료와 실제 …5202 데이터 준비 완료를 구분한다. registry 조회 이후 원격 호출 중 권한이 바뀌는 것을 취소할 수 있다는 보장은 없다.
+
+## 검증 명령
+
+Python 3.12, #69 clone 루트에서:
+
+```text
+python -B backend/scripts/check.py
+python -B backend/scripts/test_archive_source_postgres.py --bin-dir <existing-postgresql-bin>
+```
+
+단위 테스트와 localhost TLS PostgreSQL은 합성 JPEG bytes·가짜 디코더·합성 release를 사용한다. 실제 Image wheel 디코딩이나 실제 릴리스 일치를 검증했다고 보고하지 않는다. PostgreSQL 스크립트는 기존 공개/대표 이미지/점주 회귀, 신규 역할과 RLS, Migration rollback, 등록 충돌, 원접수자 제한, 재시작, 철회, 권한 증가의 fail-closed를 확인한다. 실제 서비스·공유 DB·사진·JWT·모델·R2를 사용하지 않는다.
