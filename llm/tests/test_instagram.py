@@ -6,7 +6,7 @@ Meta로 나갈 요청의 순서·내용과 응답 처리를 확인한다. 요청
 """
 
 import traceback
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs
 
 import httpx2
@@ -32,7 +32,9 @@ from app.publishing.instagram import (
     InstagramConfig,
     InstagramConfigError,
     InstagramNetworkError,
+    PreparationRefusedError,
     PreparationStoppedError,
+    PreparedPost,
     PublishingLimit,
     PublishReconciliation,
     PublishResult,
@@ -56,7 +58,8 @@ def config(**changes: str) -> InstagramConfig:
 class FakeMeta:
     """정해 둔 응답을 차례로 돌려주고, 받은 요청을 기록한다.
 
-    replies 칸: (HTTP 상태, JSON 본문), httpx2.Response(본문을 직접 정할 때), 또는 예외(네트워크 끊김 흉내).
+    replies 칸: (HTTP 상태, JSON 본문), httpx2.Response(본문을 직접 정할 때), 예외(네트워크 끊김 흉내),
+    또는 인자 없는 함수(요청을 받은 순간 할 일을 한 뒤 위 셋 중 하나를 돌려준다. 예: 감시 타이머 울리기).
     tick: 요청 하나가 걸리는 시간(초). 요청마다 가짜 시계가 그만큼 흐른다.
     """
 
@@ -73,6 +76,8 @@ class FakeMeta:
         self.sent_at.append(self.now)
         self.now += self.tick
         reply = self.replies.pop(0)
+        if callable(reply) and not isinstance(reply, Exception):
+            reply = reply()
         if isinstance(reply, Exception):
             raise reply
         if isinstance(reply, httpx2.Response):
@@ -903,3 +908,245 @@ def test_한_장만_남았는데_그_가게_글이_한도를_넘으면_게시_�
     assert [issue.code for issue in info.value.issues] == ["too_many_hashtags"]
     assert len(meta.requests) == 3  # 사진 2장 만들기·상태 확인뿐. 단일 컨테이너·게시 요청 없음
     assert publish_count(meta) == 0
+
+
+# ---- 6단계 2: 게시 준비 (prepare) — 최종 컨테이너까지만, 게시 요청 없음 (#74 2·4절) ----
+
+START = datetime(2026, 12, 16, 8, 0, tzinfo=timezone.utc)  # 가짜 실제 시각의 시작 (가짜 시계 0초)
+DEADLINE = START + timedelta(seconds=960)  # Backend가 정한 반드시 답할 시각
+URL_EXPIRES = START + timedelta(minutes=30)  # 사진 주소 만료
+
+
+class FakeTimer:
+    """감시 타이머 흉내. 실제로 기다리지 않고, 테스트가 fire()로 직접 울린다."""
+
+    made: list["FakeTimer"] = []
+
+    def __init__(self, delay: float, action: object) -> None:
+        self.delay, self.action = delay, action
+        self.started = self.cancelled = self.joined = False
+        FakeTimer.made.append(self)
+
+    def start(self) -> None:
+        self.started = True
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+    def join(self) -> None:
+        self.joined = True
+
+    def fire(self) -> None:
+        self.action()
+
+
+@pytest.fixture(autouse=True)
+def _reset_timers() -> None:
+    FakeTimer.made.clear()
+
+
+def preparer(meta: FakeMeta, wall: object = None, **kwargs: object) -> InstagramClient:
+    """가짜 시계(meta.now 초)에 맞춰 흐르는 가짜 실제 시각과 가짜 타이머를 끼운 클라이언트."""
+    now = wall or (lambda: START + timedelta(seconds=meta.now))
+    return meta.client(now=now, timer=FakeTimer, **kwargs)
+
+
+def prepare(client: InstagramClient, urls: list[str], **kwargs: object) -> PreparedPost:
+    kwargs.setdefault("deadline_at", DEADLINE)
+    kwargs.setdefault("url_expires_at", URL_EXPIRES)
+    return client.prepare(urls, by_included, **kwargs)
+
+
+def test_사진_1장_준비는_최종_컨테이너까지만_만들고_게시하지_않는다() -> None:
+    meta = FakeMeta(ok_id("400"), status("FINISHED"), tick=1)
+    result = prepare(preparer(meta), URLS[:1])
+
+    assert result == PreparedPost(
+        container_id="400",
+        included_indexes=(0,),
+        excluded_images=(),
+        single_image_fallback=False,
+        caption="글 0",
+        prepared_at=START + timedelta(seconds=1),  # 컨테이너 만들기 응답을 받은 시각
+        expires_at=START + timedelta(seconds=1, hours=24),
+        execution_finished_at=START + timedelta(seconds=2),
+    )
+    assert meta.form(0) == {"image_url": URLS[0], "caption": "글 0"}
+    assert publish_count(meta) == 0
+
+
+def test_캐러셀_준비는_사진을_빼고_묶은_뒤_게시하지_않는다() -> None:
+    meta = FakeMeta(
+        ok_id("201"), meta_error(400, 36003, 2207009), ok_id("203"),
+        status("FINISHED"), status("FINISHED"),
+        ok_id("300"), status("FINISHED"),
+    )
+    result = prepare(preparer(meta), URLS)
+    assert (result.container_id, result.included_indexes, result.caption) == ("300", (0, 2), "글 0,2")
+    assert result.excluded_images == (
+        CarouselImageFailure(1, "image_rejected", http_status=400, meta_code=36003, meta_subcode=2207009),
+    )
+    assert not result.single_image_fallback
+    assert len(meta.requests) == 7 and publish_count(meta) == 0
+
+
+def test_캐러셀에서_한_장만_남으면_단일_컨테이너로_준비한다() -> None:
+    meta = FakeMeta(ok_id("201"), meta_error(400, 36003, 2207009), status("FINISHED"), ok_id("400"), status("FINISHED"))
+    result = prepare(preparer(meta), URLS[:2])
+    assert (result.container_id, result.included_indexes, result.single_image_fallback) == ("400", (0,), True)
+    assert meta.form(3) == {"image_url": URLS[0], "caption": "글 0"}
+    assert publish_count(meta) == 0
+
+
+def test_사진_1장이_사진_내용_문제로_거절되면_모든_사진이_빠진_것으로_멈춘다() -> None:
+    meta = FakeMeta(meta_error(400, 36001, 2207005))
+    with pytest.raises(CarouselPreparationError) as info:
+        prepare(preparer(meta), URLS[:1])
+    assert [(f.index, f.reason, f.meta_code) for f in info.value.failures] == [(0, "image_rejected", 36001)]
+
+
+def test_사진_1장을_가져오지_못하면_IMAGE_FETCH_FAILED() -> None:
+    meta = FakeMeta(meta_error(400, 9004, 2207052))
+    with pytest.raises(PreparationStoppedError) as info:
+        prepare(preparer(meta), URLS[:1])
+    assert (info.value.code, info.value.indexes, info.value.meta_subcode) == ("IMAGE_FETCH_FAILED", (0,), 2207052)
+
+
+def test_사진_1장_컨테이너가_ERROR면_IMAGE_CONTAINER_FAILED() -> None:
+    meta = FakeMeta(ok_id("400"), status("ERROR"))
+    with pytest.raises(PreparationStoppedError) as info:
+        prepare(preparer(meta), URLS[:1])
+    assert (info.value.code, info.value.indexes) == ("IMAGE_CONTAINER_FAILED", (0,))
+
+
+def test_단일_전환에서_사진을_다시_가져오지_못하면_그_사진_위치로_멈춘다() -> None:
+    meta = FakeMeta(meta_error(400, 36003, 2207009), ok_id("202"), status("FINISHED"), meta_error(400, 9004, 2207052))
+    with pytest.raises(PreparationStoppedError) as info:
+        prepare(preparer(meta), URLS[:2])
+    assert (info.value.code, info.value.indexes) == ("IMAGE_FETCH_FAILED", (1,))
+
+
+def test_단일_전환_컨테이너가_ERROR면_그_사진_문제로_멈춘다() -> None:
+    meta = FakeMeta(
+        ok_id("201"), meta_error(400, 36003, 2207009), status("FINISHED"), ok_id("400"), status("ERROR")
+    )
+    with pytest.raises(PreparationStoppedError) as info:
+        prepare(preparer(meta), URLS[:2])
+    assert (info.value.code, info.value.indexes) == ("IMAGE_CONTAINER_FAILED", (0,))
+
+
+def test_캐러셀_묶음_컨테이너가_ERROR면_사진_탓으로_보지_않는다() -> None:
+    meta = FakeMeta(ok_id("201"), ok_id("202"), status("FINISHED"), status("FINISHED"), ok_id("300"), status("ERROR"))
+    with pytest.raises(ContainerNotReadyError) as info:
+        prepare(preparer(meta), URLS[:2])
+    assert (info.value.container_id, info.value.status_code) == ("300", "ERROR")
+
+
+@pytest.mark.parametrize("seconds", [60, 30, 0, -5], ids=["딱 60초", "30초", "이미 지남", "과거"])
+def test_새_요청_마감이_이미_지났으면_Meta를_부르지_않는다(seconds: int) -> None:
+    meta = FakeMeta()
+    with pytest.raises(PreparationRefusedError) as info:
+        prepare(preparer(meta), URLS[:1], deadline_at=START + timedelta(seconds=seconds))
+    assert info.value.code == "DEADLINE_TOO_CLOSE"
+    assert meta.requests == [] and FakeTimer.made == []
+    assert info.value.execution_finished_at == START
+
+
+def test_사진_주소가_20분_미만_남았으면_컨테이너를_만들지_않는다() -> None:
+    meta = FakeMeta()
+    with pytest.raises(PreparationRefusedError) as info:
+        prepare(preparer(meta), URLS[:1], url_expires_at=START + timedelta(minutes=19, seconds=59))
+    assert info.value.code == "IMAGE_URL_EXPIRING"
+    assert meta.requests == []
+
+
+def test_사진_주소가_딱_20분_남았으면_시작한다() -> None:
+    meta = FakeMeta(ok_id("400"), status("FINISHED"))
+    result = prepare(preparer(meta), URLS[:1], url_expires_at=START + timedelta(minutes=20))
+    assert result.container_id == "400"
+
+
+def test_준비_도중_사진_주소가_만료되면_남은_사진을_넘기지_않는다() -> None:
+    """실제 시각이 갑자기 뛰는 경우(서버 시계 조정 등): 두 번째 사진을 넘기기 직전에 만료를 알아챈다."""
+    walls = iter([START, START, URL_EXPIRES, URL_EXPIRES])  # 받은 때, 1번 사진 전, 2번 사진 전, 끝난 시각
+    meta = FakeMeta(ok_id("201"))
+    with pytest.raises(PreparationRefusedError) as info:
+        prepare(preparer(meta, wall=lambda: next(walls)), URLS[:2])
+    assert info.value.code == "IMAGE_URL_EXPIRING"
+    assert len(meta.requests) == 1
+
+
+def test_새_Meta_요청은_끝_시각_60초_전까지만_보낸다() -> None:
+    """끝 200초 → 새 요청 마감 140초. 요청마다 100초: 0·100초에 보내고 200초째 요청은 보내지 않는다."""
+    meta = FakeMeta(ok_id("201"), ok_id("202"), tick=100)
+    with pytest.raises(DeadlineExceededError):
+        prepare(preparer(meta), URLS[:3], deadline_at=START + timedelta(seconds=200))
+    assert meta.sent_at == [0, 100]
+    assert publish_count(meta) == 0
+
+
+@pytest.mark.parametrize(
+    "deadline_at,expected",
+    [(START + timedelta(seconds=500), 500), (DEADLINE, 960), (START + timedelta(hours=1), 960)],
+    ids=["Backend 시각이 더 이름", "같음", "Backend 시각이 더 늦음 → 960초"],
+)
+def test_감시_타이머는_Backend_시각과_960초_중_이른_쪽에_울린다(deadline_at: datetime, expected: float) -> None:
+    meta = FakeMeta(ok_id("400"), status("FINISHED"))
+    prepare(preparer(meta), URLS[:1], deadline_at=deadline_at)
+    (timer,) = FakeTimer.made
+    assert timer.delay == expected
+    assert timer.started and timer.cancelled and timer.joined  # 끝나면 타이머를 멈추고 기다린다
+
+
+def test_끝_시각에_진행_중이던_요청이_끊기면_마감_초과로_멈추고_더_보내지_않는다() -> None:
+    meta = FakeMeta(ok_id("201"), status("FINISHED"))
+
+    def timer_rings_during_request() -> Exception:
+        FakeTimer.made[0].fire()  # 감시 타이머가 연결을 닫는다
+        return httpx2.ReadError("connection closed")  # 진행 중이던 요청이 끊긴다
+
+    meta.replies.insert(1, timer_rings_during_request)  # 두 번째 사진 컨테이너 요청 도중
+    client = preparer(meta)
+    with pytest.raises(DeadlineExceededError) as info:
+        prepare(client, URLS[:2])
+    assert info.value.step == "컨테이너 만들기"
+    assert len(meta.requests) == 2  # 상태 확인·묶음 요청 없음
+    timer = FakeTimer.made[0]
+    assert timer.cancelled and timer.joined
+    assert info.value.execution_finished_at == START
+    with pytest.raises(DeadlineExceededError):  # 닫힌 뒤로는 요청을 보내지 않는다
+        client.get_status("201")
+    assert len(meta.requests) == 2
+
+
+def test_실패해도_끝난_시각을_남기고_타이머를_정리한다() -> None:
+    meta = FakeMeta(ok_id("400"), meta_error(400, 190, 463), tick=3)
+    with pytest.raises(InstagramApiError) as info:
+        prepare(preparer(meta), URLS[:1])
+    assert info.value.execution_finished_at == START + timedelta(seconds=6)
+    timer = FakeTimer.made[0]
+    assert timer.cancelled and timer.joined
+
+
+@pytest.mark.parametrize(
+    "urls,kwargs,error",
+    [
+        ([], {}, ValueError),
+        (URLS * 4, {}, ValueError),  # 12장
+        (URLS[:1], {"deadline_at": datetime(2026, 12, 16, 8, 16)}, ValueError),  # 시간대 없음
+        (URLS[:1], {"url_expires_at": datetime(2026, 12, 16, 8, 30)}, ValueError),
+    ],
+    ids=["사진 없음", "11장 이상", "마감 시각 시간대 없음", "주소 만료 시각대 없음"],
+)
+def test_준비_입력이_틀리면_요청_전에_거부한다(urls: list[str], kwargs: dict, error: type) -> None:
+    meta = FakeMeta()
+    with pytest.raises(error):
+        prepare(preparer(meta), urls, **kwargs)
+    assert meta.requests == []
+
+
+def test_준비_게시글은_글_함수로만_받는다() -> None:
+    meta = FakeMeta()
+    with pytest.raises(TypeError):
+        preparer(meta).prepare(URLS[:1], "글", deadline_at=DEADLINE, url_expires_at=URL_EXPIRES)
+    assert meta.requests == []

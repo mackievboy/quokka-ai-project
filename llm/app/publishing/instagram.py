@@ -53,9 +53,11 @@
 
 import os
 import re
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 
 import httpx2
 
@@ -75,6 +77,12 @@ TOTAL_TIMEOUT_SECONDS = 900.0
 
 CONNECT_TIMEOUT_SECONDS = 10.0
 READ_TIMEOUT_SECONDS = 60.0
+
+# 게시 준비(prepare) 시간 (#74 4절 '시간 예산', 초기 검증값). Backend timeout 1,020초·lease 1,200초보다 짧다.
+PREPARE_FINISH_SECONDS = 960.0  # 받은 때부터 반드시 답하는 시간 (Backend의 deadline_at이 더 이르면 그쪽)
+NEW_REQUEST_MARGIN_SECONDS = 60.0  # 끝 시각 이 시간 전부터는 새 Meta 요청을 보내지 않는다
+URL_MIN_REMAINING_SECONDS = 1200.0  # 시작 때 사진 주소가 이만큼(20분) 남아 있어야 시작한다
+CONTAINER_LIFETIME = timedelta(hours=24)  # Meta 컨테이너는 만든 뒤 24시간이 지나면 만료된다
 
 # 캐러셀 사진 수. Meta 문서끼리 최대 10장/20장으로 어긋나서 작은 쪽(10장)을 쓴다.
 CAROUSEL_MIN = 2
@@ -243,6 +251,19 @@ class PreparationStoppedError(InstagramError):
         self.meta_subcode = meta_subcode
 
 
+class PreparationRefusedError(InstagramError):
+    """준비를 시작하지 않거나, 사진 주소를 Meta에 넘기기 전에 멈춤. 사진 탓이 아니다. 올라간 것은 없다.
+
+    code
+      DEADLINE_TOO_CLOSE  받았을 때 새 요청 마감(끝 시각 60초 전)이 이미 지남. Meta를 부르지 않았다
+      IMAGE_URL_EXPIRING  시작 때 사진 주소가 20분 미만 남음(컨테이너를 만들기 전), 또는 준비 도중 주소가 만료됨
+    """
+
+    def __init__(self, code: str) -> None:
+        super().__init__(f"{code}: 준비를 진행하지 않았습니다")
+        self.code = code
+
+
 class CarouselPreparationError(InstagramError):
     """캐러셀에 쓸 이미지를 준비하지 못해 게시하지 않음."""
 
@@ -306,6 +327,36 @@ class PublishResult:
     included_indexes: tuple[int, ...] = ()  # 게시물에 들어간 이미지 (받은 순서)
     excluded_images: tuple["CarouselImageFailure", ...] = ()  # 뺀 이미지와 이유 (위치 순서)
     single_image_fallback: bool = False  # 한 장만 남아 단일 게시로 바꿈
+
+
+@dataclass(frozen=True)
+class PreparedPost:
+    """게시 준비 결과 (#74 4절 '준비 응답'). 최종 컨테이너가 FINISHED이고, 게시 요청은 아직 보내지 않았다.
+
+    위치(index)는 prepare에 넘긴 image_urls의 순서(0부터)다. 시각은 모두 UTC다.
+    """
+
+    container_id: str  # 게시할 최종 컨테이너 (Backend가 sending에 기록하고 게시 때 그대로 넘긴다)
+    included_indexes: tuple[int, ...]  # 게시물에 들어갈 사진 (받은 순서)
+    excluded_images: tuple["CarouselImageFailure", ...]  # 뺀 사진과 이유 (사진 내용 code만)
+    single_image_fallback: bool  # 2장 이상이었는데 한 장만 남아 단일 게시로 바꿈
+    caption: str  # 실제로 올릴 최종 게시글 전체
+    prepared_at: datetime  # 최종 컨테이너를 만든 시각
+    expires_at: datetime  # prepared_at + 24시간 (Meta 만료). 승인 기한은 Backend가 따로 비교한다
+    execution_finished_at: datetime  # 이 호출이 보낸 Meta 요청이 모두 끝난 뒤의 LLM 서버 시각
+
+
+@dataclass(frozen=True)
+class _BuiltContainer:
+    """_build_final_container 결과 (내부용)."""
+
+    container_id: str
+    included_indexes: tuple[int, ...]
+    excluded_images: tuple["CarouselImageFailure", ...]
+    single_image_fallback: bool
+    caption: str
+    created_at: datetime
+    image_container: bool = False  # 최종 컨테이너가 사진 1장 컨테이너인지 (ERROR면 그 사진 문제로 멈춘다)
 
 
 @dataclass(frozen=True)
@@ -376,6 +427,8 @@ class InstagramClient:
         poll_interval: float = POLL_INTERVAL_SECONDS,
         max_wait: float = MAX_WAIT_SECONDS,
         total_timeout: float = TOTAL_TIMEOUT_SECONDS,
+        now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+        timer: Callable[[float, Callable[[], None]], threading.Timer] = threading.Timer,
     ) -> None:
         self._config = config
         self._owns_http = http_client is None  # 직접 만든 연결만 close()에서 닫는다
@@ -387,6 +440,9 @@ class InstagramClient:
         self._poll_interval = poll_interval
         self._max_wait = max_wait
         self._total_timeout = total_timeout
+        self._now = now  # 실제 시각 (deadline_at·주소 만료와 비교, 결과 시각). clock은 경과 시간용이다
+        self._timer = timer  # prepare의 끝 시각 감시 타이머 (확인용으로 가짜 타이머를 끼울 수 있다)
+        self._aborted = False  # 감시 타이머가 연결을 닫았으면 True. 그 뒤로는 요청을 보내지 않는다
 
     # ---- 연결 정리 ----
 
@@ -449,32 +505,141 @@ class InstagramClient:
         if not callable(caption):
             raise TypeError("캐러셀 게시글은 글 함수로 넘겨야 합니다 (caption.carousel_caption_builder)")
         deadline = self._clock() + self._total_timeout
+        built = self._build_final_container(image_urls, caption, deadline=deadline)
+        self.wait_until_ready(built.container_id, deadline=deadline)
+        included, excluded, single = built.included_indexes, built.excluded_images, built.single_image_fallback
+        try:
+            result = self.publish(built.container_id, deadline=deadline)
+        except PublishUncertainError as error:
+            # 이 게시 요청에 어느 이미지가 들어갔는지 Backend가 매장별로 적을 수 있게 함께 넘긴다
+            raise PublishUncertainError(
+                error.container_id,
+                error.reason,
+                included_indexes=included,
+                excluded_images=excluded,
+                single_image_fallback=single,
+            ) from None
+        return PublishResult(result.media_id, result.container_id, included, excluded, single)
+
+    def prepare(
+        self,
+        image_urls: Sequence[str],
+        caption: CaptionBuilder,
+        *,
+        deadline_at: datetime,
+        url_expires_at: datetime,
+    ) -> "PreparedPost":
+        """게시 준비 (#74 2·4절). 최종 컨테이너를 FINISHED까지 만들고 멈춘다. 게시 요청(media_publish)은 보내지 않는다.
+
+        - image_urls: 1장이면 가게 1곳 게시, 2~10장이면 지역 캐러셀. caption은 '최종 포함 위치 → 글' 함수다
+          (1장이면 (0,)으로 부른다). 사진을 빼는 기준은 모듈 설명과 같다.
+        - deadline_at: Backend가 정한 '반드시 답할 시각'(UTC 포함 시각). 받은 때 + 960초보다 늦으면 960초를 쓴다.
+          · 받았을 때 새 요청 마감(끝 시각 60초 전)이 이미 지났으면 Meta를 부르지 않고 DEADLINE_TOO_CLOSE.
+          · 새 Meta 요청은 끝 시각 60초 전까지만 보낸다. 그 뒤면 DeadlineExceededError(보내지 않음).
+          · 끝 시각이 되면 감시 타이머가 이 클라이언트의 HTTP 연결을 닫아, 진행 중 요청도 그 자리에서 끝낸다
+            (DeadlineExceededError). 연결이 닫히므로 이 클라이언트는 준비 한 번에만 쓴다.
+        - url_expires_at: 사진 주소 중 가장 먼저 끝나는 시각. 시작 때 20분 미만 남았거나, 사진을 Meta에 넘기기
+          직전에 이미 지났으면 IMAGE_URL_EXPIRING(PreparationRefusedError).
+        - 성공·실패 모두 execution_finished_at을 남긴다: 이 호출이 보낸 Meta 요청이 모두 끝나거나 끊긴 뒤의 시각.
+          실패면 예외의 execution_finished_at 속성에 둔다. 이미 만든 Meta 컨테이너는 지울 수 없고 24시간 뒤 만료된다.
+        """
+        try:
+            return self._prepare(image_urls, caption, deadline_at=deadline_at, url_expires_at=url_expires_at)
+        except Exception as error:
+            error.execution_finished_at = self._now()  # type: ignore[attr-defined]
+            raise
+
+    def _prepare(
+        self, image_urls: Sequence[str], caption: CaptionBuilder, *, deadline_at: datetime, url_expires_at: datetime
+    ) -> "PreparedPost":
+        if not 1 <= len(image_urls) <= CAROUSEL_MAX:
+            raise ValueError(f"사진은 1~{CAROUSEL_MAX}장이어야 합니다 (받은 수: {len(image_urls)})")
+        if not callable(caption):
+            raise TypeError("게시글은 글 함수로 넘겨야 합니다 (caption.carousel_caption_builder 등)")
+        for name, value in (("deadline_at", deadline_at), ("url_expires_at", url_expires_at)):
+            if not isinstance(value, datetime) or value.utcoffset() is None:
+                raise ValueError(f"{name}은 시간대가 있는 시각이어야 합니다")
+        received_wall, received = self._now(), self._clock()
+        # 반드시 끝낼 시각: Backend가 준 시각과 받은 때 + 960초 중 이른 쪽 (#74 4절 '마감 시각')
+        finish_in = min((deadline_at - received_wall).total_seconds(), PREPARE_FINISH_SECONDS)
+        if finish_in - NEW_REQUEST_MARGIN_SECONDS <= 0:
+            raise PreparationRefusedError("DEADLINE_TOO_CLOSE")
+        if (url_expires_at - received_wall).total_seconds() < URL_MIN_REMAINING_SECONDS:
+            raise PreparationRefusedError("IMAGE_URL_EXPIRING")
+        request_deadline = received + finish_in - NEW_REQUEST_MARGIN_SECONDS  # 새 Meta 요청 마감 (clock 기준)
+
+        def check_url() -> None:  # Meta가 사진 주소를 가져가는 요청 직전마다 본다
+            if self._now() >= url_expires_at:
+                raise PreparationRefusedError("IMAGE_URL_EXPIRING")
+
+        watchdog = self._timer(finish_in - (self._clock() - received), self._abort)
+        watchdog.start()
+        try:
+            built = self._build_final_container(
+                image_urls, caption, deadline=request_deadline, check_url=check_url
+            )
+            self._wait_final(built, deadline=request_deadline)
+        finally:
+            watchdog.cancel()
+            watchdog.join()  # 연결 닫기가 진행 중이면 끝날 때까지 기다린다 (그 뒤에 끝난 시각을 적는다)
+        return PreparedPost(
+            container_id=built.container_id,
+            included_indexes=built.included_indexes,
+            excluded_images=built.excluded_images,
+            single_image_fallback=built.single_image_fallback,
+            caption=built.caption,
+            prepared_at=built.created_at,
+            expires_at=built.created_at + CONTAINER_LIFETIME,
+            execution_finished_at=self._now(),
+        )
+
+    def _abort(self) -> None:
+        """끝 시각에 감시 타이머가 부른다. HTTP 연결을 닫아 진행 중 요청을 끝내고, 새 요청도 막는다."""
+        self._aborted = True
+        try:
+            self._http.close()
+        except Exception:
+            pass  # 닫기 실패는 진행 중 요청의 오류로 드러나거나, 다음 요청 전 _aborted 확인으로 막힌다
+
+    def _wait_final(self, built: "_BuiltContainer", *, deadline: float) -> None:
+        """최종 컨테이너가 FINISHED가 될 때까지 기다린다. 사진 1장 게시의 ERROR는 그 사진 문제로 멈춘다."""
+        try:
+            self.wait_until_ready(built.container_id, deadline=deadline)
+        except ContainerNotReadyError as error:
+            if built.image_container and error.status_code == "ERROR" and not error.timed_out:
+                raise PreparationStoppedError("IMAGE_CONTAINER_FAILED", built.included_indexes) from None
+            raise
+
+    def _build_final_container(
+        self,
+        image_urls: Sequence[str],
+        caption: CaptionBuilder,
+        *,
+        deadline: float,
+        check_url: Callable[[], None] = lambda: None,
+    ) -> "_BuiltContainer":
+        """사진 컨테이너 → 사진 빼기 → 글 → 최종 컨테이너까지 만든다. FINISHED 확인과 게시는 부르는 쪽이 한다.
+
+        사진이 1장이면 그 사진으로 단일 컨테이너를 바로 만든다(준비 전용, post_carousel은 2장 이상만 넘긴다).
+        """
+        if len(image_urls) == 1:
+            text = caption((0,))
+            check_url()
+            try:
+                container_id = self.create_image_container(image_urls[0], caption=text, deadline=deadline)
+            except InstagramApiError as error:
+                failure = self._image_failure(0, error)
+                raise CarouselPreparationError((failure,)) from None
+            return _BuiltContainer(container_id, (0,), (), False, text, self._now(), image_container=True)
+
         failures: list[CarouselImageFailure] = []
         pending: dict[str, tuple[int, str]] = {}
         for index, url in enumerate(image_urls):
+            check_url()
             try:
                 child = self.create_image_container(url, carousel_item=True, deadline=deadline)
             except InstagramApiError as error:
-                if _is_fetch_failure(error):
-                    # 사진을 가져오지 못함: 주소·전달 문제일 수 있어 빼지 않고 준비 전체를 멈춘다
-                    raise PreparationStoppedError(
-                        "IMAGE_FETCH_FAILED",
-                        (index,),
-                        http_status=error.http_status,
-                        meta_code=error.code,
-                        meta_subcode=error.subcode,
-                    ) from None
-                if not _is_image_rejection(error):
-                    raise  # 토큰·권한·한도·일시 장애 등: 남은 사진도 같은 이유로 실패하므로 여기서 멈춘다
-                failures.append(
-                    CarouselImageFailure(
-                        index,
-                        "image_rejected",
-                        http_status=error.http_status,
-                        meta_code=error.code,
-                        meta_subcode=error.subcode,
-                    )
-                )
+                failures.append(self._image_failure(index, error))
                 continue
             pending[child] = (index, url)
 
@@ -513,24 +678,36 @@ class InstagramClient:
         text = caption(included)  # 최종 포함 사진에 맞춘 게시글
         if single:
             # 캐러셀 사진 컨테이너는 혼자 게시할 수 없고 게시글도 붙일 수 없어, 그 사진으로 새로 만든다
-            _, url, _ = prepared[0]
-            container_id = self.create_image_container(url, caption=text, deadline=deadline)
+            # (Meta가 주소에서 사진을 다시 가져간다)
+            index, url, _ = prepared[0]
+            check_url()
+            try:
+                container_id = self.create_image_container(url, caption=text, deadline=deadline)
+            except InstagramApiError as error:
+                if _is_fetch_failure(error):
+                    raise self._fetch_stop(index, error) from None
+                raise
         else:
             children = [child for _, _, child in prepared]
             container_id = self.create_carousel_container(children, text, deadline=deadline)
-        self.wait_until_ready(container_id, deadline=deadline)
-        try:
-            result = self.publish(container_id, deadline=deadline)
-        except PublishUncertainError as error:
-            # 이 게시 요청에 어느 이미지가 들어갔는지 Backend가 매장별로 적을 수 있게 함께 넘긴다
-            raise PublishUncertainError(
-                error.container_id,
-                error.reason,
-                included_indexes=included,
-                excluded_images=excluded,
-                single_image_fallback=single,
-            ) from None
-        return PublishResult(result.media_id, result.container_id, included, excluded, single)
+        return _BuiltContainer(container_id, included, excluded, single, text, self._now(), image_container=single)
+
+    def _image_failure(self, index: int, error: InstagramApiError) -> CarouselImageFailure:
+        """사진 컨테이너 만들기 거절을 나눈다: 사진 내용 문제면 뺄 항목을, 아니면 오류를 낸다."""
+        if _is_fetch_failure(error):
+            # 사진을 가져오지 못함: 주소·전달 문제일 수 있어 빼지 않고 준비 전체를 멈춘다
+            raise self._fetch_stop(index, error) from None
+        if not _is_image_rejection(error):
+            raise error  # 토큰·권한·한도·일시 장애 등: 남은 사진도 같은 이유로 실패하므로 여기서 멈춘다
+        return CarouselImageFailure(
+            index, "image_rejected", http_status=error.http_status, meta_code=error.code, meta_subcode=error.subcode
+        )
+
+    @staticmethod
+    def _fetch_stop(index: int, error: InstagramApiError) -> PreparationStoppedError:
+        return PreparationStoppedError(
+            "IMAGE_FETCH_FAILED", (index,), http_status=error.http_status, meta_code=error.code, meta_subcode=error.subcode
+        )
 
     def reconcile_publish(self, container_id: str) -> PublishReconciliation:
         """게시 결과 불명인 컨테이너의 상태를 한 번 조회한다. 게시 요청은 다시 보내지 않는다.
@@ -668,6 +845,8 @@ class InstagramClient:
 
     def _timeout(self, step: str, deadline: float | None, container_id: str | None) -> httpx2.Timeout:
         """요청 직전에 남은 시간을 확인한다. 지났으면 보내지 않고, 남았으면 요청 타임아웃을 그 안으로 줄인다."""
+        if self._aborted:  # prepare의 끝 시각이 지나 연결을 닫았다
+            raise DeadlineExceededError(step, container_id)
         if deadline is None:
             return httpx2.Timeout(READ_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS)
         remaining = deadline - self._clock()
@@ -691,7 +870,14 @@ class InstagramClient:
                 method, self._config.base_url + path, headers=self._headers(), timeout=timeout, **kwargs
             )
         except httpx2.TransportError:
+            if self._aborted:  # prepare 끝 시각에 감시 타이머가 연결을 닫아 끊김
+                raise DeadlineExceededError(step, container_id) from None
             raise InstagramNetworkError(step) from None
+        except RuntimeError:
+            # 남은 시간 확인과 보내기 사이에 감시 타이머가 연결을 닫으면 httpx2가 RuntimeError를 낸다(보내지 않음)
+            if self._aborted:
+                raise DeadlineExceededError(step, container_id) from None
+            raise
         return self._parse(step, response)
 
     @staticmethod
