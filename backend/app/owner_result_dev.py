@@ -83,6 +83,10 @@ def result_app(lifespan):
                 raise OwnerUnavailable()
             metadata = await runtime.repository.owner_asset(actor, store, job, asset)
             body = await images.get(metadata)
+            # Recheck in a fresh transaction after the R2 read.
+            current = await runtime.repository.owner_asset(actor, store, job, asset)
+            if current != metadata:
+                raise OwnerUnavailable()
             return Response(body, media_type=metadata.content_type, headers={'X-Content-Type-Options': 'nosniff'})
 
     app.include_router(router)
