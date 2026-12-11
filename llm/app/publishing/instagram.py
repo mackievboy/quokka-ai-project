@@ -7,6 +7,14 @@
 4단계: 캐러셀 게시글은 '최종 포함 사진 위치 → 게시글' 함수(CaptionBuilder)로만 받는다. 사진을 뺀 뒤 남은 사진에
        맞춰 글을 만들어 빠진 사진의 가게 글이 남지 않는다. 문자열을 넘기면 요청을 보내기 전에 TypeError로 거부한다.
 5단계: 캐러셀에서 사진 탓으로 준비되지 않은 이미지만 빼고 다시 묶으며, 게시 결과 불명은 상태 조회로 대조한다.
+6단계(#74 합의): 준비와 게시를 나눈다. Backend가 그 사이에 계획과 전송 의도(sending)를 먼저 기록한다(#73).
+  prepare           최종 컨테이너를 FINISHED까지 만들고 멈춘다. 게시 요청 없음. 끝 시각(최대 960초)에 감시 타이머가
+                    연결을 닫는다. 결과·오류에 execution_finished_at.
+  publish_prepared  계정·보조 잠금·컨테이너 상태를 확인하고 같은 컨테이너로 게시 요청을 많아야 한 번 보낸다.
+                    published / already_published / uncertain, 보내기 전 중단(PublishNotSentError),
+                    확인된 거절(PublishRejectedError).
+  reconcile         계정을 확인하고 컨테이너 상태만 읽는다.
+  post_image·post_carousel(준비부터 게시까지 한 번에)은 이전 흐름으로 남겨 둔다.
 
 흐름 (Meta 문서 2026-12-09 확인, Graph API v27.0)
   사진 1장
