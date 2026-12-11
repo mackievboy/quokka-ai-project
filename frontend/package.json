@@ -5,7 +5,7 @@
   "main": "index.ts",
   "scripts": {
     "start": "expo start",
-    "android": "expo start --android",
+    "android": "expo run:android",
     "typecheck": "tsc --noEmit",
     "test:ad-validation": "node scripts/validate-ad-inputs.cjs",
     "test:http-client": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/validate-http-client.cjs",
@@ -16,6 +16,7 @@
     "test:nine-features": "node scripts/validate-nine-features.cjs",
     "test:premium-consumer-ui": "node scripts/validate-premium-consumer-ui.cjs",
     "test:owner-api-integration": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/validate-owner-api-integration.cjs",
+    "test:owner-registration-backend": "node scripts/validate-owner-registration-backend.cjs",
     "test:auth-integration": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/validate-auth-integration.cjs",
     "doctor": "npx expo-doctor",
     "export:android": "expo export --platform android --output-dir dist/android"
@@ -23,12 +24,14 @@
   "dependencies": {
     "@expo/vector-icons": "^15.1.1",
     "@react-native-async-storage/async-storage": "2.2.0",
+    "@react-native-kakao/map": "^3.2.0",
     "@react-navigation/bottom-tabs": "^7.22.0",
     "@react-navigation/native": "^7.5.2",
     "@react-navigation/native-stack": "^7.21.1",
     "@supabase/supabase-js": "^2.120.0",
     "emoji-regex": "^9.2.2",
     "expo": "~58.1.1",
+    "expo-build-properties": "~58.0.12",
     "expo-clipboard": "~58.0.4",
     "expo-crypto": "~58.0.9",
     "expo-dev-client": "~58.0.22",

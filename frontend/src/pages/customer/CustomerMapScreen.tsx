@@ -6,9 +6,11 @@ import { useIsFocused, useNavigation } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { StatusBar } from 'expo-status-bar'
 import * as Location from 'expo-location'
-import { useEffect, useMemo, useState } from 'react'
+import { Platform } from 'react-native'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
+import { KakaoMapView, initializeKakaoMapSDK, type KakaoMapError, type KakaoMapViewRef, type LabelScene } from '@react-native-kakao/map'
 
 import { foodTrucks } from '../../api/mockData'
 import { PremiumTruckCard } from '../../components/customer/PremiumTruckCard'
@@ -22,7 +24,8 @@ import { isOfficialPublicReadBackendEnabled } from '../../features/publicRead/ru
 import { usePublicStoreList } from '../../features/publicRead/usePublicRead'
 import { hasMappablePublicLocation, type MappablePublicStore } from '../../features/publicRead/mapLocation'
 
-type LocationState = 'idle' | 'granted' | 'denied' | 'gps-off'
+type LocationState = 'idle' | 'checking' | 'granted' | 'denied' | 'gps-off' | 'error'
+type NativeMapState = 'idle' | 'initializing' | 'ready' | 'error'
 
 const pinPositions = [
   { top: '27%', left: '21%' },
@@ -36,11 +39,24 @@ export function CustomerMapScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
   const [locationState, setLocationState] = useState<LocationState>('idle')
   const [region, setRegion] = useState('성수동')
+  const [draftRegion, setDraftRegion] = useState('성수동')
+  const [regionSearchMessage, setRegionSearchMessage] = useState<string | null>(null)
   const [layers, setLayers] = useState(false)
+  const [nativeMapState, setNativeMapState] = useState<NativeMapState>('idle')
+  const [nativeMapReady, setNativeMapReady] = useState(false)
+  const [nativeMapError, setNativeMapError] = useState<string | null>(null)
+  const [nativeMapType, setNativeMapType] = useState<'normal' | 'skyview'>('normal')
+  const mapRef = useRef<KakaoMapViewRef | null>(null)
+  const [currentCoordinate, setCurrentCoordinate] = useState<{ latitude: number; longitude: number } | null>(null)
   const [selectedId, setSelectedId] = useState(foodTrucks[0]?.id)
   const backendMode = isOfficialPublicReadBackendEnabled()
+  // Backend의 region은 활성 catalog code 계약이며 현재 Frontend에는 catalog가 없습니다.
+  // 표시용 한글 지역명을 임의 code로 전송하지 않습니다.
   const publicStores = usePublicStoreList(backendMode, { limit: 50 })
-  const mapProvider = resolveMapProvider(process.env.EXPO_PUBLIC_MAP_MODE, false)
+  const nativeAppKey = process.env.EXPO_PUBLIC_KAKAO_NATIVE_APP_KEY?.trim() ?? ''
+  const mapRequested = process.env.EXPO_PUBLIC_MAP_MODE === 'kakao'
+  const nativeAvailable = Platform.OS !== 'web' && mapRequested && nativeAppKey.length > 0
+  const mapProvider = resolveMapProvider(process.env.EXPO_PUBLIC_MAP_MODE, Platform.OS !== 'web', nativeAppKey.length > 0)
   const selectedTruck = useMemo(() => foodTrucks.find((truck) => truck.id === selectedId) ?? foodTrucks[0], [selectedId])
   const mappableStores = useMemo(() => publicStores.items.filter(hasMappablePublicLocation), [publicStores.items])
   const publicBounds = useMemo(() => {
@@ -52,6 +68,53 @@ export function CustomerMapScreen() {
     }
   }, [mappableStores])
   const selectedPublicStore = useMemo(() => publicStores.items.find((store) => store.id === selectedId) ?? publicStores.items[0] ?? null, [publicStores.items, selectedId])
+  const mapCoordinate = useMemo(() => {
+    if (currentCoordinate) return currentCoordinate
+    if (selectedPublicStore && hasMappablePublicLocation(selectedPublicStore)) return selectedPublicStore.displayLocation
+    return { latitude: 37.5446, longitude: 127.0559 }
+  }, [currentCoordinate, selectedPublicStore])
+  const nativeLabels = useMemo<LabelScene>(() => ({
+    layers: [{ id: 'public-stores', clickable: true, zOrder: 1 }],
+    styles: [
+      { id: 'store-label', levels: [{ level: 0, textLines: [{ fontSize: 12, color: '#FFFFFF', strokeColor: '#6B2F1B', strokeWidth: 2 }] }] },
+      { id: 'current-location-label', levels: [{ level: 0, textLines: [{ fontSize: 18, color: '#2F80ED', strokeColor: '#FFFFFF', strokeWidth: 3 }] }] },
+    ],
+    labels: [
+      ...mappableStores.map((store) => ({
+        id: store.id,
+        layerId: 'public-stores',
+        styleId: 'store-label',
+        coordinate: store.displayLocation,
+        text: [{ value: '●' }],
+        clickable: true,
+      })),
+      ...(currentCoordinate ? [{ id: 'current-location', layerId: 'public-stores', styleId: 'current-location-label', coordinate: currentCoordinate, text: [{ value: '●' }], clickable: false }] : []),
+    ],
+  }), [currentCoordinate, mappableStores])
+
+  useEffect(() => {
+    let active = true
+    if (!nativeAvailable) { setNativeMapState('idle'); return () => { active = false } }
+    setNativeMapState('initializing'); setNativeMapError(null)
+    void initializeKakaoMapSDK(nativeAppKey).then(() => {
+      if (active) { setNativeMapState('ready'); setNativeMapReady(false) }
+    }).catch((error: unknown) => {
+      if (!active) return
+      setNativeMapState('error')
+      setNativeMapError(error instanceof Error ? error.message.slice(0, 160) : '카카오맵 SDK를 초기화하지 못했습니다.')
+    })
+    return () => { active = false }
+  }, [nativeAppKey, nativeAvailable])
+  useEffect(() => {
+    if (!nativeMapReady || !currentCoordinate) return
+    void mapRef.current?.moveCamera({ ...currentCoordinate, zoomLevel: 15, tilt: 0, rotation: 0 }, { duration: 500 }).catch(() => {
+      setNativeMapError('현재 위치로 지도를 이동하지 못했습니다.')
+    })
+  }, [currentCoordinate, nativeMapReady])
+  useEffect(() => {
+    if (!nativeMapReady || !backendMode || !selectedPublicStore || !hasMappablePublicLocation(selectedPublicStore)) return
+    void mapRef.current?.moveCamera({ ...selectedPublicStore.displayLocation, zoomLevel: 15, tilt: 0, rotation: 0 }, { duration: 500 })
+  }, [backendMode, nativeMapReady, selectedPublicStore])
   useEffect(() => {
     const firstStore = publicStores.items[0]
     if (backendMode && firstStore && !publicStores.items.some((store) => store.id === selectedId)) setSelectedId(firstStore.id)
@@ -66,22 +129,54 @@ export function CustomerMapScreen() {
   }
 
   const requestLocation = async () => {
-    const enabled = await Location.hasServicesEnabledAsync()
+    setLocationState('checking')
+    let enabled: boolean
+    try { enabled = await Location.hasServicesEnabledAsync() } catch { setLocationState('error'); return }
     if (!enabled) { setLocationState('gps-off'); return }
-    const permission = await Location.requestForegroundPermissionsAsync()
-    setLocationState(permission.granted ? 'granted' : 'denied')
+    let permission: Location.PermissionResponse
+    try { permission = await Location.requestForegroundPermissionsAsync() } catch { setLocationState('error'); return }
+    if (!permission.granted) { setLocationState('denied'); return }
+    try {
+      const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High })
+      if (!Number.isFinite(position.coords.latitude) || !Number.isFinite(position.coords.longitude)) throw new Error('invalid-coordinate')
+      const coordinate = { latitude: position.coords.latitude, longitude: position.coords.longitude }
+      setCurrentCoordinate(coordinate)
+      setLocationState('granted')
+    } catch {
+      try {
+        const lastKnown = await Location.getLastKnownPositionAsync()
+        if (!lastKnown || !Number.isFinite(lastKnown.coords.latitude) || !Number.isFinite(lastKnown.coords.longitude)) throw new Error('no-last-known-coordinate')
+        setCurrentCoordinate({ latitude: lastKnown.coords.latitude, longitude: lastKnown.coords.longitude })
+        setLocationState('granted')
+      } catch { setLocationState('error') }
+    }
+  }
+
+  const submitRegionSearch = () => {
+    const nextRegion = draftRegion.trim()
+    if (!nextRegion) return
+    setRegionSearchMessage(backendMode
+      ? '지역 catalog가 연결되지 않아 검색·지도 이동을 지원하지 않습니다.'
+      : '지역 검색 API가 연결되지 않아 Mock 지도에서는 이동하지 않습니다.')
   }
 
   const locationMessage = locationState === 'denied'
-    ? '위치 권한 없이도 지역을 직접 검색할 수 있어요.'
+    ? '위치 권한이 거부되었습니다. 설정에서 권한을 허용해 주세요.'
     : locationState === 'gps-off'
       ? 'GPS가 꺼져 있어요. 지역 검색은 계속 사용할 수 있습니다.'
+      : locationState === 'error'
+        ? '현재 위치를 확인하지 못했습니다. GPS 신호와 권한 설정을 확인해 주세요.'
       : mapProvider.capability.reason
 
   return (
     <View style={styles.screen}>
       {focused ? <StatusBar style="dark" /> : null}
-      <View style={[styles.map, layers && styles.mapAlternate]} accessibilityLabel="위치 탐색 예시">
+      <View style={[styles.map, layers && styles.mapAlternate]} accessibilityLabel={mapProvider.renderMode === 'native-view' && nativeMapState === 'ready' ? '카카오맵 지도' : '위치 탐색 예시'}>
+        {mapProvider.renderMode === 'native-view' && nativeMapState === 'ready' ? <KakaoMapView ref={mapRef} style={StyleSheet.absoluteFill} initialCamera={{ ...mapCoordinate, zoomLevel: 15, tilt: 0, rotation: 0 }} labels={nativeLabels} options={{ mapType: nativeMapType, gestures: { pan: true, zoom: true, rotate: true, tilt: true }, compass: { visible: true } }} onMapReady={() => setNativeMapReady(true)} onLabelClick={(event) => { if (event.id !== 'current-location') setSelectedId(event.id) }} onError={(error: KakaoMapError) => { setNativeMapState('error'); setNativeMapError(error.message.slice(0, 160)) }} /> : null}
+        {mapRequested && !nativeAvailable ? <View style={styles.nativeNotice}><Text style={styles.nativeNoticeText}>카카오맵을 사용할 수 없습니다.</Text><Text style={styles.nativeError}>{mapProvider.capability.reason}</Text></View> : null}
+        {mapProvider.renderMode === 'native-view' && nativeMapState === 'initializing' ? <View style={styles.nativeNotice}><Text style={styles.nativeNoticeText}>카카오맵을 준비하고 있어요…</Text></View> : null}
+        {mapProvider.renderMode === 'native-view' && nativeMapState === 'error' ? <View style={styles.nativeNotice}><Text style={styles.nativeNoticeText}>카카오맵을 표시할 수 없습니다.</Text><Text style={styles.nativeError}>{nativeMapError ?? mapProvider.capability.reason}</Text></View> : null}
+        {!mapRequested ? <>
         <View style={styles.parkOne} /><View style={styles.parkTwo} /><View style={styles.water} />
         {[0, 1, 2, 3, 4, 5].map((row) => <View key={`h-${row}`} style={[styles.roadHorizontal, { top: 62 + row * 69, transform: [{ rotate: row % 2 ? '-5deg' : '3deg' }] }]} />)}
         {[0, 1, 2, 3].map((column) => <View key={`v-${column}`} style={[styles.roadVertical, { left: 36 + column * 98, transform: [{ rotate: column % 2 ? '9deg' : '-7deg' }] }]} />)}
@@ -95,19 +190,20 @@ export function CustomerMapScreen() {
           )
         })}
         {locationState === 'granted' ? <View style={styles.me}><View style={styles.meDot} /></View> : null}
+        </> : null}
 
         <SafeAreaView edges={['top', 'left', 'right']} style={styles.headerSafe} pointerEvents="box-none">
           <View style={[styles.header, winter && styles.winterHeader]}>
             <ChristmasHeroTrim />
             <View style={styles.search}>
               <MaterialCommunityIcons name="magnify" size={21} color={premiumColors.ink} />
-              <TextInput accessibilityLabel="지역 직접 검색" value={region} onChangeText={setRegion} placeholder="이 지역에서 다시 검색" placeholderTextColor={premiumColors.inkMuted} style={styles.input} />
+              <TextInput accessibilityLabel="지역 직접 검색" value={draftRegion} onChangeText={setDraftRegion} onSubmitEditing={submitRegionSearch} returnKeyType="search" placeholder="이 지역에서 다시 검색" placeholderTextColor={premiumColors.inkMuted} style={styles.input} />
             </View>
-            <Pressable accessibilityRole="button" accessibilityLabel="지도 레이어 전환" onPress={() => setLayers((value) => !value)} style={[styles.circleButton, layers && styles.circleButtonActive]}>
-              <MaterialCommunityIcons name="tune-variant" size={21} color={premiumColors.ink} />
+            <Pressable accessibilityRole="button" accessibilityLabel={mapRequested ? '일반 지도와 스카이뷰 전환' : '지도 레이어 전환'} onPress={() => mapRequested && nativeMapState === 'ready' ? setNativeMapType((value) => value === 'normal' ? 'skyview' : 'normal') : setLayers((value) => !value)} style={[styles.circleButton, (layers || nativeMapType === 'skyview') && styles.circleButtonActive]}>
+              <MaterialCommunityIcons name={mapRequested ? 'layers-outline' : 'tune-variant'} size={21} color={premiumColors.ink} />
             </Pressable>
           </View>
-          <View style={styles.mockBadge}><Text style={styles.mockBadgeText}>지도 미리보기</Text></View>
+          {!mapRequested ? <View style={styles.mockBadge}><Text style={styles.mockBadgeText}>지도 미리보기</Text></View> : null}
         </SafeAreaView>
 
         <Pressable accessibilityRole="button" accessibilityLabel="내 위치 사용" onPress={() => void requestLocation()} style={styles.locateButton}>
@@ -117,10 +213,11 @@ export function CustomerMapScreen() {
         <View style={styles.bottomPanel}>
           <View style={styles.handle} />
           <View style={styles.panelHeader}>
-            <View><Text style={styles.panelEyebrow}>{winter ? '❄ WINTER · NEAR ' : 'NEAR '}{region || '지역 미지정'}</Text><Text style={styles.panelTitle}>주변 푸드트럭 {backendMode ? publicStores.items.length : foodTrucks.length}곳</Text></View>
+            <View><Text style={styles.panelEyebrow}>{winter ? '❄ WINTER · NEAR ' : 'NEAR '}{region || '지역 미지정'}</Text><Text style={styles.panelTitle}>주변 푸드트럭 {backendMode ? mappableStores.length : foodTrucks.length}곳</Text></View>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}><ChristmasTrim /><TrukuIllustration mood="location" christmasPose="map" size={35} /></View>
           </View>
-          {locationState === 'denied' || locationState === 'gps-off' ? <Text accessibilityLiveRegion="polite" style={styles.providerNotice}>{locationMessage}</Text> : null}
+          {locationState !== 'idle' && locationState !== 'granted' ? <Text accessibilityLiveRegion="polite" style={styles.providerNotice}>{locationState === 'checking' ? '현재 위치를 확인하고 있어요…' : locationMessage}</Text> : null}
+          {regionSearchMessage ? <Text accessibilityLiveRegion="polite" style={styles.providerNotice}>{regionSearchMessage}</Text> : null}
           {backendMode && publicStores.error ? <PublicReadStatus error={publicStores.error} onRetry={publicStores.reload} /> : null}
           {backendMode && !publicStores.loading && !publicStores.error && publicStores.items.length === 0 ? <Text style={styles.providerNotice}>현재 지도에 표시할 공개 푸드트럭이 없어요.</Text> : null}
           {backendMode ? selectedPublicStore ? <PremiumPublicTruckCard compact store={selectedPublicStore} onPress={() => navigation.navigate('TruckDetail', { truckId: selectedPublicStore.id })} /> : null : selectedTruck ? <PremiumTruckCard compact truck={selectedTruck} onPress={() => navigation.navigate('TruckDetail', { truckId: selectedTruck.id })} /> : null}
@@ -160,4 +257,9 @@ const styles = StyleSheet.create({
   panelTitle: { color: premiumColors.ink, marginTop: 3, fontSize: 18, fontWeight: '900', letterSpacing: -0.5 },
   demoText: { color: premiumColors.inkMuted, fontSize: 9, fontWeight: '900', letterSpacing: 1 },
   providerNotice: { color: premiumColors.inkMuted, marginTop: premiumSpacing.xs, marginBottom: premiumSpacing.md, fontSize: 9, lineHeight: 13 },
+  nativeNotice: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, alignItems: 'center', justifyContent: 'center', padding: 24, backgroundColor: '#ECE9E1' },
+  nativeNoticeText: { color: premiumColors.ink, fontSize: 16, fontWeight: '900', textAlign: 'center' },
+  nativeError: { color: premiumColors.inkMuted, marginTop: 8, fontSize: 11, textAlign: 'center' },
+  mapTypeButton: { alignSelf: 'flex-end', marginTop: premiumSpacing.sm, paddingHorizontal: 12, paddingVertical: 7, borderRadius: premiumRadius.pill, backgroundColor: premiumColors.paper, ...premiumShadow },
+  mapTypeText: { color: premiumColors.ink, fontSize: 10, fontWeight: '900' },
 })
