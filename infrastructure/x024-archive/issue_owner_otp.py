@@ -20,6 +20,7 @@ from uuid import UUID
 
 COMMAND = '/usr/local/bin/quokka-issue-x024-otp'
 ACCOUNT_FILE = Path('/etc/quokka-owner-result/x024-otp-account.json')
+APPROVED_ACCOUNT_FILE = ACCOUNT_FILE.with_name('x024-otp-approved-account.json')
 PROJECT_ENV = Path('/home/spai1318/ad-project/quokka-ai-project/.env')
 AUTH_ORIGIN = 'https://dqigijwlalqspzffvrfh.supabase.co'
 TEST_EMAIL_PATTERN = re.compile(r'quokka-pr66-smoke-[0-9a-f]{16}@example\.com')
@@ -59,16 +60,33 @@ def auth_request(path, headers, payload=None):
         raise CommandError('개발 인증 서비스 연결 또는 응답을 확인할 수 없습니다.') from None
 
 
-def read_account():
-    with os.fdopen(os.open(ACCOUNT_FILE, os.O_RDONLY | os.O_NOFOLLOW), 'r', encoding='utf-8') as file:
-        metadata = os.fstat(file.fileno())
-        if (metadata.st_uid, metadata.st_gid, stat.S_IMODE(metadata.st_mode)) != (0, 0, 0o600):
-            raise CommandError('발표용 계정 파일의 권한을 확인할 수 없습니다.')
-        data = json.load(file)
-    email = data.get('email')
-    if not isinstance(email, str) or not TEST_EMAIL_PATTERN.fullmatch(email):
+def read_identity(path):
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'r', encoding='utf-8') as file:
+            metadata = os.fstat(file.fileno())
+            if (not stat.S_ISREG(metadata.st_mode)
+                    or (metadata.st_uid, metadata.st_gid, stat.S_IMODE(metadata.st_mode)) != (0, 0, 0o600)):
+                raise CommandError('발표용 계정 파일의 소유권과 권한을 확인해 주세요.')
+            data = json.load(file)
+    except (OSError, ValueError):
+        raise CommandError('발표용 계정 파일을 읽을 수 없습니다.') from None
+    if not isinstance(data, dict):
         raise CommandError('발표용 테스트 계정 설정이 일치하지 않습니다.')
-    return str(UUID(data['user_id'])), email
+    user_id = data.get('user_id')
+    email = data.get('email')
+    if not isinstance(user_id, str) or not isinstance(email, str) or not TEST_EMAIL_PATTERN.fullmatch(email):
+        raise CommandError('발표용 테스트 계정 설정이 일치하지 않습니다.')
+    try:
+        return str(UUID(user_id)), email
+    except ValueError:
+        raise CommandError('발표용 테스트 계정 설정이 일치하지 않습니다.') from None
+
+
+def read_account():
+    identity = read_identity(ACCOUNT_FILE)
+    if identity != read_identity(APPROVED_ACCOUNT_FILE):
+        raise CommandError('발표용 계정 UUID 또는 이메일이 승인 기록과 일치하지 않습니다.')
+    return identity
 
 
 def admin_headers():
@@ -167,6 +185,18 @@ def begin_terminal():
     return fd
 
 
+def confirm_private_terminal(fd):
+    previous = termios.tcgetattr(fd)
+    try:
+        tty.setraw(fd)
+        os.write(fd, ('터미널 녹화·로깅 또는 화면 공유·녹화 중에는 코드를 발급할 수 없습니다.\r\n'
+                      '둘 다 꺼져 있으면 Enter를 누르세요. 다른 키를 누르면 취소합니다.\r\n').encode())
+        if os.read(fd, 1) not in (b'\r', b'\n'):
+            raise CommandError('일회용 코드 발급을 취소했습니다.')
+    finally:
+        termios.tcsetattr(fd, termios.TCSANOW, previous)
+
+
 def display_code(fd, code):
     previous = termios.tcgetattr(fd)
     try:
@@ -196,6 +226,7 @@ def main(arguments):
         raise CommandError(f'사용법: {Path(COMMAND).name}')
     fd = begin_terminal()
     try:
+        confirm_private_terminal(fd)
         display_code(fd, obtain_code())
     finally:
         os.close(fd)
