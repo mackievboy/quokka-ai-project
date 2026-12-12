@@ -66,6 +66,10 @@ def check_post_caption(
     today = request.today
     featured = today.featured.name
 
+    # 빈 글 (보류). 아래 길이·덩어리·이모지 code는 글 모양 경고라서, 빈 글이 경고만으로 통과하지 않게 따로 알린다
+    if not body:
+        add("post", "empty", "post 칸이 비어 있습니다")
+
     # 길이, 덩어리, 마지막 친구 태그 줄
     count = char_count(body)
     if not length[0] <= count <= length[1]:
@@ -113,9 +117,13 @@ def check_post_caption(
         if wrong in body:
             add("post", "spelling", f"맞춤법: {wrong} → {right}")
 
-    # 해시태그
-    if len(hashtags) != schemas.POST_HASHTAGS or len(set(hashtags)) != len(hashtags):
-        add("hashtags", "hashtag_count", f"해시태그 {len(hashtags)}개이거나 중복이 있습니다 ({schemas.POST_HASHTAGS}개)")
+    # 해시태그 개수·중복. 모자람(글 모양 경고)과 넘침·중복(인스타 한도·같은 태그, 보류)을 다른 code로 나눈다
+    if len(hashtags) < schemas.POST_HASHTAGS:
+        add("hashtags", "hashtag_too_few", f"해시태그 {len(hashtags)}개 ({schemas.POST_HASHTAGS}개)")
+    if len(hashtags) > schemas.POST_HASHTAGS:
+        add("hashtags", "hashtag_too_many", f"해시태그 {len(hashtags)}개 (최대 {schemas.POST_HASHTAGS}개)")
+    if len(set(hashtags)) != len(hashtags):
+        add("hashtags", "hashtag_duplicate", "같은 해시태그가 두 번 이상 있습니다")
     for index, tag in enumerate(hashtags):
         field = f"hashtags[{index}]"
         if not tag.startswith("#") or " " in tag or char_count(tag) > schemas.HASHTAG_MAX:
@@ -166,7 +174,8 @@ def check_post_extras(request: PostRequest, short_post: str, landing_intro: str)
 
     # 짧은 게시글: 이모지 1개까지, 해시태그·@태그 금지, 가게 이름·장소 글 금지 (가게 줄로 붙는다)
     if emoji_count(short_post) > schemas.SHORT_POST_EMOJI_MAX:
-        add("short_post", "emoji_count", f"이모지는 {schemas.SHORT_POST_EMOJI_MAX}개까지입니다")
+        # 긴 게시글의 emoji_count(3~5개, 글 모양 경고)와 달리 #74 합의 상한이라 다른 code(보류)로 알린다
+        add("short_post", "emoji_max", f"이모지는 {schemas.SHORT_POST_EMOJI_MAX}개까지입니다")
     if "#" in short_post or "@" in short_post:
         add("short_post", "tag_in_body", "해시태그·@태그는 쓰지 않습니다")
     if _norm(request.store.name) in _norm(short_post) or _norm(request.today.place) in _norm(short_post):

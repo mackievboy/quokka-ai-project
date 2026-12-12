@@ -152,7 +152,9 @@ def test_긴_게시글_코드_검사(caption, code):
 
 
 @pytest.mark.parametrize(("tags", "code"), [
-    (HASHTAGS[:4], "hashtag_count"),
+    (HASHTAGS[:4], "hashtag_too_few"),
+    ([*HASHTAGS, "#분식"], "hashtag_too_many"),
+    ([*HASHTAGS[:4], HASHTAGS[3]], "hashtag_duplicate"),
     (["#맛집", *HASHTAGS[1:]], "store_tag_missing"),
     ([HASHTAGS[0], "#합정", *HASHTAGS[2:]], "place_tag_missing"),
     ([*HASHTAGS[:4], "#7번출구"], "hashtag_detail_place"),
@@ -161,9 +163,18 @@ def test_해시태그_검사(tags, code):
     assert code in [c for _, c in codes(check_post_caption(POST_REQUEST, GOOD_CAPTION, tags))]
 
 
+def test_빈_게시글은_empty():
+    assert ("post", "empty") in codes(check_post_caption(POST_REQUEST, "  ", HASHTAGS))
+
+
+def test_해시태그_5개_중복_없으면_개수_문제_없음():
+    found = [c for _, c in codes(check_post_caption(POST_REQUEST, GOOD_CAPTION, HASHTAGS))]
+    assert not {"hashtag_too_few", "hashtag_too_many", "hashtag_duplicate"} & set(found)
+
+
 @pytest.mark.parametrize(("short", "landing", "expected"), [
     ("가" * 81, LANDING, ("short_post", "too_long")),
-    ("맛있어요 🧀🔥", LANDING, ("short_post", "emoji_count")),
+    ("맛있어요 🧀🔥", LANDING, ("short_post", "emoji_max")),
     ("맛있어요 #떡볶이", LANDING, ("short_post", "tag_in_body")),
     ("꿀떡트럭 떡볶이예요", LANDING, ("short_post", "store_or_place_in_body")),
     ("최고의 떡볶이예요", LANDING, ("short_post", "exaggeration")),
