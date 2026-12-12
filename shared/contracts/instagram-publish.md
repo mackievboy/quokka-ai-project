@@ -1,17 +1,78 @@
 # 인스타 게시 계약 (LLM ↔ Backend)
 
 - 상태: **초안**. #74에서 합의한 6단계 계약 가운데 Backend가 응답을 검증할 때 필요한 규칙을 모은다.
-- 생산자: LLM (`llm/app/publishing/`, #76 `POST /instagram/*`)
+- 생산자: LLM (`llm/app/publishing/`, #76 `/instagram/*`)
 - 소비자: Backend (#73 `SNSHTTPAdapter`)
 - 기준 코드: #76 `77a0bbe` (`llm/app/publishing/api_schemas.py`, `api.py`, `instagram.py`)
-- 이 문서는 지금 **준비 응답(`/instagram/prepare`) 검증 규칙**만 다룬다. 게시·대조·한도 응답과 오류 표는 뒤에 이어서 옮긴다(아래 "남은 것").
+- 배경과 결정 이유: [`llm/docs/instagram-publish-proposal.md`](../../llm/docs/instagram-publish-proposal.md) (#74). 이 문서와 다르면 이 문서와 코드를 따른다.
 
-## 1. 준비 응답 검증 규칙
+## 1. 공통
 
-`POST /instagram/prepare`가 HTTP 200으로 돌려준 본문을 Backend가 받을 때 확인할 것이다.
+### 1.1 경로
+
+| Method·경로 | 하는 일 | 공개 게시 | 자동 재전송 |
+|---|---|---|---|
+| GET `/instagram/limit` | 남은 게시 한도 조회 | 없음 | 켜도 됨 |
+| POST `/instagram/prepare` | 최종 컨테이너를 FINISHED까지 만들고 멈춤 | 없음 | **끔** |
+| POST `/instagram/publish` | 준비한 컨테이너 게시 | 있음 | **끔** |
+| POST `/instagram/reconcile` | 컨테이너 상태 한 번 읽기 | 없음 | 켜도 됨 |
+
+- LLM 서비스 내부 전용이다. Backend만 부른다.
+- `/publish`는 Backend가 `sending`을 커밋한 뒤 **한 번만** 부른다. 프록시와 HTTP 클라이언트의 자동 재전송을 끈다.
+
+### 1.2 서비스 인증
+
+- 요청 헤더 `Authorization: Bearer <LLM_SERVICE_TOKEN>`.
+- LLM 서버에 토큰이 설정되지 않았거나 32자보다 짧으면 → `503 SERVICE_UNAVAILABLE` (모든 `/instagram/*`가 닫힘).
+- 헤더가 없거나 토큰이 틀리면 → `401 UNAUTHORIZED`.
+- 응답의 식별자(`request_id`, `account_id` 등)는 대조용이며 인증 수단이 아니다.
+
+### 1.3 오류 응답 모양
+
+```json
+{
+  "error": {
+    "code": "IMAGE_FETCH_FAILED",
+    "message": "Meta가 사진을 가져오지 못했습니다",
+    "fields": [],
+    "meta": {"http_status": 400, "code": 9004, "subcode": 2207052},
+    "indexes": [1]
+  },
+  "request_id": "prep-0001",
+  "prepare_call_id": "(요청 값 그대로)",
+  "execution_finished_at": "2026-12-16T08:10:02Z"
+}
+```
+
+| 칸 | 있을 때 | 뜻 |
+|---|---|---|
+| `error.code` | 항상 | 6절 표의 code |
+| `error.message` | 항상 | code마다 정해진 안내 문장. 요청 값·Meta 원문을 넣지 않는다 |
+| `error.fields` | 항상 | 문제가 있는 요청 칸. 특정할 수 없으면 `[]` |
+| `error.meta` | Meta가 준 값이 있을 때 | `{http_status, code, subcode}`, 각각 정수 또는 `null` |
+| `error.indexes` | 준비를 멈추게 한 사진이 있을 때 | 요청 `images` 위치 (`IMAGE_FETCH_FAILED`, `IMAGE_CONTAINER_FAILED`, `CONTAINER_NOT_READY`) |
+| `error.excluded_images` | `IMAGES_REJECTED`일 때 | 2.2와 같은 항목 목록 |
+| 식별자 (맨 위) | 경로마다 다름 (아래) | 요청 값을 그대로 돌려준다 |
+| `execution_finished_at` | 준비 오류 | 2.1과 같은 뜻 |
+| `media_publish_sent` | `/publish` 오류 | 3.3 |
+
+- 값이 없는 칸은 응답에서 뺀다(`null`로 넣지 않는다).
+- **요청 모양 검사에서 멈춘 `INVALID_REQUEST`와 `UNAUTHORIZED`에는 식별자를 넣지 않는다.** 요청을 해석하지 못했으므로 지어내 채우지 않는다.
+- 경로별로 돌려주는 식별자:
+
+  | 경로 | 식별자 |
+  |---|---|
+  | `/prepare` | `request_id`, `prepare_call_id`, `execution_finished_at` |
+  | `/publish` | `account_id`, `container_id`, `plan_hash`, `send_id` |
+  | `/reconcile` | `account_id`, `container_id` |
+  | `/limit` | 없음 |
+
+## 2. 준비 (`POST /instagram/prepare`)
+
+`/instagram/prepare`가 HTTP 200으로 돌려준 본문을 Backend가 받을 때 확인할 것이다.
 하나라도 맞지 않으면 **이 준비 결과를 쓰지 않는다**. 준비는 게시 요청을 보내지 않으므로 올라간 것은 없고, 만들어진 컨테이너는 24시간 뒤 Meta에서 만료된다.
 
-### 1.1 칸과 값
+### 2.1 칸과 값
 
 | 칸 | 타입 | 규칙 |
 |---|---|---|
@@ -20,17 +81,17 @@
 | `prepare_call_id` | 문자열 | 요청의 `prepare_call_id`와 같음 (UUID 문자열 표기) |
 | `account_id` | 문자열 | 숫자만 1~32자 (`^[0-9]{1,32}$`). Backend가 아는 게시 계정과 같음 |
 | `container_id` | 문자열 | 숫자만 1~32자 (`^[0-9]{1,32}$`) |
-| `included_indexes` | 정수 목록 | 1개 이상. 아래 1.2 |
-| `excluded_images` | 객체 목록 | 0개 이상. 아래 1.2 |
-| `single_image_fallback` | 불리언 | 아래 1.3 |
+| `included_indexes` | 정수 목록 | 1개 이상. 아래 2.2 |
+| `excluded_images` | 객체 목록 | 0개 이상. 아래 2.2 |
+| `single_image_fallback` | 불리언 | 아래 2.3 |
 | `caption` | 문자열 | 실제로 Meta에 넣은 최종 게시글 전체. 비어 있지 않음, 최대 2,200자 |
 | `prepared_at` | 시각 (UTC, ISO 8601) | 최종 컨테이너를 만든 시각 |
 | `execution_finished_at` | 시각 (UTC, ISO 8601) | 이 호출이 보낸 Meta 요청이 모두 끝난 뒤의 LLM 서버 시각 |
 | `expires_at` | 시각 (UTC, ISO 8601) | `prepared_at` + 24시간 (Meta 컨테이너 만료) |
 
-- 위에 없는 칸이 오면 무시한다. 칸이 빠지면 맞지 않는 것으로 본다.
+- 위에 없는 칸이 오면 무시한다(준비 성공 응답에만 해당). 칸이 빠지면 맞지 않는 것으로 본다.
 
-### 1.2 사진 위치 (`included_indexes`, `excluded_images`)
+### 2.2 사진 위치 (`included_indexes`, `excluded_images`)
 
 위치는 **요청 `images`의 순서(0부터)** 다. 사진 주소는 응답에 넣지 않는다.
 
@@ -50,7 +111,7 @@
 
   성공 응답에서는 세 숫자 칸이 값 없이 `null`로 올 수 있다. 검증기는 `null`을 받아야 한다.
 
-### 1.3 1장 게시로 바뀜 (`single_image_fallback`)
+### 2.3 1장 게시로 바뀜 (`single_image_fallback`)
 
 | 요청 `images` | 남은 사진 | `single_image_fallback` | 게시 형태 |
 |---|---|---|---|
@@ -61,25 +122,136 @@
 - 요청이 1장인데 `true`면 맞지 않는다.
 - 2장 이상 요청에서 `len(included_indexes) == 1`이면 반드시 `true`, 2개 이상이면 반드시 `false`.
 
-### 1.4 시각
+### 2.4 시각
 
 - 모두 시간대가 붙은 시각이다.
 - `prepared_at ≤ execution_finished_at ≤ deadline_at` (`deadline_at`은 요청 값)
   - LLM은 `deadline_at`(또는 받은 때부터 960초 중 이른 쪽)을 넘긴 준비를 성공으로 답하지 않는다.
-  - 두 서버의 시계가 다르므로 비교할 때 **허용 폭**을 둔다. 값은 Backend와 정한다 (남은 것 ①).
+  - 두 서버의 시계가 다르므로 비교할 때 **허용 폭**을 둔다. 값은 Backend·Infra가 정한다 (8절 ①).
 - `expires_at == prepared_at + 24시간`
-  - Backend 승인 만료가 더 이르면 Backend가 더 이른 쪽을 쓴다(어댑터가 이미 함). LLM 값은 Meta 만료만 뜻한다.
+  - Backend 승인 만료가 더 이르면 Backend가 더 이른 쪽을 쓴다. LLM 값은 Meta 만료만 뜻한다.
 
-## 2. 지켜야 할 것 (보안)
+### 2.5 준비 오류
+
+준비는 게시 요청을 보내지 않으므로 **어떤 오류든 올라간 것은 없다.** LLM이 오류로 답했다면 그 준비는 끝난 것이다.
+code별 뜻은 6절 표를 본다.
+
+## 3. 게시 (`POST /instagram/publish`)
+
+### 3.1 요청
+
+| 칸 | 규칙 |
+|---|---|
+| `account_id` | 숫자만 1~32자 |
+| `container_id` | 숫자만 1~32자 |
+| `plan_hash` | `^[A-Za-z0-9._:+/=-]{1,256}$` |
+| `send_id` | `^[A-Za-z0-9._:-]{1,128}$` |
+
+- 네 값은 Backend가 `sending`에 커밋한 값이다. 모르는 칸이 있으면 `400 INVALID_REQUEST`.
+- LLM은 보내기 전에 차례대로 확인하고, 하나라도 맞지 않으면 게시 요청을 보내지 않는다(`media_publish_sent: false`).
+  1. `account_id`가 LLM에 설정된 게시 계정과 같은지 → 아니면 `ACCOUNT_MISMATCH`
+  2. 같은 프로세스에서 같은 컨테이너를 게시 중이 아닌지 → 아니면 `PUBLISH_IN_PROGRESS`
+  3. 컨테이너 상태 → `PUBLISHED`면 보내지 않고 `already_published`, `EXPIRED`·`ERROR`면 `CONTAINER_EXPIRED`, `FINISHED`가 아니면 `CONTAINER_NOT_READY`
+
+### 3.2 응답 (200)
+
+| 칸 | 규칙 |
+|---|---|
+| `result` | 아래 셋 중 하나 |
+| `account_id`, `container_id`, `plan_hash`, `send_id` | 요청 값과 같음 |
+| `media_id` | `result == "published"`일 때만 있음. 숫자 문자열 |
+
+| `result` | 뜻 | Backend 상태 (#74) |
+|---|---|---|
+| `published` | 올라감. `media_id` 있음 | `published` |
+| `already_published` | 보내기 전에 보니 이미 PUBLISHED. 다시 보내지 않았고 게시물 ID는 모름 | `published_id_unknown` |
+| `uncertain` | 보냈지만 결과를 모름 (응답 없음·5xx·처음 보는 code·끝 시각에 끊김 등) | `unknown`. `/reconcile`로 확인 |
+
+- `already_published`·`uncertain`에는 `media_id`가 없다. 있으면 맞지 않는다.
+
+### 3.3 게시 오류와 `media_publish_sent`
+
+`media_publish_sent`는 **이번 호출이 게시 요청을 보냈는지**만 뜻한다. 앞선 `sending`·`unknown` 기록을 지우지 않고, 같은 계획이 올라가지 않았다고 확정하지도 않는다.
+
+| `media_publish_sent` | code | 뜻 |
+|---|---|---|
+| `false` | `INVALID_REQUEST`, `UNAUTHORIZED`, `SERVICE_UNAVAILABLE`, `ACCOUNT_MISMATCH`, `PUBLISH_IN_PROGRESS`, `CONTAINER_EXPIRED`, `CONTAINER_NOT_READY`, `META_REJECTED`, `META_UNAVAILABLE` | 보내기 전에 멈춤. `META_*`는 보내기 전 상태 확인에서 난 오류다 |
+| `true` | `PUBLISH_LIMIT_REACHED`, `PUBLISH_REJECTED` | 보냈고, Meta가 확인된 거절 code로 답함. 자동으로 다시 게시하지 않는다 |
+| 없음 | `INTERNAL_ERROR` (500) | 보냈는지 판별할 수 없음 → Backend는 결과 불명(`unknown`)으로 본다 |
+
+- 거절로 인정하는 Meta code·subcode (그 밖의 거절은 `uncertain`):
+
+  | code | (code, subcode) |
+  |---|---|
+  | `PUBLISH_LIMIT_REACHED` | (9, 2207042) 하루 게시 한도 초과 |
+  | `PUBLISH_REJECTED` | (4, 2207051) 스팸 판단, (25, 2207050) 계정 제한, (9007, 2207027) 게시할 수 있는 상태 아님, (-2, 2207020) 컨테이너 만료 |
+
+- `media_publish_sent: false`인 4xx를 Backend가 "이번 호출 미전송"으로 받을지, 어느 code부터 받을지는 Backend가 이 표를 보고 정한다 (8절 ②). 정하기 전까지 Backend는 200이 아닌 `/publish` 응답을 모두 결과 불명으로 본다.
+
+## 4. 대조 (`POST /instagram/reconcile`)
+
+- 요청: `{account_id, container_id}` (둘 다 숫자만 1~32자). 상태를 읽기만 하므로 여러 번 불러도 안전하다.
+- 응답 (200):
+
+  | 칸 | 규칙 |
+  |---|---|
+  | `account_id`, `container_id` | 요청 값과 같음 |
+  | `status_code` | Meta 컨테이너 상태 문자열 (`PUBLISHED`, `FINISHED`, `IN_PROGRESS`, `EXPIRED`, `ERROR` 등) |
+
+- **`PUBLISHED`만 "게시됨(게시물 ID 모름)"** 이다. 그 밖의 값으로 "안 올라감"을 확정하지 않는다 → `unknown` 유지, 수동 확인.
+- 오류: `ACCOUNT_MISMATCH`(조회하지 않음), `META_REJECTED`, `META_UNAVAILABLE`, 공통 오류.
+
+## 5. 한도 (`GET /instagram/limit`)
+
+- 응답 (200):
+
+  | 칸 | 타입 | 뜻 |
+  |---|---|---|
+  | `used` | 정수 | 직전 `window_seconds` 동안 쓴 게시 수 (캐러셀도 1건) |
+  | `total` | 정수 | 한도 |
+  | `window_seconds` | 정수 | 세는 기간 (86400 = 24시간, 계속 움직이는 기간) |
+  | `remaining` | 정수 | `max(total - used, 0)` |
+
+- LLM은 Meta가 준 값을 그대로 넘긴다. Backend는 `window_seconds ≤ 0`을 거절한다(#73).
+- 게시를 막을지·미룰지는 Backend가 정한다.
+- 오류: `META_REJECTED`, `META_UNAVAILABLE`, 공통 오류.
+
+## 6. 오류 code 표
+
+| HTTP | code | 나는 경로 | 언제 | Backend 다음 행동 (#74 제안) |
+|---|---|---|---|---|
+| 400 | `INVALID_REQUEST` | 모두 | 요청 모양·값이 틀림. `fields`에 칸 이름 | 고쳐서 다시 |
+| 401 | `UNAUTHORIZED` | 모두 | 서비스 토큰이 없거나 틀림 | 설정 확인 |
+| 409 | `DEADLINE_TOO_CLOSE` | prepare | 받았을 때 새 Meta 요청 마감(`deadline_at` 60초 전)이 지남. Meta를 부르지 않음 | 새 마감으로 다시 준비 (자동 1번) |
+| 409 | `IMAGE_URL_EXPIRING` | prepare | 시작 때 사진 주소가 20분 미만 남았거나 도중에 만료 | 같은 승인 JPEG에 새 주소로 다시 준비 (자동 1번) |
+| 409 | `ACCOUNT_MISMATCH` | publish, reconcile | `account_id`가 LLM 게시 계정과 다름 | 설정 확인 |
+| 409 | `CONTAINER_EXPIRED` | publish | 보내기 전 확인에서 컨테이너가 EXPIRED·ERROR | 새로 준비 |
+| 409 | `CONTAINER_NOT_READY` | prepare, publish | prepare: 정해진 시간 안에 준비되지 않음(늦은 사진 `indexes`). publish: 보내기 전 확인에서 FINISHED가 아님 | prepare: 자동 1번 다시 준비, 그다음 수동 확인 |
+| 409 | `PUBLISH_IN_PROGRESS` | publish | 같은 프로세스에서 같은 컨테이너를 게시 중 | 진행 중인 호출 결과를 기다림 |
+| 422 | `CAPTION_INVALID` | prepare | 조립한 글이 2,200자·해시태그 5개·@태그 20개를 넘음, 또는 Meta가 글을 거절 | 글을 고친 뒤 다시 준비 |
+| 422 | `IMAGES_REJECTED` | prepare | 모든 사진이 빠짐 (`excluded_images` 포함) | 사진 확인 |
+| 422 | `IMAGE_FETCH_FAILED` | prepare | Meta가 사진을 가져오지 못함 (9004/2207052 등). 사진을 빼지 않고 멈춤 (`indexes`, `meta`) | 원인 판단. 주소·전달 문제면 새 주소로 다시 준비 (자동 1번) |
+| 422 | `IMAGE_CONTAINER_FAILED` | prepare | 사진 컨테이너가 원인 code 없이 ERROR. 사진을 빼지 않고 멈춤 (`indexes`) | 원인 판단, 자동 1번 다시 준비, 그다음 수동 확인 |
+| 424 | `META_REJECTED` | prepare, publish, reconcile, limit | 토큰·권한·호출 한도·계정 제한 | 관리자 확인 |
+| 424 | `META_UNAVAILABLE` | prepare, publish, reconcile, limit | Meta 일시 장애·연결 실패 | prepare: 자동 1번 다시 준비, 그다음 수동 확인 |
+| 424 | `PUBLISH_REJECTED` | publish | 보냈고, 3.3의 거절 code로 거절됨 | 게시 거절. 자동 재게시 없음 |
+| 424 | `PUBLISH_LIMIT_REACHED` | publish | 보냈고, 하루 게시 한도 초과로 거절됨 | 게시 거절. 자동 재게시 없음 |
+| 500 | `INTERNAL_ERROR` | 모두 | 예상 밖 서버 오류 | publish: 결과 불명. 그 밖: 수동 확인 |
+| 503 | `SERVICE_UNAVAILABLE` | 모두 | LLM 서버에 게시 설정(토큰·계정)이 없음 | 운영 확인 |
+
+- 모르는 code나 이 모양이 아닌 응답(프록시 HTML 등)은 `/publish`에서 결과 불명으로 본다.
+- #74 문서와 달라진 점: `UNAUTHORIZED`(401)를 새로 넣었고, `/publish`에 `CONTAINER_NOT_READY`·`PUBLISH_IN_PROGRESS`가 생겼다(둘 다 `media_publish_sent: false`).
+
+## 7. 지켜야 할 것 (보안)
 
 - 응답과 로그에 **사진 주소·토큰·Meta 원문 메시지·`fbtrace_id`를 넣지 않는다**. 사진은 위치로만 가리킨다.
 - `caption`은 점주가 확인한 글에 가게 줄·해시태그만 붙인 것이다. LLM이 내용을 고치지 않는다.
-- 인증은 서비스 토큰으로 한다. 응답의 식별자는 대조용이며 인증 수단이 아니다.
+- 게시 인증정보는 LLM 서버 환경변수에만 둔다. 점주 개인 SNS 계정·토큰은 받지 않는다.
 
-## 3. 남은 것
+## 8. 남은 것
 
 | # | 내용 | 누구와 |
 |---|---|---|
-| ① | 1.4의 시계 오차 허용 폭 | Backend |
-| ② | `/publish`가 4xx + `media_publish_sent:false` + 돌려준 네 값(`account_id`·`container_id`·`plan_hash`·`send_id`)이 claim과 같으면 "안 보냄"으로 받을지, 어느 code부터 받을지 ([#73 댓글](https://github.com/mackievboy/quokka-ai-project/pull/73#issuecomment-7616641813)) | Backend |
-| ③ | 게시·대조·한도 응답 검증 규칙과 오류 표를 이 문서로 옮기기 | LLM |
+| ① | 2.4의 시계 오차 허용 폭과 서버 시계 맞춤 | Backend·Infra |
+| ② | 3.3의 `media_publish_sent: false` 4xx를 "이번 호출 미전송"으로 받을 code 목록, 미전송·거절 상태 이름과 전이 | Backend |
+| ③ | 계약 버전 표기(제안: v1)와 바꿀 때의 하위 호환 규칙 | Backend |
