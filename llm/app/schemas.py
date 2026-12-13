@@ -343,7 +343,8 @@ class ErrorResponse(BaseModel):
 #   Brief:      Backend·엔진에 주는 모양(계약). 바꾸려면 Backend·이미지 담당과 협의한다.
 # ---------------------------------------------------------------------------
 
-BRIEF_VERSION = "v6w"  # 기획서 판. 프롬프트나 규칙 줄을 바꾸면 올린다 (v6w: mood = 사장님이 원하는 분위기, 입력 없으면 null)
+BRIEF_VERSION = "v6z6"  # 기획서 판. 프롬프트나 규칙 줄을 바꾸면 올린다 (v6z6: 한 줄 소개 입력, how_to_eat·owner_notes 칸, 음식 이해 매력은 특징 메모)
+STORE_INTRO_MAX = 50  # LLM 안전: 가게를 한 문장으로 소개하면 충분 (실험 입력 18~24자). 길면 지시문을 끼워 넣을 공간이 생긴다
 BRIEF_OWNER_APPEALS_MAX = 5
 BRIEF_FOOD_APPEALS_MAX = 5
 BRIEF_VISUAL_APPEALS_MAX = 1  # 이미지 담당 제안: 사진에 없는 모습은 최대 1개, 허락일 뿐 요청이 아님
@@ -352,12 +353,21 @@ BASIS_OWNER = "묘사"
 BASIS_FOOD = "음식 이해"
 
 
+class BriefStoreInfo(StoreInfo):
+    # /brief만 받는 칸. /generate의 StoreInfo는 그대로 둔다 (모르는 칸은 거부).
+    # 가게 한 줄 소개 (선택, 사장님 입력). 없으면 프롬프트에 "없음"으로 들어간다.
+    intro: Annotated[str | None, _chars(STORE_INTRO_MAX)] = None
+
+    _blank_intro = field_validator("intro", mode="before")(_blank_to_none)
+
+
 class BriefRequest(AdRequest):
-    # /generate와 같은 사장님 입력. 사진은 받지 않는다 (사진은 이미지 엔진만 본다).
-    pass
+    # /generate와 같은 사장님 입력 + 가게 한 줄 소개(선택). 사진은 받지 않는다 (사진은 이미지 엔진만 본다).
+    store: BriefStoreInfo
 
 
-# LLM 출력 (OpenAI structured output). description은 실험(기획서 v6t~v6v)과 글자 하나까지 같게 둔다. v6w에서 DraftMood만 코드에서 먼저 바꿨다(실험 판 없음).
+# LLM 출력 (OpenAI structured output). description은 실험(기획서 v6z2~v6z6 출력 모양)과 글자 하나까지 같게 둔다.
+# BasedItem·VisualAppeal·DraftMood는 실험도 이 파일의 것을 그대로 썼다.
 class BasedItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(description="내용 (한국어)")
@@ -377,25 +387,47 @@ class DraftMood(BaseModel):
     en: str | None = Field(description="ko의 영어 형용사 1~2개 (입력 없음이면 null)")
 
 
+HowToEatBasis = Literal["묘사", "음식 이해"]
+OwnerNoteKind = Literal["먹는 때", "손님 반응", "포장", "숫자", "새 소식"]
+
+
+class HowToEat(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(description="먹는 법 한 문장 (사장님 말이면 맞춤법·오타만 바로잡아 옮김)")
+    basis: HowToEatBasis = Field(description="근거")
+
+
+class OwnerNote(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: OwnerNoteKind = Field(description="종류")
+    text: str = Field(description="사장님이 쓴 문장 (맞춤법·오타만 바로잡음)")
+
+
 class BriefDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
     product: str = Field(description="상품 소개 한두 문장 (한국어)")
-    unique: list[BasedItem] = Field(description="이 가게만의 장점이나 특징, 근거 묘사 (없으면 빈 목록)")
-    owner_appeals: list[BasedItem] = Field(description="사장님 묘사에서 찾은 맛·식감 매력 최대 5개")
+    unique: list[BasedItem] = Field(description="이 가게만의 특징, 근거 묘사 (없으면 빈 목록)")
+    owner_appeals: list[BasedItem] = Field(description="사장님 입력에서 찾은 매력 최대 5개 (없으면 빈 목록)")
     food_appeals: list[BasedItem] = Field(
-        description="음식 이해로 찾은 매력 최대 5개, 사장님 매력과 겹치지 않는 것만 (없으면 빈 목록)"
+        description="음식 이해로 찾은 매력 최대 5개, owner_appeals에 없는 것만 (없으면 빈 목록)"
     )
     hero_appeal: str = Field(description="사게 만드는 힘이 가장 큰 매력 하나의 text를 글자 그대로")
     visual_appeals: list[VisualAppeal] = Field(
-        description="hero_appeal을 보여 줄 사진에 없는 모습 최대 1개 (없으면 빈 목록)"
+        description="hero_appeal의 맛·식감이 담긴 음식의 모습 최대 1개 (없으면 빈 목록)"
+    )
+    how_to_eat: HowToEat | None = Field(description="이 음식을 먹는 고유한 방법 하나 (없으면 null)")
+    owner_notes: list[OwnerNote] = Field(
+        description="위 칸에 담기지 않은 사장님 가게 이야기: 먹는 때, 손님 반응, 포장, 숫자, 새 소식 (없으면 빈 목록)"
     )
     mood: DraftMood
 
 
 # Backend·이미지 엔진에 주는 기획서 (계약). 세희님께 보낸 기획서 JSON과 같은 모양이다.
+# v6z6에서 store.intro, how_to_eat, owner_notes를 더했다 (Backend·이미지 담당 확인 필요).
 class BriefStore(BaseModel):
     name: str
     category: str
+    intro: str | None  # 가게 한 줄 소개 (사장님 입력, 없으면 null)
 
 
 class BriefFeaturedMenu(BaseModel):
@@ -434,6 +466,8 @@ class Brief(BaseModel):
     owner_appeals: list[BasedItem]
     food_appeals: list[BasedItem]
     visual_appeals: list[VisualAppeal]
+    how_to_eat: HowToEat | None  # 먹는 법 (근거가 "음식 이해"면 이 음식의 일반 이야기, 사장님 추천 아님)
+    owner_notes: list[OwnerNote]  # 위 칸에 담기지 않은 사장님 가게 이야기
     menu_board: list[BriefMenuItem]
     mood: BriefMood
     fact_rules: list[str]  # 코드가 넣는 사실 규칙 (prompts/brief_fact_rules.txt)
@@ -451,7 +485,7 @@ class BriefResponse(BaseModel):
 #
 # Backend가 보내는 것: 지금 사장님 입력(store·today) + /brief 기획서 + 엔진 결과(큰 글자·콘셉트) + SNS 완성 이미지
 # 사실(가게·메뉴·장소·시간·프로모션)은 store·today에서, 매력은 brief에서 가져온다.
-# 흐름: 생성(후보 3개 + 짧은 게시글 + 랜딩 글 + 해시태그) → 코드 검사 → 심사 → 편집
+# 흐름: 생성(후보 3개 + 짧은 게시글 + 랜딩 글 + 해시태그) → 찾은 곳 → 편집(다섯 글 한 번에) → 심사 → 고르기
 # Backend에 돌려주는 것: post, short_post, hashtags, landing_intro, issues, meta (필요한 칸만)
 # ---------------------------------------------------------------------------
 
@@ -468,6 +502,7 @@ BRIEF_PRODUCT_MAX = 300
 BRIEF_ITEM_MAX = 150  # 매력·특징·모습 한 줄
 BRIEF_MOOD_MAX = 80
 BRIEF_UNIQUE_MAX = 5
+BRIEF_OWNER_NOTES_MAX = 10  # 사장님 이야기: 묘사(100자)와 한 줄 소개(50자)에서 나오므로 실험에서 1~3개, 넉넉히
 # 엔진 결과: 실험에서 큰 글자 6~10자, 콘셉트 150~250자
 SNS_COPY_MAX = 50
 SNS_CONCEPT_MAX = 800
@@ -530,6 +565,22 @@ class BriefItemInput(BaseModel):
     text: _BriefText
 
 
+class BriefHowToEatInput(BaseModel):
+    # 기획서 v6z6의 먹는 법. 근거는 게시글 프롬프트에서 "사장님 말"인지 "음식 이해"인지 밝히는 데 쓴다.
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    text: _BriefText
+    basis: HowToEatBasis
+
+
+class BriefOwnerNoteInput(BaseModel):
+    # 기획서 v6z6의 사장님 이야기 한 줄 (먹는 때·손님 반응·포장·숫자·새 소식)
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    kind: OwnerNoteKind
+    text: _BriefText
+
+
 class BriefMoodInput(BaseModel):
     model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
 
@@ -547,6 +598,9 @@ class PostBriefInput(BaseModel):
     food_appeals: Annotated[list[BriefItemInput], Field(max_length=BRIEF_FOOD_APPEALS_MAX)]
     hero_appeal: _BriefText
     mood: BriefMoodInput
+    # v6z6에서 더한 칸. v6w 이전 기획서에는 없으므로 없으면 "없음"으로 본다.
+    how_to_eat: BriefHowToEatInput | None = None
+    owner_notes: Annotated[list[BriefOwnerNoteInput], Field(max_length=BRIEF_OWNER_NOTES_MAX)] = []
 
 
 class EngineResult(BaseModel):
@@ -609,12 +663,12 @@ class JudgeScore(BaseModel):
     id: str
     fact_pass: bool
     fact_issues: list[str]
-    unique: int = Field(description="음식 고유성 1~10")
-    sensory: int = Field(description="감각적 구체성 1~10")
-    density: int = Field(description="내용의 밀도 1~10")
-    flow: int = Field(description="음식 매력→방문 권유 흐름 1~10")
-    natural: int = Field(description="말의 자연스러움 1~10")
-    conversion: int = Field(description="방문 및 구매 유도 1~10")
+    connect: int = Field(description="문장 잇기 1~10")
+    opening: int = Field(description="첫 문장 1~10")
+    concrete: int = Field(description="구체성 1~10")
+    unity: int = Field(description="한 줄기 1~10")
+    taste: int = Field(description="맛 1~10")
+    natural: int = Field(description="말 1~10")
     reason: str
     weak_points: list[JudgeWeakPoint]
 
@@ -639,11 +693,17 @@ class EditKept(BaseModel):
     reason: str
 
 
-class PostEdit(BaseModel):
+class PostEditItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    id: str = Field(description="글 id 그대로 (c1, c2, c3, short, landing)")
     changes: list[EditChange]
     kept: list[EditKept]
     caption: str = Field(description="고친 글 전체")
+
+
+class PostEditBatch(BaseModel):  # 편집 한 번에 글 다섯 개 (게시글 후보 3개, 짧은 게시글, 랜딩 소개 글)
+    model_config = ConfigDict(extra="forbid")
+    edits: list[PostEditItem] = Field(description="받은 글마다 하나, 받은 순서대로")
 
 
 # Backend에 주는 응답 (계약)
@@ -661,4 +721,4 @@ class PostResponse(BaseModel):
     hashtags: list[str]
     landing_intro: str
     issues: list[IssueItem]
-    meta: list[CallMeta]  # 실제로 부른 LLM 호출마다 하나 (1~3개)
+    meta: list[CallMeta]  # 실제로 부른 LLM 호출마다 하나 (생성·편집·심사 3개)

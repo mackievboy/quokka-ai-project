@@ -1,5 +1,6 @@
-맛, 식감, 가게 특징은 unique_features, owner_appeals, food_appeals에 적힌 것만 사실로 쓴다.
-메뉴 이름과 가격은 menu_board에 적힌 그대로만 쓴다.
-입력에 없는 재료, 토핑, 원산지, 만드는 방식, 양, 크기, 효능, 인기, 순위는 쓰지 않는다.
-today.promotion이 null이면 할인·이벤트·혜택을 쓰지 않는다.
-장소와 시간은 today에 적힌 그대로만 쓴다.
+참고: 광고에 넣는 맛, 식감, 가게 특징은 unique_features, owner_appeals, food_appeals에 적힌 것이다.
+참고: 먹는 때·손님 반응·포장·숫자·새 소식은 owner_notes에 적힌 것이다. how_to_eat의 근거가 "음식 이해"이면 이 음식의 일반 이야기이고, 이 가게의 사실이나 사장님 추천이 아니다.
+참고: 메뉴 이름과 가격은 menu_board에 적힌 그대로다.
+참고: 재료, 토핑, 원산지, 만드는 방식, 양, 크기, 효능, 인기, 순위는 이 참고 정보에 적힌 것이 전부다.
+참고: today.promotion이 null이면 할인·이벤트·혜택이 없다.
+참고: 장소와 시간은 today에 적힌 그대로다.

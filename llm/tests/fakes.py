@@ -63,6 +63,8 @@ SAMPLE_BRIEF_DRAFT = {
     "visual_appeals": [
         {"text": "떡을 들어 올릴 때 길게 늘어나는 치즈", "shows": "치즈의 고소하고 부드러운 맛", "basis": "묘사"}
     ],
+    "how_to_eat": {"text": "떡에 늘어난 치즈를 감아 함께 먹는다.", "basis": "음식 이해"},
+    "owner_notes": [],
     "mood": {"ko": "매콤함을 치즈가 감싸는 포근함", "en": "cozy, spicy"},
 }
 
@@ -86,7 +88,7 @@ class FakeStructuredClient:
 
 
 class ScriptedStructuredClient:
-    """호출마다 차례로 다른 JSON 글을 돌려주는 가짜 클라이언트 (게시글: 생성 → 심사 → 편집)."""
+    """호출마다 차례로 다른 JSON 글을 돌려주는 가짜 클라이언트 (게시글: 생성 → 편집 → 심사)."""
 
     def __init__(self, texts: list[str]) -> None:
         self.texts = list(texts)

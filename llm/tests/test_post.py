@@ -4,7 +4,7 @@
 2. 프롬프트 (생성·심사·편집)
 3. 코드 검사
 4. 고르기 계산
-5. 생성 → 코드 검사 → 심사 → 편집 흐름
+5. 생성 → 찾은 곳 → 편집(다섯 글 한 번에) → 심사 → 고르기 흐름
 API는 test_post_api.py
 """
 
@@ -16,16 +16,17 @@ from pydantic import ValidationError
 
 from app.generators.ad_copy import AdGenerationError
 from app.generators.post import (
-    EDIT_HEAD,
     JUDGE_HEAD,
+    EditJob,
     _brief_section,
+    edit_jobs,
     generate_post,
     pick_score,
     render_edit_prompts,
     render_judge_prompts,
     render_post_prompts,
 )
-from app.schemas import JudgeScore, PostDraft, PostEdit, PostJudgement, PostRequest
+from app.schemas import JudgeScore, PostDraft, PostEditBatch, PostJudgement, PostRequest
 from app.validators.post import check_post_caption, check_post_extras
 from tests.fakes import ScriptedStructuredClient
 from tests.post_samples import (
@@ -65,8 +66,18 @@ def test_기획서는_전체를_받고_쓰는_칸만_남김():
     request = PostRequest.model_validate(post_data())
     assert set(type(request.brief).model_fields) == {
         "product", "unique_features", "owner_appeals", "food_appeals", "hero_appeal", "mood",
+        "how_to_eat", "owner_notes",
     }
     assert request.brief.hero_appeal == POST_REQUEST.brief.hero_appeal
+
+
+def test_v6w_기획서도_받음():
+    # 먹는 법·사장님 이야기가 없는 예전 기획서는 "없음"으로 본다
+    data = post_data()
+    data["brief"].pop("how_to_eat")
+    data["brief"].pop("owner_notes")
+    request = PostRequest.model_validate(data)
+    assert request.brief.how_to_eat is None and request.brief.owner_notes == []
 
 
 @pytest.mark.parametrize("change", [
@@ -75,6 +86,9 @@ def test_기획서는_전체를_받고_쓰는_칸만_남김():
     lambda b: b.update(owner_appeals=[{"text": "가", "basis": "묘사"}] * 6),
     lambda b: b["mood"].update(ko="가" * 81),
     lambda b: b.pop("hero_appeal"),
+    lambda b: b.update(owner_notes=[{"kind": "가격", "text": "6천원"}]),
+    lambda b: b.update(owner_notes=[{"kind": "숫자", "text": "가"}] * 11),
+    lambda b: b.update(how_to_eat={"text": "치즈를 감아 먹는다.", "basis": "메뉴판"}),
 ])
 def test_다시_들어온_기획서도_길이_개수를_검사(change):
     data = post_data()
@@ -102,6 +116,34 @@ def test_생성_프롬프트에_넣는_것():
     assert "$" not in prompts.user
 
 
+def test_먹는_법은_중심_매력_다음_줄에_근거와_함께():
+    user = render_post_prompts(POST_REQUEST).user
+    hero = POST_REQUEST.brief.hero_appeal
+    assert (f"중심 매력: {hero}\n먹는 법: 떡에 늘어난 치즈를 감아 함께 먹는다. "
+            "(음식 이해: 이 음식의 일반적인 먹는 법이고, 이 가게 사장님의 추천은 아니다)\n전체 메뉴:") in user
+    data = post_data()
+    data["brief"]["how_to_eat"] = {"text": "떡에 치즈를 감아 드세요.", "basis": "묘사"}
+    assert "먹는 법: 떡에 치즈를 감아 드세요. (사장님 말)" in render_post_prompts(PostRequest.model_validate(data)).user
+    data["brief"]["how_to_eat"] = None
+    user = render_post_prompts(PostRequest.model_validate(data)).user
+    assert "먹는 법" not in user and f"중심 매력: {hero}\n전체 메뉴:" in user
+
+
+def test_사장님_이야기():
+    user = render_post_prompts(POST_REQUEST).user
+    assert "## 사장님 이야기 (사장님이 쓴 말)\n없음\n\n## SNS 광고" in user
+    data = post_data()
+    data["brief"]["owner_notes"] = [
+        {"kind": "먹는 때", "text": "추운 날 저녁에\n많이 찾으세요."},
+        {"kind": "손님 반응", "text": "치즈 추가해 달라는 분이 많아요."},
+    ]
+    user = render_post_prompts(PostRequest.model_validate(data)).user
+    assert ("## 사장님 이야기 (사장님이 쓴 말)\n- 먹는 때: 추운 날 저녁에 많이 찾으세요.\n"
+            "- 손님 반응: 치즈 추가해 달라는 분이 많아요.\n\n## SNS 광고") in user
+    # 심사·편집도 사장님 이야기를 본다
+    assert "## 사장님 이야기" in _brief_section(user)
+
+
 def test_기획서_분위기가_null이면_입력_없음():
     data = post_data()
     data["brief"]["mood"] = {"input": None, "ko": None, "en": None}
@@ -118,16 +160,38 @@ def test_사실은_지금_입력에서_가져옴():
     assert "장소: 합정역 앞" in user and "망원한강공원" not in user
 
 
-def test_심사_편집은_같은_기획서_부분을_봄():
+def test_편집은_다섯_글과_찾은_곳을_한_번에_봄():
     section = _brief_section(render_post_prompts(POST_REQUEST).user)
     assert section.startswith("## 기획서") and "## SNS 광고" not in section
-    judge = render_judge_prompts(section, {"c1": "글 하나", "c2": "글 둘"})
+    jobs = [EditJob("c1", "글 하나", []), EditJob("c2", "글 둘", []), EditJob("c3", "글 셋", []),
+            EditJob("short", "짧은 글", []), EditJob("landing", "랜딩 글", [{"sentence": "랜딩 글", "word": "글", "how": "고친다."}])]
+    edit = render_edit_prompts(section, jobs)
+    assert edit.output is PostEditBatch and edit.image_data_url is None
+    assert edit.user == (
+        f"아래 게시글 3개, 짧은 게시글, 랜딩페이지 소개 글에서 글마다 고칠 곳만 고쳐라.\n\n{section}\n\n"
+        "## 게시글 c1\n```\n글 하나\n```\n\n## 코드가 찾은 곳 (c1)\n없음\n\n"
+        "## 게시글 c2\n```\n글 둘\n```\n\n## 코드가 찾은 곳 (c2)\n없음\n\n"
+        "## 게시글 c3\n```\n글 셋\n```\n\n## 코드가 찾은 곳 (c3)\n없음\n\n"
+        "## 짧은 게시글 short\n```\n짧은 글\n```\n\n## 코드가 찾은 곳 (short)\n없음\n\n"
+        "## 랜딩페이지 소개 글 landing\n```\n랜딩 글\n```\n\n"
+        '## 코드가 찾은 곳 (landing)\n- "랜딩 글" → 찾은 말: 글 / 이렇게 쓴다: 고친다.'
+    )
+
+
+def test_편집에_보내는_글은_생성_순서대로_c1_c2_c3_short_landing():
+    draft = PostDraft.model_validate_json(draft_text(["하나", "맛을 짐작해 보면 맛있겠어요.", "셋", "넷"]))
+    jobs = edit_jobs(POST_REQUEST, draft)
+    assert [(job.id, job.text) for job in jobs] == [
+        ("c1", "하나"), ("c2", "맛을 짐작해 보면 맛있겠어요."), ("c3", "셋"), ("short", SHORT_POST), ("landing", LANDING)]
+    assert jobs[1].spots and not jobs[0].spots  # 후보가 4개여도 앞의 3개만, 찾은 곳은 글마다
+
+
+def test_심사는_A_B_C로_후보를_봄():
+    section = _brief_section(render_post_prompts(POST_REQUEST).user)
+    judge = render_judge_prompts(section, {"A": "글 하나", "B": "글 둘"})
     assert judge.output is PostJudgement and judge.image_data_url is None
-    assert judge.user == f"{JUDGE_HEAD}\n\n{section}\n\n## 후보\n### c1\n```\n글 하나\n```\n\n### c2\n```\n글 둘\n```"
-    weak = JudgeScore.model_validate(score("c1", weak=[{"quote": "어색한 문장", "problem": "번역투"}]))
-    edit = render_edit_prompts(section, "글 하나", weak)
-    assert edit.output is PostEdit and edit.image_data_url is None
-    assert edit.user == f'{EDIT_HEAD}\n\n{section}\n\n## 게시글\n```\n글 하나\n```\n\n## 고칠 문장\n- "어색한 문장" → 번역투'
+    assert judge.user == f"{JUDGE_HEAD}\n\n{section}\n\n## 후보\n### A\n```\n글 하나\n```\n\n### B\n```\n글 둘\n```"
+    assert JUDGE_HEAD == "아래 기획서와 사장님 이야기로 쓴 게시글 후보 중 올릴 글 하나를 골라라."
 
 
 # 3. 코드 검사
@@ -140,7 +204,6 @@ def test_예시_글은_통과():
 @pytest.mark.parametrize(("caption", "code"), [
     (GOOD_CAPTION.replace("🔥", "") + " 오늘", "day_word"),
     (GOOD_CAPTION + " 6,000원", "price_in_body"),
-    (GOOD_CAPTION.replace("천천히", "꿀떡트럭에서 천천히"), "store_or_place_in_body"),
     (GOOD_CAPTION.replace("천천히", "어묵이랑 천천히"), "other_menu"),
     (GOOD_CAPTION.replace("🧀", "").replace("🔥", ""), "emoji_count"),
     (GOOD_CAPTION.replace("떡볶이 같이 먹을 친구를 태그해 주세요 🙌", "기다릴게요 🙌"), "no_friend_line"),
@@ -149,6 +212,12 @@ def test_예시_글은_통과():
 ])
 def test_긴_게시글_코드_검사(caption, code):
     assert code in [c for _, c in codes(check_post_caption(POST_REQUEST, caption, HASHTAGS))]
+
+
+def test_긴_게시글은_가게_이름_장소를_써도_됨():
+    # 게시글 s20은 권유 안에 장소 이름을 넣고, 편집 s23은 가게를 가게 이름으로도 부른다
+    caption = GOOD_CAPTION.replace("천천히", "망원한강공원 주차장 입구 꿀떡트럭에서 천천히")
+    assert "store_or_place_in_body" not in [c for _, c in codes(check_post_caption(POST_REQUEST, caption, HASHTAGS))]
 
 
 @pytest.mark.parametrize(("tags", "code"), [
@@ -197,141 +266,148 @@ def _scores(*items: dict) -> list[JudgeScore]:
     return [JudgeScore.model_validate(item) for item in items]
 
 
-def test_자연스러움_7점_이상_중_합계_1등():
-    picked = pick_score(_scores(score("c1", natural=9, total_rest=5), score("c2", natural=7, total_rest=9),
-                                score("c3", natural=6, total_rest=10)))
-    assert picked.id == "c2"
+def test_문장_잇기_말_둘_다_7점_이상_중_합계_1등():
+    picked = pick_score(_scores(score("A", connect=9, natural=9, total_rest=5), score("B", connect=7, natural=7, total_rest=9),
+                                score("C", connect=6, natural=10, total_rest=10)))
+    assert picked.id == "B"
 
 
-def test_7점_이상이_없으면_자연스러움_1등():
-    assert pick_score(_scores(score("c1", natural=5, total_rest=10), score("c2", natural=6, total_rest=1))).id == "c2"
+def test_합계가_같으면_문장_잇기가_높은_후보():
+    assert pick_score(_scores(score("A", connect=7, natural=9), score("B", connect=9, natural=7))).id == "B"
 
 
-def test_사실_탈락은_빼고_모두_탈락이면_사실_문제가_적은_후보():
-    assert pick_score(_scores(score("c1", fact_pass=False, natural=10), score("c2"))).id == "c2"
-    picked = pick_score(_scores(score("c1", fact_pass=False, issues=["a", "b"]), score("c2", fact_pass=False, issues=["a"])))
-    assert picked.id == "c2"
+def test_7점_이상이_없으면_문장_잇기_더하기_말_1등_같으면_합계():
+    assert pick_score(_scores(score("A", connect=6, natural=10, total_rest=1), score("B", connect=8, natural=6))).id == "A"
+    assert pick_score(_scores(score("A", connect=6, natural=6, total_rest=5), score("B", connect=6, natural=6, total_rest=9))).id == "B"
+
+
+def test_사실_탈락은_빼고_모두_탈락이면_모두에서_고름():
+    assert pick_score(_scores(score("A", fact_pass=False, total_rest=10), score("B"))).id == "B"
+    picked = pick_score(_scores(score("A", fact_pass=False, issues=["a"], total_rest=5), score("B", fact_pass=False, issues=["a", "b"])))
+    assert picked.id == "B"  # 모두 탈락이면 사실 문제 수는 보지 않고 점수로 (실험 new_pick)
 
 
 # 5. 흐름
 
-WEAK = [{"quote": "어색한 문장", "problem": "번역투"}]
-EDITED = GOOD_CAPTION.replace("계속 손이 가요", "자꾸 손이 가요")
+CAPTIONS = [GOOD_CAPTION.replace("계속", word) for word in ("하나", "둘", "셋")]
+EDITED = {f"c{n}": caption.replace("손이 가요", "먹게 돼요") for n, caption in enumerate(CAPTIONS, 1)}
+EDITED_SHORT = "매운 불닭 양념에 고소한 치즈가 더해져요 🧀"
+EDITED_LANDING = "매콤한 양념에 치즈가 부드럽게 더해져요. 저녁 산책길에 들르기 좋아요."
 
 
-def test_생성_심사_편집_모두_부름():
+class _NoShuffle(random.Random):
+    def shuffle(self, x) -> None:  # 심사에 c1, c2, c3 순서 그대로 A, B, C
+        pass
+
+
+def _all_edited() -> str:
+    return edit_text({**EDITED, "short": EDITED_SHORT, "landing": EDITED_LANDING})
+
+
+def test_생성_편집_심사_차례로_부르고_편집한_글을_돌려줌():
     client = ScriptedStructuredClient([
-        draft_text([GOOD_CAPTION, GOOD_CAPTION + " ", GOOD_CAPTION + "  "]),
-        judge_text([score("c1", total_rest=5), score("c2", total_rest=9, weak=WEAK), score("c3", total_rest=6)]),
-        edit_text(EDITED),
+        draft_text(CAPTIONS),
+        _all_edited(),
+        judge_text([score("A", total_rest=5), score("B", total_rest=9), score("C", total_rest=6)]),
     ])
-    result = generate_post(POST_REQUEST, client, rng=random.Random(0))
-    assert [step for step, _ in result.calls] == ["generate", "judge", "edit"]
-    assert result.post == EDITED.strip()
-    assert (result.hashtags, result.short_post, result.landing_intro) == (HASHTAGS, SHORT_POST, LANDING)
+    result = generate_post(POST_REQUEST, client, rng=_NoShuffle())
+    assert [step for step, _ in result.calls] == ["generate", "edit", "judge"]
+    assert result.post == EDITED["c2"].strip()
+    assert (result.hashtags, result.short_post, result.landing_intro) == (HASHTAGS, EDITED_SHORT, EDITED_LANDING)
     assert result.issues == []
-    generate, judge, edit = client.calls
-    assert generate.image_data_url is not None and judge.image_data_url is None and edit.image_data_url is None
-    assert "어색한 문장" in edit.user
+    generate, edit, judge = client.calls
+    assert generate.image_data_url is not None and edit.image_data_url is None and judge.image_data_url is None
+    # 편집은 생성한 다섯 글을, 심사는 편집한 후보만 본다
+    for text in (*CAPTIONS, SHORT_POST, LANDING):
+        assert text in edit.user
+    assert all(text in judge.user for text in EDITED.values()) and all(text not in judge.user for text in CAPTIONS)
+    assert EDITED_SHORT not in judge.user
 
 
-def test_심사는_섞인_순서로_보내고_고른_후보를_편집():
-    captions = [GOOD_CAPTION.replace("계속", word) for word in ("하나", "둘", "셋")]
+def test_심사는_섞인_순서로_A_B_C를_붙임():
     client = ScriptedStructuredClient([
-        draft_text(captions),
-        judge_text([score("c1", total_rest=9, weak=WEAK), score("c2"), score("c3")]),
-        edit_text(EDITED),
+        draft_text(CAPTIONS), _all_edited(), judge_text([score("A", total_rest=9), score("B"), score("C")]),
     ])
-    order = [0, 1, 2]
+    order = ["c1", "c2", "c3"]
     random.Random(7).shuffle(order)
-    generate_post(POST_REQUEST, client, rng=random.Random(7))
-    judge_user, edit_user = client.calls[1].user, client.calls[2].user
-    assert judge_user.index(captions[order[0]]) < judge_user.index(captions[order[1]]) < judge_user.index(captions[order[2]])
-    assert captions[order[0]] in edit_user  # 심사의 c1 = 섞은 순서의 첫 후보
+    result = generate_post(POST_REQUEST, client, rng=random.Random(7))
+    judge_user = client.calls[2].user
+    positions = [judge_user.index(f"### {label}\n```\n{EDITED[cid].strip()}") for label, cid in zip("ABC", order)]
+    assert positions == sorted(positions)
+    assert result.post == EDITED[order[0]].strip()  # 심사의 A = 섞은 순서의 첫 후보
 
 
-def test_편집한_글이_코드_검사에_걸리면_고치기_전_글():
+def test_편집_결과에_없거나_빈_글은_고치기_전_글():
     client = ScriptedStructuredClient([
-        draft_text([GOOD_CAPTION, GOOD_CAPTION + " ", GOOD_CAPTION + "  "]),
-        judge_text([score("c1", total_rest=9, weak=WEAK), score("c2"), score("c3")]),
-        edit_text(EDITED + " 6,000원"),
+        draft_text(CAPTIONS),
+        edit_text({"c1": EDITED["c1"], "c2": "  ", "short": ""}),
+        judge_text([score("A", total_rest=1), score("B", total_rest=9), score("C", total_rest=1)]),
     ])
-    result = generate_post(POST_REQUEST, client, rng=random.Random(0))
-    assert [step for step, _ in result.calls] == ["generate", "judge", "edit"]
-    assert "6,000원" not in result.post and result.issues == []
+    result = generate_post(POST_REQUEST, client, rng=_NoShuffle())
+    assert result.post == CAPTIONS[1].strip()
+    assert (result.short_post, result.landing_intro) == (SHORT_POST, LANDING)
+    assert EDITED["c1"] in client.calls[2].user and CAPTIONS[2] in client.calls[2].user
 
 
-def test_짚은_문장이_없으면_편집하지_않음():
+def test_편집한_글은_150자부터_고치지_않은_글은_200자부터():
+    short_caption = "가" * 160 + " 🧀🔥\n\n본문 둘이에요.\n\n친구를 태그해 주세요 🙌"
+    for edit, expect_length in ((edit_text({"c1": short_caption}), False), (edit_text({}), True)):
+        client = ScriptedStructuredClient([
+            draft_text([short_caption] * 3), edit, judge_text([score("A", total_rest=9), score("B"), score("C")]),
+        ])
+        result = generate_post(POST_REQUEST, client, rng=_NoShuffle())
+        assert (("post", "length") in codes(result.issues)) is expect_length
+
+
+def test_편집한_글의_문제는_되돌리지_않고_알림():
+    edited = EDITED["c1"] + " 6,000원"
     client = ScriptedStructuredClient([
-        draft_text([GOOD_CAPTION, GOOD_CAPTION + " ", GOOD_CAPTION + "  "]),
-        judge_text([score("c1"), score("c2"), score("c3")]),
+        draft_text(CAPTIONS),
+        edit_text({"c1": edited, "short": "꿀떡트럭 떡볶이예요"}),
+        judge_text([score("A", total_rest=9), score("B"), score("C")]),
     ])
-    result = generate_post(POST_REQUEST, client, rng=random.Random(0))
-    assert [step for step, _ in result.calls] == ["generate", "judge"]
+    result = generate_post(POST_REQUEST, client, rng=_NoShuffle())
+    assert result.post == edited.strip() and result.short_post == "꿀떡트럭 떡볶이예요"
+    assert {("post", "price_in_body"), ("short_post", "store_or_place_in_body")} <= set(codes(result.issues))
 
 
-def test_통과한_후보가_하나여도_사실_심사를_위해_심사함():
-    client = ScriptedStructuredClient([draft_text([GOOD_CAPTION, "짧은 글", "짧은 글 둘"]), judge_text([score("c1")])])
+def test_후보가_하나여도_편집과_사실_심사를_함():
+    client = ScriptedStructuredClient([draft_text([GOOD_CAPTION]), edit_text({}), judge_text([score("A")])])
     result = generate_post(POST_REQUEST, client)
-    assert [step for step, _ in result.calls] == ["generate", "judge"]
-    assert GOOD_CAPTION in client.calls[1].user and "짧은 글" not in client.calls[1].user
+    assert [step for step, _ in result.calls] == ["generate", "edit", "judge"]
+    assert "아래 게시글 1개," in client.calls[1].user and "### B" not in client.calls[2].user
     assert result.post == GOOD_CAPTION.strip() and result.issues == []
 
 
-def test_후보가_하나인데_사실_탈락이면_알림():
+def test_고른_후보가_사실_탈락이면_알림():
     client = ScriptedStructuredClient([
-        draft_text([GOOD_CAPTION, "짧은 글", "짧은 글 둘"]),
-        judge_text([score("c1", fact_pass=False, issues=["없는 재료"])]),
+        draft_text(CAPTIONS), _all_edited(),
+        judge_text([score("A", fact_pass=False, issues=["없는 재료"]), score("B", fact_pass=False), score("C", fact_pass=False)]),
     ])
-    assert ("post", "fact_check_failed") in codes(generate_post(POST_REQUEST, client).issues)
+    result = generate_post(POST_REQUEST, client, rng=_NoShuffle())
+    assert codes(result.issues) == [("post", "fact_check_failed")]
+    assert all("없는 재료" not in issue.message for issue in result.issues)
 
 
 def test_이미지_사실_검사에_문제가_있으면_알림():
     read = {"lettering": [], "appeals": [], "fact_check": ["간판에 없는 할인 문구"]}
     client = ScriptedStructuredClient([
-        draft_text([GOOD_CAPTION, GOOD_CAPTION + " ", GOOD_CAPTION + "  "], input_read=read),
-        judge_text([score("c1"), score("c2"), score("c3")]),
+        draft_text(CAPTIONS, input_read=read), _all_edited(), judge_text([score("A"), score("B"), score("C")]),
     ])
-    result = generate_post(POST_REQUEST, client, rng=random.Random(0))
+    result = generate_post(POST_REQUEST, client, rng=_NoShuffle())
     assert codes(result.issues) == [("image", "image_unsupported_claim")]
     assert all("할인" not in issue.message for issue in result.issues)
 
 
 def test_이미지_사실_검사가_빈_문자열뿐이면_문제없음():
     read = {"lettering": [], "appeals": [], "fact_check": ["", " "]}
-    client = ScriptedStructuredClient([draft_text([GOOD_CAPTION, "짧은 글", "짧은 글 둘"], input_read=read),
-                                       judge_text([score("c1")])])
-    assert generate_post(POST_REQUEST, client).issues == []
+    client = ScriptedStructuredClient([draft_text(CAPTIONS, input_read=read), _all_edited(),
+                                       judge_text([score("A"), score("B"), score("C")])])
+    assert generate_post(POST_REQUEST, client, rng=_NoShuffle()).issues == []
 
 
-def test_모든_후보가_사실_탈락이면_편집해도_알림():
-    client = ScriptedStructuredClient([
-        draft_text([GOOD_CAPTION, GOOD_CAPTION + " ", GOOD_CAPTION + "  "]),
-        judge_text([score("c1", fact_pass=False, issues=["a"], weak=WEAK),
-                    score("c2", fact_pass=False, issues=["a", "b"]), score("c3", fact_pass=False, issues=["a", "b"])]),
-        edit_text(EDITED),
-    ])
-    result = generate_post(POST_REQUEST, client, rng=random.Random(0))
-    assert [step for step, _ in result.calls] == ["generate", "judge", "edit"]
-    assert result.post == EDITED.strip()  # 편집은 코드 검사를 통과해 반영됐지만
-    assert codes(result.issues) == [("post", "fact_check_failed")]  # 사실 탈락은 남는다
-
-
-def test_모두_탈락이면_문제가_가장_적은_후보끼리_심사하고_문제를_알림():
-    worse = GOOD_CAPTION.replace("좋아요", "좋더라고요") + " 오늘"  # 문제 2개
-    bad1 = GOOD_CAPTION + " 오늘"  # 문제 1개
-    bad2 = GOOD_CAPTION.replace("좋아요", "좋더라고요")  # 문제 1개
-    client = ScriptedStructuredClient([draft_text([worse, bad1, bad2]), judge_text([score("c1"), score("c2")])])
-    result = generate_post(POST_REQUEST, client, rng=random.Random(0))
-    assert "c3" not in client.calls[1].user and worse not in client.calls[1].user
-    assert result.issues and result.post in (bad1.strip(), bad2.strip())
-
-
-def test_심사가_모르는_id만_주면_invalid_output():
-    client = ScriptedStructuredClient([
-        draft_text([GOOD_CAPTION, GOOD_CAPTION + " ", GOOD_CAPTION + "  "]),
-        judge_text([score("x9")]),
-    ])
+def test_심사가_모르는_이름만_주면_invalid_output():
+    client = ScriptedStructuredClient([draft_text(CAPTIONS), _all_edited(), judge_text([score("c1")])])
     with pytest.raises(AdGenerationError) as caught:
         generate_post(POST_REQUEST, client)
     assert caught.value.kind == "invalid_output"
@@ -343,8 +419,15 @@ def test_후보가_없으면_invalid_output():
     assert caught.value.kind == "invalid_output"
 
 
+def test_깨진_편집_결과는_invalid_output():
+    client = ScriptedStructuredClient([draft_text(CAPTIONS), '{"edits": [{"id": "c1"}]}'])
+    with pytest.raises(AdGenerationError) as caught:
+        generate_post(POST_REQUEST, client)
+    assert caught.value.kind == "invalid_output"
+
+
 def test_짧은_게시글_랜딩_문제도_알림():
-    client = ScriptedStructuredClient([draft_text([GOOD_CAPTION, "짧음", "짧음"], short_post="최고 " * 30),
-                                       judge_text([score("c1")])])
-    result = generate_post(POST_REQUEST, client)
+    client = ScriptedStructuredClient([draft_text(CAPTIONS), edit_text({"short": "최고 " * 30}),
+                                       judge_text([score("A"), score("B"), score("C")])])
+    result = generate_post(POST_REQUEST, client, rng=_NoShuffle())
     assert ("short_post", "too_long") in codes(result.issues)

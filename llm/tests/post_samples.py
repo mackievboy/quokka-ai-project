@@ -24,7 +24,7 @@ POST_DATA = {
 }
 POST_REQUEST = PostRequest.model_validate(POST_DATA)
 
-# 코드 검사를 통과하는 긴 게시글 (본문 2문단 + 친구 태그 줄, 이모지 3개, 240~400자)
+# 코드 검사를 통과하는 긴 게시글 (본문 2문단 + 친구 태그 줄, 이모지 3개, 200~300자)
 GOOD_CAPTION = (
     "매콤한 불닭 양념이 혀끝을 톡 쏘고 나면 고소한 치즈가 그 매운맛을 부드럽게 감싸 줘요 🧀 "
     "말랑하고 쫄깃한 쌀떡이라 양념이 겉돌지 않고 한 번에 어우러져요. "
@@ -60,22 +60,25 @@ def draft_text(captions: list[str] | None = None, **changes: object) -> str:
     return json.dumps(data, ensure_ascii=False)
 
 
-def score(cid: str, *, fact_pass: bool = True, natural: int = 8, total_rest: int = 8, weak: list | None = None,
-          issues: list | None = None) -> dict:
+def score(cid: str, *, fact_pass: bool = True, connect: int = 8, natural: int = 8, total_rest: int = 8,
+          weak: list | None = None, issues: list | None = None) -> dict:
+    """심사 점수 하나. connect·natural 말고 네 점수(opening, concrete, unity, taste)는 total_rest."""
     return {
-        "id": cid, "fact_pass": fact_pass, "fact_issues": issues or [], "unique": total_rest, "sensory": total_rest,
-        "density": total_rest, "flow": total_rest, "natural": natural, "conversion": total_rest, "reason": "",
+        "id": cid, "fact_pass": fact_pass, "fact_issues": issues or [], "connect": connect, "opening": total_rest,
+        "concrete": total_rest, "unity": total_rest, "taste": total_rest, "natural": natural, "reason": "",
         "weak_points": weak or [],
     }
 
 
-def judge_text(scores: list[dict], best: str = "c1") -> str:
+def judge_text(scores: list[dict], best: str = "A") -> str:
     return json.dumps({"scores": scores, "best": best, "best_reason": ""}, ensure_ascii=False)
 
 
-def edit_text(caption: str) -> str:
-    return json.dumps({"changes": [{"before": "a", "after": "b", "why": "어색한 말"}], "kept": [], "caption": caption},
-                      ensure_ascii=False)
+def edit_text(captions: dict[str, str]) -> str:
+    """편집 결과 (글 id → 고친 글). 넣은 순서대로 돌려준다."""
+    edits = [{"id": tid, "changes": [{"before": "a", "after": "b", "why": "찾음: 어색한 말"}], "kept": [], "caption": text}
+             for tid, text in captions.items()]
+    return json.dumps({"edits": edits}, ensure_ascii=False)
 
 
 def post_data(**changes: object) -> dict:

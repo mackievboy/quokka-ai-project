@@ -27,10 +27,12 @@ def check_brief(request: BriefRequest, draft: BriefDraft) -> list[Issue]:
         add("mood.ko", "empty", "mood.ko 칸이 비어 있습니다")
     if has_mood and not (draft.mood.en or "").strip():
         add("mood.en", "empty", "mood.en 칸이 비어 있습니다")
-    for name in ("unique", "owner_appeals", "food_appeals", "visual_appeals"):
+    for name in ("unique", "owner_appeals", "food_appeals", "visual_appeals", "owner_notes"):
         for index, item in enumerate(getattr(draft, name)):
             if not item.text.strip():
                 add(f"{name}[{index}].text", "empty", f"{name} 항목이 비어 있습니다")
+    if draft.how_to_eat is not None and not draft.how_to_eat.text.strip():
+        add("how_to_eat.text", "empty", "how_to_eat 칸이 비어 있습니다")
 
     # 개수
     for name, limit in (
@@ -74,6 +76,11 @@ def check_brief(request: BriefRequest, draft: BriefDraft) -> list[Issue]:
     for index, item in enumerate(draft.visual_appeals):
         texts[f"visual_appeals[{index}].text"] = item.text
         texts[f"visual_appeals[{index}].shows"] = item.shows
+    # 먹는 법·사장님 이야기도 게시글에 들어가므로 같은 사실 규칙으로 본다
+    if draft.how_to_eat is not None:
+        texts["how_to_eat.text"] = draft.how_to_eat.text
+    for index, note in enumerate(draft.owner_notes):
+        texts[f"owner_notes[{index}].text"] = note.text
     for field, text in texts.items():
         for word in schemas.BANNED_WORDS + schemas.COMPARISON_WORDS:
             if word in text:

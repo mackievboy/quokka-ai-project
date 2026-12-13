@@ -1,4 +1,4 @@
-아래 기획서와 SNS 광고로 인스타그램 게시글 후보 3개, 짧은 게시글, 랜딩페이지 소개 글, 해시태그를 써라.
+아래 기획서, 사장님 이야기, SNS 광고로 인스타그램 게시글 후보 3개, 짧은 게시글, 랜딩페이지 소개 글, 해시태그를 써라.
 
 ## 기획서 (우리가 디자인 팀에 준 것)
 가게 이름: $store_name
@@ -12,7 +12,7 @@ $brief_unique
 $brief_owner
 음식 이해로 찾은 매력:
 $brief_food
-중심 매력: $brief_hero
+중심 매력: $brief_hero$brief_how_to_eat
 전체 메뉴:
 $menus
 장소: $place
@@ -20,6 +20,9 @@ $menus
 분위기: $mood
 맛에서 나온 느낌: $brief_mood
 프로모션: $promotion
+
+## 사장님 이야기 (사장님이 쓴 말)
+$owner_notes
 
 ## SNS 광고 (디자인 팀 결과)
 큰 글자: $sns_copy

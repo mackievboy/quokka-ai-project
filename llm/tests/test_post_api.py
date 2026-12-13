@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from app.main import app, get_structured_client, get_structured_client_factory
 from tests.fakes import FakeStructuredClient, ScriptedStructuredClient
 from tests.post_samples import (
-    GOOD_CAPTION, HASHTAGS, LANDING, POST_DATA, SHORT_POST, draft_text, judge_text, post_data, score,
+    GOOD_CAPTION, HASHTAGS, LANDING, POST_DATA, SHORT_POST, draft_text, edit_text, judge_text, post_data, score,
 )
 
 api = TestClient(app)
@@ -33,7 +33,7 @@ def use(fake):
 
 
 def test_필요한_칸만_돌려줌():
-    use(ScriptedStructuredClient([draft_text([GOOD_CAPTION, "짧음", "짧음"]), judge_text([score("c1")])]))
+    use(ScriptedStructuredClient([draft_text([GOOD_CAPTION]), edit_text({}), judge_text([score("A")])]))
     response = api.post("/post", json=POST_DATA)
     assert response.status_code == 200
     body = response.json()
@@ -41,7 +41,7 @@ def test_필요한_칸만_돌려줌():
     assert (body["post"], body["short_post"], body["hashtags"], body["landing_intro"]) == (
         GOOD_CAPTION.strip(), SHORT_POST, HASHTAGS, LANDING)
     assert body["issues"] == []
-    assert [m["step"] for m in body["meta"]] == ["generate", "judge"]
+    assert [m["step"] for m in body["meta"]] == ["generate", "edit", "judge"]
     assert body["meta"][0] == {"step": "generate", "model": "fake", "elapsed_seconds": body["meta"][0]["elapsed_seconds"],
                                "input_tokens": 10, "output_tokens": 5}
     # 우리만 쓰는 칸은 내보내지 않는다
@@ -53,8 +53,9 @@ def test_사실_문제는_issues로_알리고_모델_원문은_내보내지_않�
     secret = "간판에 없는 할인 문구를 엔진이 넣음"
     judge_secret = "없는 재료를 말함"
     use(ScriptedStructuredClient([
-        draft_text([GOOD_CAPTION, "짧음", "짧음"], input_read={"lettering": [], "appeals": [], "fact_check": [secret]}),
-        judge_text([score("c1", fact_pass=False, issues=[judge_secret])]),
+        draft_text([GOOD_CAPTION], input_read={"lettering": [], "appeals": [], "fact_check": [secret]}),
+        edit_text({}),
+        judge_text([score("A", fact_pass=False, issues=[judge_secret])]),
     ]))
     response = api.post("/post", json=POST_DATA)
     assert response.status_code == 200

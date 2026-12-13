@@ -14,8 +14,8 @@ import httpx2
 import pytest
 
 from app.generators.ad_copy import FEATURED_PRICE_NONE, AdGenerationError, OpenAIStructuredClient, StructuredPrompts
-from app.generators.prompt import BRIEF_MOOD_NONE, build_brief, generate_brief, render_brief_prompts
-from app.schemas import BRIEF_VERSION, Brief, BriefDraft, BriefRequest
+from app.generators.prompt import BRIEF_INTRO_NONE, BRIEF_MOOD_NONE, build_brief, generate_brief, render_brief_prompts
+from app.schemas import BRIEF_VERSION, STORE_INTRO_MAX, AdRequest, Brief, BriefDraft, BriefRequest
 from app.validators.brief import check_brief
 from tests.fakes import SAMPLE_BRIEF_DRAFT, FakeStructuredClient
 from tests.helpers import REQUEST_DATA, edited
@@ -43,6 +43,28 @@ def test_프롬프트에_넣는_입력():
     for text in ("꿀떡트럭", "분식", "- 치즈 듬뿍 불닭 떡볶이 | 6,000원", "- 어묵 | 무료", "국내산 쌀떡", "분위기: 아늑한"):
         assert text in prompts.user
     assert "$" not in prompts.user
+
+
+def test_한_줄_소개는_선택():
+    # 없으면 "없음", 있으면 그대로 (줄바꿈은 한 칸으로)
+    assert f"한 줄 소개: {BRIEF_INTRO_NONE}" in render_brief_prompts(REQUEST).user
+    request = BriefRequest.model_validate(edited(lambda d: d["store"].update(intro="망원에서\n떡볶이 끓이는 트럭이에요.")))
+    assert "한 줄 소개: 망원에서 떡볶이 끓이는 트럭이에요." in render_brief_prompts(request).user
+    # 빈 글은 입력하지 않은 것으로 본다
+    request = BriefRequest.model_validate(edited(lambda d: d["store"].update(intro="   ")))
+    assert request.store.intro is None
+
+
+def test_한_줄_소개_길이_제한():
+    with pytest.raises(ValueError):
+        BriefRequest.model_validate(edited(lambda d: d["store"].update(intro="가" * (STORE_INTRO_MAX + 1))))
+    BriefRequest.model_validate(edited(lambda d: d["store"].update(intro="가" * STORE_INTRO_MAX)))
+
+
+def test_generate는_한_줄_소개를_받지_않음():
+    # /generate 입력(AdRequest)은 그대로: 모르는 칸은 거부한다
+    with pytest.raises(ValueError):
+        AdRequest.model_validate(edited(lambda d: d["store"].update(intro="망원 떡볶이 트럭")))
 
 
 def test_장소_시간_프로모션은_LLM에_넣지_않음():
@@ -76,7 +98,7 @@ def test_기획서_조립():
     brief = build_brief(REQUEST, DRAFT)
     data = json.loads(brief.model_dump_json())
     assert data["brief_version"] == BRIEF_VERSION
-    assert data["store"] == {"name": "꿀떡트럭", "category": "분식"}
+    assert data["store"] == {"name": "꿀떡트럭", "category": "분식", "intro": None}
     assert data["featured_menu"] == {"name": "치즈 듬뿍 불닭 떡볶이", "price": 6000}
     assert data["today"] == {
         "place": "망원한강공원 주차장 입구",
@@ -92,9 +114,9 @@ def test_기획서_조립():
     assert data["mood"] == {"input": "아늑한", **SAMPLE_BRIEF_DRAFT["mood"]}
     # LLM이 쓴 칸은 그대로 옮긴다 (unique → unique_features)
     assert data["unique_features"] == SAMPLE_BRIEF_DRAFT["unique"]
-    for key in ("product", "owner_appeals", "food_appeals", "hero_appeal", "visual_appeals"):
+    for key in ("product", "owner_appeals", "food_appeals", "hero_appeal", "visual_appeals", "how_to_eat", "owner_notes"):
         assert data[key] == SAMPLE_BRIEF_DRAFT[key]
-    assert len(data["fact_rules"]) == 5 and len(data["creative_rules"]) == 3
+    assert len(data["fact_rules"]) == 6 and len(data["creative_rules"]) == 3
     assert all(rule.strip() for rule in data["fact_rules"] + data["creative_rules"])
 
 
@@ -102,8 +124,19 @@ def test_기획서_칸_순서():
     # 이미지 담당에게 보낸 기획서 JSON과 같은 순서
     assert list(Brief.model_fields) == [
         "brief_version", "store", "featured_menu", "today", "product", "unique_features", "hero_appeal",
-        "owner_appeals", "food_appeals", "visual_appeals", "menu_board", "mood", "fact_rules", "creative_rules",
+        "owner_appeals", "food_appeals", "visual_appeals", "how_to_eat", "owner_notes", "menu_board", "mood",
+        "fact_rules", "creative_rules",
     ]
+
+
+def test_한_줄_소개_먹는_법_사장님_이야기를_옮김():
+    request = BriefRequest.model_validate(edited(lambda d: d["store"].update(intro="망원 떡볶이 트럭이에요.")))
+    note = {"kind": "먹는 때", "text": "추운 날 저녁에 많이 찾으세요."}
+    brief = build_brief(request, draft(how_to_eat=None, owner_notes=[note]))
+    data = json.loads(brief.model_dump_json())
+    assert data["store"]["intro"] == "망원 떡볶이 트럭이에요."
+    assert data["how_to_eat"] is None
+    assert data["owner_notes"] == [note]
 
 
 def test_프로모션_분위기가_없으면_null():
@@ -124,8 +157,8 @@ def test_분위기_입력은_그대로_보존():
     assert (brief.mood.ko, brief.mood.en) == ("세련되고 고급스러운", "elegant, luxurious")
 
 
-def test_기획서판_v6w():
-    assert BRIEF_VERSION == "v6w"
+def test_기획서판_v6z6():
+    assert BRIEF_VERSION == "v6z6"
 
 
 def test_창작_규칙과_프롬프트에_원본_보존_지시가_없음():
@@ -178,6 +211,30 @@ def test_0원_메뉴가_있으면_무료는_허용():
 def test_빈_칸():
     found = codes(check_brief(REQUEST, draft(product=" ", mood={"ko": "", "en": "cozy"})))
     assert ("product", "empty") in found and ("mood.ko", "empty") in found
+
+
+def test_먹는_법_사장님_이야기_빈_칸():
+    found = codes(check_brief(REQUEST, draft(
+        how_to_eat={"text": " ", "basis": "음식 이해"}, owner_notes=[{"kind": "숫자", "text": ""}],
+    )))
+    assert found == [("owner_notes[0].text", "empty"), ("how_to_eat.text", "empty")]
+
+
+def test_먹는_법_사장님_이야기도_사실_규칙으로_봄():
+    found = codes(check_brief(REQUEST, draft(
+        how_to_eat={"text": "최고의 방법은 치즈를 감아 먹는 것", "basis": "음식 이해"},
+        owner_notes=[{"kind": "새 소식", "text": "이번 주는 5,000원에 1+1이에요."}],
+    )))
+    assert ("how_to_eat.text", "exaggeration") in found
+    assert ("owner_notes[0].text", "price_mismatch") in found
+    assert ("owner_notes[0].text", "unsupported_promotion") in found
+
+
+def test_먹는_법_사장님_이야기_종류와_근거는_정해진_값만():
+    with pytest.raises(ValueError):
+        draft(owner_notes=[{"kind": "가격", "text": "6천원"}])
+    with pytest.raises(ValueError):
+        draft(how_to_eat={"text": "치즈를 감아 먹는다.", "basis": "메뉴판"})
 
 
 def test_분위기_입력이_있는데_null이면_빈_칸():
