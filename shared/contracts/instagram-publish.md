@@ -90,16 +90,20 @@
 
 | 경로 | LLM 쪽 상한 | Backend 호출 timeout | 사이 프록시 timeout | 자동 재전송 |
 |---|---|---|---|---|
-| `/prepare` | 받은 때부터 960초와 `deadline_at` 중 이른 쪽. 새 Meta 요청은 끝 60초 전까지만 | 1,020초 (= `deadline_at` + 60초, 초기 검증값) | 1,020초보다 길게 | **끔** |
-| `/publish` | 150초 | 180초 (초기 검증값) | 180초보다 길게 (제안) | **끔** |
-| `/reconcile` | Meta 요청 1번 (연결 10초·읽기 60초) | 180초 | 180초보다 길게 (제안) | 켜도 됨 |
-| `/limit` | Meta 요청 1번 (연결 10초·읽기 60초) | 180초 | 180초보다 길게 (제안) | 켜도 됨 |
+| `/prepare` | 받은 때부터 960초와 `deadline_at` 중 이른 쪽. 새 Meta 요청은 끝 60초 전까지만 | 1,020초 (= `deadline_at` + 60초, 초기 검증값) | 1,020초보다 길게. 격리 시험값 1,050초 | **끔** |
+| `/publish` | 150초 | 180초 (초기 검증값) | 180초보다 길게. 격리 시험값 210초 | **끔** |
+| `/reconcile` | Meta 요청 1번 (연결 10초·읽기 60초) | 180초 | 180초보다 길게. 격리 시험값 210초 | 켜도 됨 |
+| `/limit` | Meta 요청 1번 (연결 10초·읽기 60초) | 180초 | 180초보다 길게. 격리 시험값 210초 | 켜도 됨 |
 
 - 자동 재전송을 끈다는 것은, `/prepare`·`/publish`에서 연결 끊김·timeout·5xx·프록시 오류 등 어떤 경우에도 프록시와 Backend HTTP 클라이언트가 같은 요청을 다시 보내지 않는다는 뜻이다.
 - 다시 부를지는 Backend가 정한다.
   - `/prepare`: 6절의 "자동 1번 다시 준비"에 해당할 때만 새 `prepare_call_id`로 부른다.
   - `/publish`: 다시 부르지 않는다. Backend 쪽 timeout이나 해석할 수 없는 응답은 `unknown`으로 두고 `/reconcile`로 확인한다.
 - 1,020초·180초는 초기 검증값이며 실측한 뒤 조정한다.
+- Infra 격리 시험 (2026-12-14, 개발 VM과 같은 NGINX 1.30.8 + #73 Backend 어댑터, 실제 Meta 호출 없음. [결과](https://github.com/mackievboy/quokka-ai-project/pull/76#issuecomment-7687578427))
+  - 프록시 timeout을 위 "격리 시험값"으로 두고 `nginx -t`가 통과했다. `/reconcile`·`/limit`은 격리 HTTPS에서 200을 받았다.
+  - 자동 재전송을 끈 상태에서, LLM 쪽이 요청을 받은 뒤 연결 끊김·읽기 timeout·503을 내도 `/prepare`·`/publish` 모두 LLM 호출은 1번이었고 Backend는 결과 불명으로 처리했다. 재전송을 켠 비교 시험에서는 2번이었다.
+  - 격리 시험값은 개발 경로를 연결한 뒤 실제 설정에서 다시 확인하고 정한다(8절 ④).
 
 ## 2. 준비 (`POST /instagram/prepare`)
 
@@ -290,4 +294,13 @@ code별 뜻은 6절 표를 본다.
 | ① | 2.4의 시계 오차 허용 폭과 서버 시계 맞춤 | Backend·Infra |
 | ② | 3.3의 `media_publish_sent: false` 4xx를 "이번 호출 미전송"으로 받을 code 목록, 미전송·거절 상태 이름과 전이 | Backend |
 | ③ | 계약 버전 표기(제안: v1)와 바꿀 때의 하위 호환 규칙 | Backend |
-| ④ | 1.5의 프록시 timeout·자동 재전송 설정 실측, 두 서버 시계 편차 | Infra (확인 중) |
+| ④ | 1.5의 프록시 timeout·자동 재전송 설정 실측, 두 서버 시계 편차 | Infra |
+
+④ 지금 상태 (2026-12-14, Infra [격리 시험](https://github.com/mackievboy/quokka-ai-project/pull/76#issuecomment-7687578427)·[시계 점검](https://github.com/mackievboy/quokka-ai-project/pull/76#issuecomment-7687706851))
+
+- 끝남: 격리 환경에서 프록시 timeout 값과 자동 재전송을 끈 동작을 확인했다(1.5).
+- 아직: 공유 개발 HTTPS에 `/instagram/*` 경로가 연결되어 있지 않다(`/health` 200, `/instagram/limit` 404). 실제 설정의 timeout·재전송은 연결한 뒤 확인한다.
+- 시계: Backend 개발 VM은 NTP 동기화 상태다(점검 때 오차 상한 추정 약 1.17ms). #76 LLM이 공유 개발 환경에 배포되지 않아 Backend–LLM 서버 간 편차는 아직 재지 않았다.
+- #76 개발 배포 뒤 할 일
+  1. Backend 호출 주체와 #76 LLM 배포 호스트를 확인한다. 같은 VM이면 호스트 시계 공유를 확인하고, 다른 호스트면 양쪽 NTP 상태·참조 소스·오차를 같은 시간대에 반복해 재서 편차를 적는다.
+  2. 잰 값으로 Backend와 허용 폭(①)을 정하고, #73 `clock_policy`가 `deadline_at`과 `execution_finished_at`을 맞게 비교하는지 시험한다: 마감 이내·초과, 시계 동기화가 불확실한 경우, 승인된 정책이 없을 때 준비 응답을 거부하는지.
