@@ -84,3 +84,36 @@ window_seconds=0도 기존처럼 거부한다. 통과 편의를 위해 임의 �
 2026-12-14 후속: 서비스 토큰 공급 대기도 기존 `_call` 전체 timeout 안에 포함했다.
 토큰 공급 중 timeout·취소는 HTTP를 보내지 않고 안전한 오류/취소로 끝난다. 공개 API나
 새 미전송 상태로 변환하지 않으며 게시의 기존 unknown/자동 재전송 차단 정책은 유지한다.
+
+## #85 개발 VM 연결과 점검
+
+Backend 컨테이너를 Infra가 준비한 `quokka-llm-dev-clients`에 연결한다.
+컨테이너에 다음 값을 주입하고 CA는 읽기 전용으로 마운트한다.
+
+| 환경변수 | 값 |
+|---|---|
+| `SNS_LLM_ORIGIN` | `https://quokka-llm-dev-proxy:8443/` |
+| `SNS_LLM_CA_FILE` | 컨테이너 안의 CA 절대 경로. 예를 들어 `/run/secrets/quokka-llm-ca.crt` |
+| `LLM_SERVICE_TOKEN` | Infra가 관리하는 비공개 환경 파일의 동일 이름 값 |
+
+`load_sns_http_connection().adapter(...)`에 기존 준비 요청 공급자, 요청·응답
+검증기 및 영속 호출 ID 예약 함수를 전달한다. 기본은 프로세스 환경을 읽는다.
+로컬/운영 점검에서는 비공개 환경 파일을 `--env-file`로 명시할 수 있고 프로세스 값이
+우선한다. 토큰을 교체할 때는 진행 중인 호출을 확인한 뒤 두 서비스에 같은 값을 새로
+주입하고, 새 프로세스에서 점검을 실행한다.
+
+Backend 전체 호출 제한은 `/prepare` 1,020초, `/publish`·`/reconcile`·
+`/limit` 180초다. 프록시 제한은 각각 1,050초와 210초다. TLS는 마운트한
+CA와 호스트명을 확인하고 HTTP 전송 자동 재시도는 0회로 고정한다.
+
+Meta 설정을 비워 둔 상태에서 Backend 이미지의 `/app` 또는 소스의 `backend/`에서
+다음을 실행한다.
+
+```sh
+python -m app.services.sns_http_runtime
+```
+
+성공 조건은 `GET /health` 200,
+무토큰 `GET /instagram/limit` 401 `UNAUTHORIZED`, 인증된 `GET /instagram/limit`
+503 `SERVICE_UNAVAILABLE`다. 점검은 세 상태만 출력하고, 준비·게시 요청을 발행하지
+않는다. 실제 준비의 시계 정책과 승인 검증은 기존 런타임 조립 조건을 따른다.

@@ -63,6 +63,7 @@ class SNSHTTPTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.url.path, '/instagram/publish')
             self.assertEqual(request.method, 'POST')
             self.assertEqual(request.headers['authorization'], 'Bearer '+'x'*32)
+            self.assertEqual(request.extensions['timeout']['read'], 180)
             self.assertEqual(json.loads(request.content), claim.authorization())
             return httpx.Response(200, json={**claim.authorization(), 'result':'published', 'media_id':'789'})
         result = await self.adapter(handler).publish(claim)
@@ -174,6 +175,7 @@ class SNSHTTPTests(unittest.IsolatedAsyncioTestCase):
         def reserved_response(request):
             sent = json.loads(request.content)
             self.assertEqual(sent['prepare_call_id'], str(reserved))
+            self.assertEqual(request.extensions['timeout']['read'], 1020)
             requests.append(request)
             return httpx.Response(200,json=sent)
         bound = self.adapter(reserved_response, prepare_source=source,

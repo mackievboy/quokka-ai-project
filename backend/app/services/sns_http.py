@@ -1,6 +1,7 @@
 """Opt-in #76 HTTP consumer. No router, credential issuance or automatic retry."""
 import asyncio
 from http.cookiejar import CookieJar
+import ssl
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -13,6 +14,59 @@ from app.services.sns_publication import (
 )
 
 
+def sns_origin(origin):
+    try:
+        require(type(origin) is str and not any(ord(c) <= 32 or ord(c) >= 127 for c in origin)
+                and not any(c in origin for c in '\\?#'), 'INVALID_PUBLICATION_CONFIGURATION')
+        parsed = urlsplit(origin)
+        require(parsed.scheme == 'https' and bool(parsed.hostname)
+                and parsed.username is None and parsed.password is None
+                and parsed.path in ('', '/')
+                and (parsed.port is None or 1 <= parsed.port <= 65535),
+                'INVALID_PUBLICATION_CONFIGURATION')
+        httpx.URL(origin)
+    except (ValueError, httpx.InvalidURL):
+        raise PublicationError('INVALID_PUBLICATION_CONFIGURATION') from None
+    return origin.rstrip('/')
+
+
+def service_token(token):
+    require(type(token) is str and 32 <= len(token) <= 8192
+            and all(32 < ord(c) < 127 for c in token), 'SNS_SERVICE_AUTH_UNAVAILABLE')
+    return token
+
+
+def sns_http_client(timeout, ssl_context=None, transport=None):
+    require(ssl_context is None or (isinstance(ssl_context, ssl.SSLContext)
+            and ssl_context.check_hostname and ssl_context.verify_mode == ssl.CERT_REQUIRED),
+            'INVALID_PUBLICATION_CONFIGURATION')
+    verify = True if ssl_context is None else ssl_context
+    limits = httpx.Limits(max_connections=1, max_keepalive_connections=0)
+    if transport is None:
+        transport = httpx.AsyncHTTPTransport(verify=verify, trust_env=False, retries=0, limits=limits)
+    client = httpx.AsyncClient(
+        transport=transport, trust_env=False, follow_redirects=False,
+        cookies=CookieJar(policy=_NoCookies()), timeout=timeout, limits=limits,
+    )
+    _protect_http_logs()
+    return client
+
+
+async def sns_json_response(response, limit_bytes):
+    require(len(response.headers.get_list('content-type')) == 1
+            and response.headers['content-type'].split(';')[0].strip().lower()
+            == 'application/json', 'SNS_HTTP_RESULT_UNKNOWN')
+    require(response.headers.get('content-encoding', 'identity') == 'identity',
+            'SNS_HTTP_RESULT_UNKNOWN')
+    data = bytearray()
+    async for chunk in response.aiter_raw():
+        require(len(data) + len(chunk) <= limit_bytes, 'SNS_HTTP_RESULT_UNKNOWN')
+        data.extend(chunk)
+    result = _json(data)
+    require(type(result) is dict, 'SNS_HTTP_RESULT_UNKNOWN')
+    return result
+
+
 class SNSHTTPAdapter:
     """Server-configured destination and async service-token supplier only.
 
@@ -23,13 +77,9 @@ class SNSHTTPAdapter:
 
     def __init__(self, origin, *, token_provider, prepare_source,
                  validate_prepare_request, decode_prepare_response,
-                 max_response_bytes=65536, transport=None, reserve_prepare_call=None):
-        parsed = urlsplit(origin)
-        require(parsed.scheme == 'https' and bool(parsed.hostname)
-                and parsed.username is None and parsed.password is None
-                and parsed.path in ('', '/') and '?' not in origin and '#' not in origin
-                and not any(ord(c) <= 32 or ord(c) == 127 for c in origin),
-                'INVALID_PUBLICATION_CONFIGURATION')
+                 max_response_bytes=65536, transport=None, reserve_prepare_call=None,
+                 ssl_context=None):
+        self.origin = sns_origin(origin)
         require(all(callable(v) for v in (token_provider, prepare_source,
                     validate_prepare_request, decode_prepare_response)),
                 'INVALID_PUBLICATION_CONFIGURATION')
@@ -37,13 +87,13 @@ class SNSHTTPAdapter:
                 'INVALID_PUBLICATION_CONFIGURATION')
         require(type(max_response_bytes) is int and 0 < max_response_bytes <= 1048576,
                 'INVALID_PUBLICATION_CONFIGURATION')
-        self.origin = origin.rstrip('/')
         self.token_provider = token_provider
         self.prepare_source = prepare_source
         self.validate_request = validate_prepare_request
         self.decode_response = decode_prepare_response
         self.limit_bytes = max_response_bytes
         self.transport = transport
+        self.ssl_context = ssl_context
         self.reserve_prepare_call = reserve_prepare_call
 
     async def _call(self, path, payload=None, *, timeout=180):
@@ -52,36 +102,16 @@ class SNSHTTPAdapter:
             async with asyncio.timeout(timeout):
                 # Token/Secret supply is part of the same total call budget.
                 # It may block or be cancelled before any HTTP request exists.
-                token = await self.token_provider()
-                require(type(token) is str and 32 <= len(token) <= 8192
-                        and token.isascii() and all(32 < ord(c) < 127 for c in token),
-                        'SNS_SERVICE_AUTH_UNAVAILABLE')
+                token = service_token(await self.token_provider())
                 body = canonical(payload) if payload is not None else None
-                async with httpx.AsyncClient(
-                    transport=self.transport, trust_env=False, follow_redirects=False,
-                    cookies=CookieJar(policy=_NoCookies()), timeout=timeout,
-                    limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
-                ) as client:
-                    _protect_http_logs()
+                async with sns_http_client(timeout, self.ssl_context, self.transport) as client:
                     async with client.stream('GET' if payload is None else 'POST',
                             self.origin + path, content=body,
                             headers={'Authorization': 'Bearer ' + token,
                                      'Content-Type': 'application/json',
                                      'Accept': 'application/json', 'Accept-Encoding': 'identity'}) as response:
                         require(response.status_code == 200, 'SNS_HTTP_RESULT_UNKNOWN')
-                        require(len(response.headers.get_list('content-type')) == 1
-                                and response.headers['content-type'].split(';')[0].strip().lower()
-                                == 'application/json', 'SNS_HTTP_RESULT_UNKNOWN')
-                        require(response.headers.get('content-encoding', 'identity') == 'identity',
-                                'SNS_HTTP_RESULT_UNKNOWN')
-                        data = bytearray()
-                        async for chunk in response.aiter_raw():
-                            require(len(data) + len(chunk) <= self.limit_bytes,
-                                    'SNS_HTTP_RESULT_UNKNOWN')
-                            data.extend(chunk)
-                        result = _json(data)
-                        require(type(result) is dict, 'SNS_HTTP_RESULT_UNKNOWN')
-                        return result
+                        return await sns_json_response(response, self.limit_bytes)
         except asyncio.CancelledError:
             raise
         except PublicationError:
