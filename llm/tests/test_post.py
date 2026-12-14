@@ -218,6 +218,43 @@ def test_긴_게시글_코드_검사(caption, code):
     assert code in [c for _, c in codes(check_post_caption(POST_REQUEST, caption, HASHTAGS))]
 
 
+def _other_menu_codes(featured: str, menus: list[str], caption: str) -> list[str]:
+    data = POST_REQUEST.model_dump(mode="json")
+    data["today"]["featured"]["name"] = featured
+    data["store"]["menus"] = [{"name": name, "price": 6000} for name in menus]
+    issues = check_post_caption(PostRequest.model_validate(data), caption, HASHTAGS)
+    return [f"{field}:{code}" for field, code in codes(issues) if code == "other_menu"]
+
+
+def test_다른_메뉴_광고_이름에_꾸밈말을_붙여도_안_걸림():
+    # 광고 이름 "치즈 불닭 떡볶이", 메뉴판 이름 "떡볶이": 메뉴판 이름이 광고 이름 안에 있으면 같은 메뉴로 본다
+    assert _other_menu_codes("치즈 불닭 떡볶이", ["떡볶이", "어묵"], GOOD_CAPTION) == []
+
+
+def test_다른_메뉴_묶어서_광고한_메뉴는_안_걸림():
+    # 광고 이름 "떡볶이"로 "로제 떡볶이"·"치즈 불닭 떡볶이"를 묶어 광고 (입력 규칙에서 허용하는 묶음 광고)
+    caption = GOOD_CAPTION.replace("천천히", "로제 떡볶이도 천천히")
+    assert _other_menu_codes("떡볶이", ["치즈 불닭 떡볶이", "로제 떡볶이", "어묵"], caption) == []
+
+
+def test_다른_메뉴_이름이_겹치지_않으면_그대로_걸림():
+    caption = GOOD_CAPTION.replace("천천히", "어묵이랑 천천히")
+    assert _other_menu_codes("치즈 불닭 떡볶이", ["떡볶이", "어묵"], caption) == ["post:other_menu"]
+
+
+@pytest.mark.parametrize("featured", ["麻辣湯", "たこ焼き", "!!!"])
+def test_다른_메뉴_광고_이름이_비교에서_비어도_그대로_걸림(featured):
+    # 한글·영문·숫자가 없는 광고 이름은 비교용으로 비지만, 다른 메뉴 검사를 끄면 안 된다 (#87 리뷰)
+    caption = GOOD_CAPTION.replace("천천히", "어묵이랑 천천히")
+    assert _other_menu_codes(featured, ["어묵"], caption) == ["post:other_menu"]
+
+
+def test_다른_메뉴_한계_광고_이름을_품은_다른_메뉴는_못_잡음():
+    # 받아들인 한계: 광고 "떡볶이"일 때 메뉴판의 "떡볶이 세트"는 묶음과 구별하지 못해 경고하지 않는다
+    caption = GOOD_CAPTION.replace("천천히", "떡볶이 세트로 천천히")
+    assert _other_menu_codes("떡볶이", ["떡볶이 세트", "어묵"], caption) == []
+
+
 def test_긴_게시글은_가게_이름_장소를_써도_됨():
     # 게시글 s20은 권유 안에 장소 이름을 넣고, 편집 s23은 가게를 가게 이름으로도 부른다
     caption = GOOD_CAPTION.replace("천천히", "망원한강공원 주차장 입구 꿀떡트럭에서 천천히")
