@@ -3,7 +3,7 @@
 - 상태: **초안**. #74에서 합의한 6단계 계약 가운데 Backend가 응답을 검증할 때 필요한 규칙을 모은다.
 - 생산자: LLM (`llm/app/publishing/`, #76 `/instagram/*`)
 - 소비자: Backend (#73 `SNSHTTPAdapter`)
-- 기준 코드: #76 `77a0bbe` (`llm/app/publishing/api_schemas.py`, `api.py`, `instagram.py`)
+- 기준 코드: #76 `65861df` (#75 `618432e` 포함) (`llm/app/publishing/api_schemas.py`, `api.py`, `instagram.py`)
 - 배경과 결정 이유: [`llm/docs/instagram-publish-proposal.md`](../../llm/docs/instagram-publish-proposal.md) (#74). 이 문서와 다르면 이 문서와 코드를 따른다.
 
 ## 1. 공통
@@ -57,15 +57,49 @@
 | `media_publish_sent` | `/publish` 오류 | 3.3 |
 
 - 값이 없는 칸은 응답에서 뺀다(`null`로 넣지 않는다).
-- **요청 모양 검사에서 멈춘 `INVALID_REQUEST`와 `UNAUTHORIZED`에는 식별자를 넣지 않는다.** 요청을 해석하지 못했으므로 지어내 채우지 않는다.
-- 경로별로 돌려주는 식별자:
+- 식별자를 넣는 경우와 빼는 경우는 1.4를 본다.
 
-  | 경로 | 식별자 |
-  |---|---|
-  | `/prepare` | `request_id`, `prepare_call_id`, `execution_finished_at` |
-  | `/publish` | `account_id`, `container_id`, `plan_hash`, `send_id` |
-  | `/reconcile` | `account_id`, `container_id` |
-  | `/limit` | 없음 |
+### 1.4 오류별로 돌려주는 칸
+
+경로별 식별자 묶음:
+
+| 경로 | 식별자 |
+|---|---|
+| `/prepare` | `request_id`, `prepare_call_id`, `execution_finished_at` |
+| `/publish` | `account_id`, `container_id`, `plan_hash`, `send_id` |
+| `/reconcile` | `account_id`, `container_id` |
+| `/limit` | 없음 |
+
+| 경우 | HTTP·code | `/prepare` | `/publish` | `/reconcile` | `/limit` |
+|---|---|---|---|---|---|
+| 서비스 토큰이 서버에 설정되지 않음 | 503 `SERVICE_UNAVAILABLE` | 없음 | `media_publish_sent: false`만 | 없음 | 없음 |
+| 토큰이 없거나 틀림 | 401 `UNAUTHORIZED` | 없음 | `media_publish_sent: false`만 | 없음 | 없음 |
+| 요청을 해석하지 못함 (JSON·칸 모양) | 400 `INVALID_REQUEST` | 없음 | `media_publish_sent: false`만 | 없음 | 해당 없음 |
+| 모양은 맞지만 칸끼리 맞지 않음 (가게 수 ≠ 사진 수 등) | 400 `INVALID_REQUEST` | 식별자 | 해당 없음 | 해당 없음 | 해당 없음 |
+| Meta 설정(`IG_*`)이 없음 | 503 `SERVICE_UNAVAILABLE` | 식별자 | 식별자 + `media_publish_sent: false` | 식별자 | 없음 |
+| 409·422·424 | 6절 표 | 식별자 | 식별자 + `media_publish_sent` (3.3) | 식별자 | 없음 |
+| 예상 밖 오류 | 500 `INTERNAL_ERROR` | 없음 | 없음 (`media_publish_sent`도 없음) | 없음 | 없음 |
+
+- 서비스 토큰은 요청 본문을 읽기 전에 검사한다. 그래서 토큰 미설정 503과 401에는 돌려줄 식별자가 없다. 해석하지 못한 요청과 500에도 지어내 채우지 않는다.
+- 같은 503이라도 Meta 설정 미비는 본문을 읽은 뒤에 나므로 식별자가 있다.
+- Backend 검증 규칙
+  - 식별자가 있으면 요청 값과 같아야 한다.
+  - 식별자가 빠져도 되는 것은 위 표에서 "없음"인 경우뿐이다. 그 밖의 응답에서 빠지거나 값이 다르면 맞지 않는 응답이고, `/publish`면 결과 불명으로 본다.
+
+### 1.5 시간과 자동 재전송
+
+| 경로 | LLM 쪽 상한 | Backend 호출 timeout | 사이 프록시 timeout | 자동 재전송 |
+|---|---|---|---|---|
+| `/prepare` | 받은 때부터 960초와 `deadline_at` 중 이른 쪽. 새 Meta 요청은 끝 60초 전까지만 | 1,020초 (= `deadline_at` + 60초, 초기 검증값) | 1,020초보다 길게 | **끔** |
+| `/publish` | 150초 | 180초 (초기 검증값) | 180초보다 길게 (제안) | **끔** |
+| `/reconcile` | Meta 요청 1번 (연결 10초·읽기 60초) | 180초 | 180초보다 길게 (제안) | 켜도 됨 |
+| `/limit` | Meta 요청 1번 (연결 10초·읽기 60초) | 180초 | 180초보다 길게 (제안) | 켜도 됨 |
+
+- 자동 재전송을 끈다는 것은, `/prepare`·`/publish`에서 연결 끊김·timeout·5xx·프록시 오류 등 어떤 경우에도 프록시와 Backend HTTP 클라이언트가 같은 요청을 다시 보내지 않는다는 뜻이다.
+- 다시 부를지는 Backend가 정한다.
+  - `/prepare`: 6절의 "자동 1번 다시 준비"에 해당할 때만 새 `prepare_call_id`로 부른다.
+  - `/publish`: 다시 부르지 않는다. Backend 쪽 timeout이나 해석할 수 없는 응답은 `unknown`으로 두고 `/reconcile`로 확인한다.
+- 1,020초·180초는 초기 검증값이며 실측한 뒤 조정한다.
 
 ## 2. 준비 (`POST /instagram/prepare`)
 
@@ -255,3 +289,4 @@ code별 뜻은 6절 표를 본다.
 | ① | 2.4의 시계 오차 허용 폭과 서버 시계 맞춤 | Backend·Infra |
 | ② | 3.3의 `media_publish_sent: false` 4xx를 "이번 호출 미전송"으로 받을 code 목록, 미전송·거절 상태 이름과 전이 | Backend |
 | ③ | 계약 버전 표기(제안: v1)와 바꿀 때의 하위 호환 규칙 | Backend |
+| ④ | 1.5의 프록시 timeout·자동 재전송 설정 실측, 두 서버 시계 편차 | Infra (확인 중) |

@@ -424,8 +424,10 @@ def _meta_info(error: PublishNotSentError | PublishRejectedError) -> MetaErrorIn
 def publish(request: PublishRequest, factory: ClientFactory) -> PublishResponse:
     """준비한 컨테이너 게시 (#74 2·4절). Backend가 sending을 커밋한 뒤 한 번만 부른다. 자동 재전송 금지.
 
-    모든 응답(오류 포함)에 account_id·container_id·plan_hash·send_id를 그대로 돌려준다.
-    오류에는 media_publish_sent(이번 호출이 게시 요청을 보냈는지)를 넣는다. 결과 불명은 200 uncertain이다.
+    성공 응답과 경로 함수 안에서 난 오류에는 account_id·container_id·plan_hash·send_id를 그대로 돌려준다.
+    토큰·형식 오류(400·401·토큰 미설정 503)와 예상 밖 오류(500)에는 돌려주지 않는다(계약 1.4).
+    오류에는 media_publish_sent(이번 호출이 게시 요청을 보냈는지)를 넣는다. 500에는 넣지 않는다(보냈는지 모름).
+    결과 불명은 200 uncertain이다.
     """
     echo = {
         "account_id": request.account_id,
