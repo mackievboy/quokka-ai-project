@@ -1,5 +1,6 @@
 """Private HTTP boundary tests; no service credentials or external network."""
 import json
+import asyncio
 import unittest
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -12,6 +13,35 @@ from test_sns_publication import plan
 
 
 class SNSHTTPTests(unittest.IsolatedAsyncioTestCase):
+    async def test_token_supply_is_inside_total_budget_and_sends_nothing(self):
+        cancelled = asyncio.Event()
+        requests = []
+        async def blocked_token():
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+        adapter = self.adapter(lambda request: requests.append(request), token_provider=blocked_token)
+        with self.assertRaises(PublicationError) as caught:
+            await asyncio.wait_for(adapter._call('/instagram/limit', timeout=.02), timeout=1)
+        self.assertEqual(caught.exception.code, 'SNS_HTTP_RESULT_UNKNOWN')
+        self.assertTrue(cancelled.is_set())
+        self.assertEqual(requests, [])
+
+    async def test_cancellation_during_token_supply_propagates_without_http(self):
+        started = asyncio.Event()
+        requests = []
+        async def blocked_token():
+            started.set()
+            await asyncio.Future()
+        adapter = self.adapter(lambda request: requests.append(request), token_provider=blocked_token)
+        task = asyncio.create_task(adapter.limit())
+        await asyncio.wait_for(started.wait(), timeout=1)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(requests, [])
+
     def adapter(self, handler, **changes):
         class Stream(httpx.AsyncByteStream):
             def __init__(self, body): self.body = body
@@ -135,10 +165,39 @@ class SNSHTTPTests(unittest.IsolatedAsyncioTestCase):
         result=await adapter.prepare(lease,url_expires_at=expiry)
         result.check(lease)
         decoder.assert_awaited_once()
+        # The repository-backed path can fill an absent ID on an owned copy.
+        reserved = uuid4()
+        without_id = {key:value for key,value in payload.items() if key != 'prepare_call_id'}
+        source = AsyncMock(return_value=without_id)
+        reservation = AsyncMock(return_value=reserved)
+        requests = []
+        def reserved_response(request):
+            sent = json.loads(request.content)
+            self.assertEqual(sent['prepare_call_id'], str(reserved))
+            requests.append(request)
+            return httpx.Response(200,json=sent)
+        bound = self.adapter(reserved_response, prepare_source=source,
+            decode_prepare_response=decoder, reserve_prepare_call=reservation)
+        await bound.prepare(lease,url_expires_at=expiry)
+        reservation.assert_awaited_once_with(lease)
+        self.assertNotIn('prepare_call_id', without_id)
+        # A conflicting source ID cannot silently replace the committed ID.
+        source.return_value = payload
+        with self.assertRaises(PublicationError):
+            await bound.prepare(lease,url_expires_at=expiry)
+        self.assertEqual(len(requests), 1)
+        # Failed/unknown COMMIT never reaches source loading or HTTP.
+        source.reset_mock()
+        reservation.side_effect = PublicationError('PUBLICATION_DATABASE_UNAVAILABLE')
+        with self.assertRaises(PublicationError):
+            await bound.prepare(lease,url_expires_at=expiry)
+        source.assert_not_awaited()
+        self.assertEqual(len(requests), 1)
+        previous_decodes = decoder.await_count
         payload['prepare_call_id']=str(lease.token)
         with self.assertRaises(PublicationError):
             await adapter.prepare(lease,url_expires_at=expiry)
-        self.assertEqual(decoder.await_count,1)
+        self.assertEqual(decoder.await_count,previous_decodes)
 
 
 if __name__ == '__main__':

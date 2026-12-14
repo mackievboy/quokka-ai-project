@@ -154,6 +154,49 @@ class PreparationRepository:
         require(type(budgets) is PreparationBudgets,'INVALID_PUBLICATION_CONFIGURATION')
         self.publications,self.budgets=publication_repository,budgets
 
+    async def reserve_call(self, lease):
+        """Return a committed, stable wire ID, never a permission to re-send.
+
+        Only the current running attempt may reserve/reload an ID. Callers must
+        still use begin() and the existing source/approval policies before HTTP.
+        A lost COMMIT acknowledgement returns no ID; a later explicit lookup of
+        the same running attempt reuses its row rather than minting another ID.
+        """
+        require(type(lease) is PreparationLease, 'PREPARATION_REPLY_MISMATCH')
+        lease.__post_init__()
+        lease.spec.__post_init__()
+        async with self.publications.transaction() as c:
+            await c.execute("SELECT pg_advisory_xact_lock(hashtextextended('sns_prepare:'||$1,0))",
+                            str(lease.spec.request_id))
+            row = await c.fetchrow('SELECT * FROM sns_publish.preparations '
+                'WHERE request_id=$1 AND attempt=$2 FOR UPDATE', lease.spec.request_id, lease.attempt)
+            require(row is not None and row['token'] == lease.token
+                    and row['input_hash'] == lease.spec.sha256
+                    and all(row[key] == getattr(lease, key) for key in
+                            ('deadline_at', 'timeout_at', 'lease_until')),
+                    'PREPARATION_REPLY_MISMATCH')
+            latest = await c.fetchval('SELECT max(attempt) FROM sns_publish.preparations WHERE request_id=$1',
+                                      lease.spec.request_id)
+            now = await c.fetchval('SELECT clock_timestamp()')
+            require(row['state'] == 'running' and latest == lease.attempt
+                    and now < lease.deadline_at - timedelta(seconds=self.budgets.new_request_margin),
+                    'PREPARATION_RESTART_FORBIDDEN')
+            reserved = await c.fetchrow('SELECT token,input_hash,prepare_call_id '
+                'FROM sns_publish.preparation_calls WHERE request_id=$1 AND attempt=$2',
+                lease.spec.request_id, lease.attempt)
+            if reserved is None:
+                call_id = uuid4()
+                require(call_id != lease.token, 'PREPARATION_REPLY_MISMATCH')
+                await c.execute('INSERT INTO sns_publish.preparation_calls('
+                    'request_id,attempt,token,input_hash,prepare_call_id) VALUES($1,$2,$3,$4,$5)',
+                    lease.spec.request_id, lease.attempt, lease.token, lease.spec.sha256, call_id)
+            else:
+                require(reserved['token'] == lease.token and reserved['input_hash'] == lease.spec.sha256
+                        and isinstance(reserved['prepare_call_id'], UUID)
+                        and reserved['prepare_call_id'] != lease.token, 'PREPARATION_REPLY_MISMATCH')
+                call_id = reserved['prepare_call_id']
+        return call_id  # transaction exit (including COMMIT) completed successfully
+
     async def begin(self,spec,*,retry=False):
         require(type(spec) is PreparationSpec and type(retry) is bool)
         spec.__post_init__()
@@ -188,6 +231,11 @@ class PreparationRepository:
             row=await c.fetchrow('SELECT * FROM sns_publish.preparations WHERE request_id=$1 AND attempt=$2 FOR UPDATE',lease.spec.request_id,lease.attempt)
             require(row is not None and row['token']==lease.token and row['input_hash']==lease.spec.sha256,
                     'PREPARATION_REPLY_MISMATCH')
+            if reply.evidence is not None:
+                call_id = await c.fetchval('SELECT prepare_call_id FROM sns_publish.preparation_calls '
+                    'WHERE request_id=$1 AND attempt=$2 AND token=$3 AND input_hash=$4',
+                    lease.spec.request_id, lease.attempt, lease.token, lease.spec.sha256)
+                require(call_id == reply.evidence.prepare_call_id, 'PREPARATION_REPLY_MISMATCH')
             # Append even a late, correctly bound response. Never overwrite a newer
             # attempt or a previously unknown outcome and never publish from it.
             await c.execute('INSERT INTO sns_publish.preparation_observations(id,request_id,attempt,token,payload_hash,payload) '

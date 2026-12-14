@@ -1,5 +1,6 @@
 """Fresh localhost TLS only; synthetic approvals and fake publication, never Meta."""
 import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
@@ -8,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import asyncpg
+import httpx
 
 import test_public_read_postgres as launcher
 import test_owner_ad_jobs_postgres as owner_checks
@@ -84,6 +86,17 @@ async def run(port, password, certificate):
             raise AssertionError('Followup migration was not atomic')
         assert await admin.fetchval("SELECT to_regclass('sns_publish.results')") is None
         await admin.execute(followup)
+        calls_migration=(launcher.ROOT/'supabase/migrations/202612140001_sns_prepare_calls.sql').read_text(encoding='utf-8')
+        try:
+            await admin.execute(calls_migration.replace('COMMIT;', 'SELECT 1/0; COMMIT;'))
+        except asyncpg.DivisionByZeroError:
+            await admin.execute('ROLLBACK')
+        else:
+            raise AssertionError('Call reservation migration was not atomic')
+        assert await admin.fetchval("SELECT to_regclass('sns_publish.preparation_calls')") is None
+        assert not await admin.fetchval("SELECT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace "
+                                       "WHERE n.nspname='sns_publish' AND p.proname='guard_preparation_call')")
+        await admin.execute(calls_migration)
         await admin.execute("ALTER ROLE quokka_sns_publisher_login PASSWORD '"+password+"'")
         pool = await asyncpg.create_pool(user='quokka_sns_publisher_login', min_size=0, max_size=4, **options)
         owner_pool = await asyncpg.create_pool(user='quokka_owner_api_login', min_size=0, max_size=2, **options)
@@ -152,10 +165,48 @@ async def run(port, password, certificate):
         bounded_spec=PreparationSpec(remote_plan.request_id,ACCOUNT,remote_plan.items,'e'*64,
             now+timedelta(minutes=30))
         bounded_lease=await preparations.begin(bounded_spec)
+        real_transaction = repo.transaction
+        @asynccontextmanager
+        async def rollback_reservation():
+            async with real_transaction() as connection:
+                yield connection
+                raise PublicationError('PUBLICATION_DATABASE_UNAVAILABLE')
+        with patch.object(repo, 'transaction', rollback_reservation):
+            await rejects(preparations.reserve_call(bounded_lease), 'PUBLICATION_DATABASE_UNAVAILABLE')
+        assert await admin.fetchval('SELECT count(*) FROM sns_publish.preparation_calls WHERE token=$1', bounded_lease.token)==0
+        @asynccontextmanager
+        async def lost_reservation_ack():
+            async with real_transaction() as connection:
+                yield connection
+            raise PublicationError('PUBLICATION_DATABASE_UNAVAILABLE')
+        with patch.object(repo, 'transaction', lost_reservation_ack):
+            await rejects(preparations.reserve_call(bounded_lease), 'PUBLICATION_DATABASE_UNAVAILABLE')
+        committed_call = await admin.fetchval('SELECT prepare_call_id FROM sns_publish.preparation_calls WHERE token=$1', bounded_lease.token)
+        call_ids = await asyncio.gather(*(preparations.reserve_call(bounded_lease) for _ in range(3)))
+        assert all(call_id==committed_call and call_id!=bounded_lease.token for call_id in call_ids)
+        assert await admin.fetchval('SELECT count(*) FROM sns_publish.preparation_calls WHERE token=$1', bounded_lease.token)==1
+        restarted_pool = await asyncpg.create_pool(user='quokka_sns_publisher_login', min_size=0, max_size=1, **options)
+        try:
+            restarted = PreparationRepository(PublicationRepository(restarted_pool))
+            assert await restarted.reserve_call(bounded_lease)==committed_call
+        finally:
+            await restarted_pool.close()
+        async with pool.acquire() as c:
+            async with c.transaction():
+                await c.execute('SET TRANSACTION READ WRITE')
+                await audit_publisher(c)
+                for statement in ('UPDATE sns_publish.preparation_calls SET prepare_call_id=$1 WHERE token=$2',
+                                  'DELETE FROM sns_publish.preparation_calls WHERE prepare_call_id=$1 AND token=$2'):
+                    await owner_checks.denied(c, statement, uuid4(), bounded_lease.token)
+                # A bound attempt cannot be rewritten through a second INSERT.
+                await owner_checks.denied(c, 'INSERT INTO sns_publish.preparation_calls('
+                    'request_id,attempt,token,input_hash,prepare_call_id) VALUES($1,$2,$3,$4,$5)',
+                    bounded_spec.request_id, 1, bounded_lease.token, 'a'*64, uuid4(), error_type=asyncpg.RaiseError)
+        print('PASS: call ID rollback/lost-COMMIT-ack, concurrent stable reservation, restart, immutable restricted binding', flush=True)
         from app.services.sns_prepare_response import SNSPrepareResponseDecoder
         remote_time=datetime.now(timezone.utc)
         remote_plan=replace(remote_plan,expires_at=remote_time+timedelta(hours=24))
-        wire_payload=dict(request_id=str(remote_plan.request_id),prepare_call_id=str(uuid4()),
+        wire_payload=dict(request_id=str(remote_plan.request_id),prepare_call_id=str(committed_call),
                           deadline_at=bounded_lease.deadline_at.isoformat(),images=['https://synthetic.invalid/image']*len(remote_plan.items))
         wire_response=dict(result='prepared',request_id=wire_payload['request_id'],
             prepare_call_id=wire_payload['prepare_call_id'],account_id=remote_plan.account_id,
@@ -168,8 +219,31 @@ async def run(port, password, certificate):
             unknown='discarded')
         async def synthetic_clock_policy(lease,evidence):
             return evidence.execution_finished_at<=lease.deadline_at and evidence.execution_finished_at<=evidence.received_at
-        remote_reply=await SNSPrepareResponseDecoder(clock_policy=synthetic_clock_policy)(bounded_lease,wire_payload,wire_response)
+        from app.services.sns_http import SNSHTTPAdapter
+        class ResponseStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield json.dumps(wire_response).encode()
+        async def fake_prepare_http(request):
+            body=json.loads(request.content)
+            # Another DB connection sees the reservation before HTTP is entered.
+            assert body['prepare_call_id']==str(await admin.fetchval(
+                'SELECT prepare_call_id FROM sns_publish.preparation_calls WHERE token=$1', bounded_lease.token))
+            assert str(bounded_lease.token) not in request.content.decode()
+            return httpx.Response(200, headers={'Content-Type':'application/json'}, stream=ResponseStream())
+        url_expiry=now+timedelta(minutes=30)
+        source_payload={key:value for key,value in wire_payload.items() if key!='prepare_call_id'}
+        source_payload['url_expires_at']=url_expiry.isoformat()
+        adapter=SNSHTTPAdapter('https://synthetic.invalid', token_provider=AsyncMock(return_value='x'*32),
+            prepare_source=AsyncMock(return_value=source_payload), validate_prepare_request=AsyncMock(return_value=True),
+            decode_prepare_response=SNSPrepareResponseDecoder(clock_policy=synthetic_clock_policy),
+            reserve_prepare_call=preparations.reserve_call, transport=httpx.MockTransport(fake_prepare_http))
+        remote_reply=await adapter.prepare(bounded_lease,url_expires_at=url_expiry)
+        assert 'prepare_call_id' not in source_payload
+        await rejects(preparations.finish(bounded_lease, replace(remote_reply,
+            evidence=replace(remote_reply.evidence, prepare_call_id=uuid4()))), 'PREPARATION_REPLY_MISMATCH')
+        assert await admin.fetchval('SELECT count(*) FROM sns_publish.preparation_observations WHERE token=$1', bounded_lease.token)==0
         assert await preparations.finish(bounded_lease,remote_reply)
+        await rejects(preparations.reserve_call(bounded_lease), 'PREPARATION_RESTART_FORBIDDEN')
         reader=await asyncpg.connect(user='quokka_sns_publisher_login',**options)
         try:
             payload=json.loads(await reader.fetchval('SELECT payload FROM sns_publish.preparation_observations WHERE token=$1',bounded_lease.token))
@@ -190,10 +264,13 @@ async def run(port, password, certificate):
         spec=PreparationSpec(prepared_plan.request_id,ACCOUNT,prepared_plan.items,'d'*64,
                              datetime.now(timezone.utc)+timedelta(minutes=30))
         one=await preparations.begin(spec)
+        first_call=await preparations.reserve_call(one)
         await rejects(preparations.begin(spec,retry=True),'PREPARATION_RESTART_FORBIDDEN')
         early=PreparationReply(spec.request_id,1,one.token,'retryable',error_code='META_UNAVAILABLE')
         assert await preparations.finish(one,early)
         two=await preparations.begin(spec,retry=True)
+        assert await preparations.reserve_call(two)!=first_call
+        await rejects(preparations.reserve_call(one), 'PREPARATION_RESTART_FORBIDDEN')
         assert two.attempt==2 and two.token!=one.token and two.deadline_at>one.deadline_at
         assert (two.timeout_at-two.deadline_at).total_seconds()==60
         assert (two.lease_until-two.deadline_at).total_seconds()==240
@@ -208,6 +285,7 @@ async def run(port, password, certificate):
         unclear_spec=PreparationSpec(unclear_plan.request_id,ACCOUNT,unclear_plan.items,'e'*64,spec.valid_until)
         unclear=await preparations.begin(unclear_spec)
         await preparations.uncertain(unclear)
+        await rejects(preparations.reserve_call(unclear), 'PREPARATION_RESTART_FORBIDDEN')
         await rejects(preparations.begin(unclear_spec,retry=True),'PREPARATION_RESTART_FORBIDDEN')
         assert not await preparations.finish(unclear,PreparationReply(unclear_spec.request_id,1,unclear.token,'prepared',unclear_plan))
         assert await admin.fetchval('SELECT state FROM sns_publish.preparations WHERE request_id=$1',unclear_spec.request_id)=='unknown'
@@ -404,6 +482,7 @@ async def run(port, password, certificate):
             async with admin.transaction():
                 await admin.execute('SET LOCAL ROLE '+role)
                 await owner_checks.denied(admin, 'SELECT plan FROM sns_publish.requests')
+                await owner_checks.denied(admin, 'SELECT prepare_call_id FROM sns_publish.preparation_calls')
         # Existing exact owner/read/worker capability audits must remain valid.
         async with owner_pool.acquire() as c:
             async with c.transaction(readonly=True):

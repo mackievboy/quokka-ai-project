@@ -23,7 +23,7 @@ class SNSHTTPAdapter:
 
     def __init__(self, origin, *, token_provider, prepare_source,
                  validate_prepare_request, decode_prepare_response,
-                 max_response_bytes=65536, transport=None):
+                 max_response_bytes=65536, transport=None, reserve_prepare_call=None):
         parsed = urlsplit(origin)
         require(parsed.scheme == 'https' and bool(parsed.hostname)
                 and parsed.username is None and parsed.password is None
@@ -32,6 +32,8 @@ class SNSHTTPAdapter:
                 'INVALID_PUBLICATION_CONFIGURATION')
         require(all(callable(v) for v in (token_provider, prepare_source,
                     validate_prepare_request, decode_prepare_response)),
+                'INVALID_PUBLICATION_CONFIGURATION')
+        require(reserve_prepare_call is None or callable(reserve_prepare_call),
                 'INVALID_PUBLICATION_CONFIGURATION')
         require(type(max_response_bytes) is int and 0 < max_response_bytes <= 1048576,
                 'INVALID_PUBLICATION_CONFIGURATION')
@@ -42,16 +44,19 @@ class SNSHTTPAdapter:
         self.decode_response = decode_prepare_response
         self.limit_bytes = max_response_bytes
         self.transport = transport
+        self.reserve_prepare_call = reserve_prepare_call
 
     async def _call(self, path, payload=None, *, timeout=180):
         marker = _private_request.set(True)
         try:
-            token = await self.token_provider()
-            require(type(token) is str and 32 <= len(token) <= 8192
-                    and token.isascii() and all(32 < ord(c) < 127 for c in token),
-                    'SNS_SERVICE_AUTH_UNAVAILABLE')
-            body = canonical(payload) if payload is not None else None
             async with asyncio.timeout(timeout):
+                # Token/Secret supply is part of the same total call budget.
+                # It may block or be cancelled before any HTTP request exists.
+                token = await self.token_provider()
+                require(type(token) is str and 32 <= len(token) <= 8192
+                        and token.isascii() and all(32 < ord(c) < 127 for c in token),
+                        'SNS_SERVICE_AUTH_UNAVAILABLE')
+                body = canonical(payload) if payload is not None else None
                 async with httpx.AsyncClient(
                     transport=self.transport, trust_env=False, follow_redirects=False,
                     cookies=CookieJar(policy=_NoCookies()), timeout=timeout,
@@ -122,9 +127,17 @@ class SNSHTTPAdapter:
 
     async def prepare(self, lease, *, url_expires_at):
         lease.__post_init__()
+        reserved = await self.reserve_prepare_call(lease) if self.reserve_prepare_call is not None else None
+        if self.reserve_prepare_call is not None:
+            require(isinstance(reserved, UUID) and reserved != lease.token,
+                    'PREPARATION_REPLY_MISMATCH')
         payload = await self.prepare_source(lease, url_expires_at=url_expires_at)
         # Owned JSON copy before validation/I/O. Never expose the DB fencing token.
         payload = _json(canonical(payload))
+        if self.reserve_prepare_call is not None:
+            require(type(payload) is dict and payload.get('prepare_call_id', str(reserved)) == str(reserved),
+                    'PREPARATION_REPLY_MISMATCH')
+            payload['prepare_call_id'] = str(reserved)
         try:
             call_id = UUID(payload['prepare_call_id'])
             require(call_id != lease.token

@@ -22,6 +22,7 @@ ITEM_COLUMNS = {'request_id', 'original_index', 'included_order', 'excluded_reas
     'approval_id', 'account_id', 'store_id', 'job_id', 'revision', 'sns_attempt',
     'asset_id', 'asset_sha256', 'source_png_sha256', 'input_snapshot_sha256'}
 SELECTS = {
+    ('sns_publish', 'preparation_calls'): {'request_id','attempt','token','input_hash','prepare_call_id','created_at'},
     ('sns_publish', 'results'): {'id','request_id','send_id','plan_hash','outcome','media_publish_sent','result_hash','payload','happened_at'},
     ('sns_publish', 'preparations'): {'request_id','attempt','token','account_id','input_hash','input_data','deadline_at','timeout_at','lease_until','state','outcome','result_hash','ended_at','created_at'},
     ('sns_publish', 'preparation_observations'): {'id','request_id','attempt','token','payload_hash','payload','happened_at'},
@@ -38,6 +39,7 @@ SELECTS = {
     ('public', 'ad_jobs'): {'id', 'store_id', 'input_snapshot'},
 }
 INSERTS = {'requests': {'id', 'account_id', 'container_id', 'plan_hash', 'plan', 'expires_at'},
+           'preparation_calls': {'request_id','attempt','token','input_hash','prepare_call_id'},
            'items': ITEM_COLUMNS,
            'results': {'id','request_id','send_id','plan_hash','outcome','media_publish_sent','result_hash','payload'},
            'preparations': {'request_id','attempt','token','account_id','input_hash','input_data','deadline_at','timeout_at','lease_until'},

@@ -22,7 +22,9 @@ media_publish_sent 값만으로 미전송으로 확정하지 않는다. 게시 �
 
 1. `prepare_source(lease, url_expires_at=...)`: 서버의 동결 입력과 현재 승인된
    이미지 URL을 로드한다. DB fencing token과 다른 prepare_call_id를 **미리 영속
-   예약**하여 반환한다. 어댑터는 UUID를 임의 발급하거나 재사용하지 않는다.
+   예약**하여 반환한다. `reserve_prepare_call=preparations.reserve_call`을 주입하면
+   어댑터가 예약 COMMIT 확인 후 동결 입력을 로드하고 ID를 전송 사본에 붙인다.
+   공급자가 ID도 반환하면 예약값과 정확히 같아야 한다. 원본 입력은 변경하지 않는다.
 2. `validate_prepare_request(lease, payload)`: 생산자 소유 스키마 검증과 현재 인가,
    승인 입력 content_hash 대조, URL 출처·만료·최소 수명 확인 후 True를 반환한다.
 3. `decode_prepare_response(lease, payload, response)`: 아래의 Backend 소비 검증기를
@@ -33,8 +35,9 @@ media_publish_sent 값만으로 미전송으로 확정하지 않는다. 게시 �
 attempt/token/계정/items를 재검증하며 만료를 Backend 승인 만료로 제한한다.
 기존 PreparationService의 recheck/retry_validator/validate_reply도 계속 필수다.
 
-영속 prepare_call_id 예약 저장소·생산자 요청/승인 검증·URL 발급·서비스 자격증명과
-승인된 시계 정책의 런타임 조립은 이 파일만으로 제공되지 않는다. #76 신규 오류 코드와
+영속 ID 저장소는 [준비 호출 예약](sns-prepare-call-reservations.md)으로 추가했다.
+생산자 요청/승인 검증·URL 발급·서비스 자격증명과 승인된 시계 정책의 런타임 조립은
+여전히 별도다. #76 신규 오류 코드와
 시계 오차 정책이 승인되기 전에는 이를 자동 분류하거나 공개 Router에 활성화하지 않는다.
 Migration 번호는 후속 정리에서 SNS 기본 202612110005, 후속 202612110006으로
 확정했다. SQL 본문은 보존하며 #78의 기존 적용 번호를 유지한다. 공유 DB 적용은 별도다.
@@ -77,3 +80,7 @@ window_seconds=0도 기존처럼 거부한다. 통과 편의를 위해 임의 �
 새 localhost TLS PostgreSQL에서 실제 publisher 역할의 종료 증빙 JSONB 저장/별도 연결 재조회,
 승인 만료 제한·제외 code 보존·기존 접수/재시도/원자 복구/RLS 회귀를 통과했다.
 임시 서버는 종료했으며 실제 LLM/Meta/R2·공유 DB 변경·서비스 활성화는 수행하지 않았다.
+
+2026-12-14 후속: 서비스 토큰 공급 대기도 기존 `_call` 전체 timeout 안에 포함했다.
+토큰 공급 중 timeout·취소는 HTTP를 보내지 않고 안전한 오류/취소로 끝난다. 공개 API나
+새 미전송 상태로 변환하지 않으며 게시의 기존 unknown/자동 재전송 차단 정책은 유지한다.
