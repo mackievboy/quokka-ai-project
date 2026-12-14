@@ -17,7 +17,7 @@ type ReviewRequest = { accountId: string; attempt: number; signal: AbortSignal }
 type ReviewState = ReviewRequest & (
   | { phase: 'empty' }
   | { phase: 'error'; failure: ReturnType<typeof archiveReviewFailure> }
-  | { phase: 'ready'; review: ArchiveReview; images: Record<ReviewImageName, string> }
+  | { phase: 'ready'; review: ArchiveReview; images: Record<ReviewImageName, string>; cancelForImage: (uri: string) => boolean }
 )
 
 export function OwnerArchiveReviewScreen({ navigation }: Props) {
@@ -33,7 +33,7 @@ export function OwnerArchiveReviewScreen({ navigation }: Props) {
   useEffect(() => {
     setState(null)
     if (!focused || !accountId) return
-    const { signal, load, cancel } = createArchiveReviewRequest()
+    const { signal, load, cancel, cancelForImage } = createArchiveReviewRequest()
     const request = { accountId, attempt, signal }
     void (async () => {
       const token = await getAccessToken()
@@ -44,14 +44,15 @@ export function OwnerArchiveReviewScreen({ navigation }: Props) {
       }
       const result = await load(token)
       if (signal.aborted) return
-      setState(result ? { ...request, phase: 'ready', ...result } : { ...request, phase: 'empty' })
+      setState(result ? { ...request, phase: 'ready', ...result, cancelForImage } : { ...request, phase: 'empty' })
     })().catch(error => {
       if (!signal.aborted) setState({ ...request, phase: 'error', failure: archiveReviewFailure(error) })
     })
     return cancel
   }, [accountId, attempt, focused, getAccessToken])
 
-  const view = focused && state?.accountId === accountId && state.attempt === attempt && !state.signal.aborted ? state : null
+  const view = focused && state?.accountId === accountId && state.attempt === attempt
+    && (state.phase === 'error' || !state.signal.aborted) ? state : null
 
   return <AppScreen title="X-024 비게시 결과" subtitle="검토용으로 등록된 광고 · 리비전 1">
     {authPhase === 'restoring' || authPhase === 'signing-in' ? <StatusView tone="loading" title="로그인 확인 중" description="테스트 점주 세션을 확인하고 있어요." />
@@ -77,8 +78,8 @@ export function OwnerArchiveReviewScreen({ navigation }: Props) {
             <View style={styles.imageFrame}>
               <Image accessibilityLabel={image.label} accessible source={{ uri }} resizeMode="contain"
                 style={[styles.image, { aspectRatio: image.width / image.height }]} onError={() => {
+                  if (!view.cancelForImage(uri)) return
                   setState(current => current?.phase === 'ready' && current.signal === view.signal
-                    && !view.signal.aborted && current.images[name] === uri
                     ? { accountId: current.accountId, attempt: current.attempt, signal: current.signal, phase: 'error', failure: 'failed' }
                     : current)
                 }} />

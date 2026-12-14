@@ -146,6 +146,25 @@ try {
   assert.deepEqual(activeUrls, new Set(Object.values(latest.images)))
   latestRequest.cancel()
   assert.equal(activeUrls.size, 0)
+
+  const firstDisplay = createArchiveReviewRequest()
+  const firstResult = await firstDisplay.load(token)
+  const failedUri = firstResult.images.app_thumbnail
+  const reportOldImageError = () => firstDisplay.cancelForImage(failedUri)
+  assert.equal(activeUrls.size, 3)
+  assert.equal(reportOldImageError(), true)
+  assert.equal(firstDisplay.signal.aborted, true)
+  assert.equal(activeUrls.size, 0)
+  firstDisplay.cancel()
+
+  const nextDisplay = createArchiveReviewRequest()
+  const nextResult = await nextDisplay.load(token)
+  assert.equal(reportOldImageError(), false)
+  assert.equal(nextDisplay.cancelForImage(failedUri), false)
+  assert.equal(nextDisplay.signal.aborted, false)
+  assert.deepEqual(activeUrls, new Set(Object.values(nextResult.images)))
+  nextDisplay.cancel()
+  assert.equal(activeUrls.size, 0)
 } finally {
   URL.createObjectURL = originalCreate
   URL.revokeObjectURL = originalRevoke
@@ -163,4 +182,4 @@ const denied = await signedGet()
 assert.equal(denied.status, 404)
 assert.equal(denied.headers.get('set-cookie'), null)
 assert.equal(denied.headers.get('cache-control'), 'private, no-store')
-console.log('archive review: request allowlist, 404 handling, explicit 503 recovery, cancellation and blob cleanup passed')
+console.log('archive review: request allowlist, 404 handling, 503 recovery, cancellation and image decode cleanup passed')

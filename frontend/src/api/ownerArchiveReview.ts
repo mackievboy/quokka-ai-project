@@ -67,6 +67,10 @@ export function createArchiveReviewRequest() {
   const { signal } = controller
   const urls: string[] = []
   const revokeImages = () => { for (const url of urls.splice(0)) URL.revokeObjectURL(url) }
+  const cancel = () => {
+    controller.abort()
+    revokeImages()
+  }
 
   return {
     signal,
@@ -90,9 +94,11 @@ export function createArchiveReviewRequest() {
         throw error
       }
     },
-    cancel() {
-      controller.abort()
-      revokeImages()
+    cancel,
+    cancelForImage(uri: string) {
+      if (signal.aborted || !urls.includes(uri)) return false
+      cancel()
+      return true
     },
   }
 }
