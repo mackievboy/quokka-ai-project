@@ -82,3 +82,41 @@ def test_키가_없으면_500():
 
 def test_main이_같은_팩토리를_씀():
     assert main.get_structured_client_factory() is main.get_structured_client
+
+
+# #80 Backend 리뷰: /brief → /post 왕복
+
+def _post(brief: dict, replies: list[str]):
+    """/brief가 돌려준 기획서를 그대로 /post에 넣는다. replies: /post가 부를 모델의 차례별 답."""
+    from tests.fakes import ScriptedStructuredClient
+    from tests.post_samples import POST_DATA
+
+    fake = ScriptedStructuredClient(replies)
+    app.dependency_overrides[get_structured_client_factory] = lambda: lambda: fake
+    return api.post("/post", json=dict(POST_DATA, brief=brief)), fake
+
+
+@pytest.mark.parametrize(("changes", "field"), [
+    ({"product": "가" * 301}, "product"),
+    ({"owner_notes": [{"kind": "숫자", "text": "하루 100인분"}] * 11}, "owner_notes"),
+    ({"how_to_eat": {"text": "가" * 151, "basis": "음식 이해"}}, "how_to_eat.text"),
+])
+def test_post에_못_넣는_기획서는_brief에서_issue로_알림(changes, field):
+    use(FakeStructuredClient(json.dumps(dict(SAMPLE_BRIEF_DRAFT, **changes), ensure_ascii=False)))
+    body = api.post("/brief", json=REQUEST_DATA).json()
+    assert [(i["field"], i["code"]) for i in body["issues"] if i["field"] == field] in (
+        [(field, "TOO_LONG")], [(field, "TOO_MANY")]
+    )
+    response, fake = _post(body["brief"], [])
+    assert response.status_code == 400  # 실제로 /post에 넣을 수 없다
+    assert fake.calls == []
+
+
+def test_issue_없는_brief_결과는_그대로_post에서_200():
+    from tests.post_samples import GOOD_CAPTION, draft_text, edit_text, judge_text, score
+
+    use(FakeStructuredClient())
+    body = api.post("/brief", json=REQUEST_DATA).json()
+    assert body["issues"] == []
+    response, _ = _post(body["brief"], [draft_text([GOOD_CAPTION]), edit_text({}), judge_text([score("A")])])
+    assert response.status_code == 200, response.text

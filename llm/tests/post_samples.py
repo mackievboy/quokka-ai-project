@@ -70,8 +70,15 @@ def score(cid: str, *, fact_pass: bool = True, connect: int = 8, natural: int = 
     }
 
 
-def judge_text(scores: list[dict], best: str = "A") -> str:
-    return json.dumps({"scores": scores, "best": best, "best_reason": ""}, ensure_ascii=False)
+def extra(eid: str, *, fact_pass: bool = True, issues: list | None = None) -> dict:
+    """함께 올릴 글(short, landing)의 사실 심사 하나."""
+    return {"id": eid, "fact_pass": fact_pass, "fact_issues": issues or []}
+
+
+def judge_text(scores: list[dict], best: str = "A", extras: list[dict] | None = None) -> str:
+    """심사 결과. extras를 주지 않으면 short·landing 모두 사실 통과."""
+    extras = [extra("short"), extra("landing")] if extras is None else extras
+    return json.dumps({"scores": scores, "extras": extras, "best": best, "best_reason": ""}, ensure_ascii=False)
 
 
 def edit_text(captions: dict[str, str]) -> str:

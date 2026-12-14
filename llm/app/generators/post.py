@@ -5,13 +5,15 @@
   2. 코드 검사: 다섯 글마다 고칠 만한 곳(찾은 곳)을 찾는다 (validators/post_spots.py). 글을 버리지 않는다
   3. 편집 (이미지 안 봄): 다섯 글을 한 번에 보내 글마다 찾은 곳과 편집이 찾은 곳만 고친다.
      편집 결과에 어느 글이 없거나 비어 있으면 그 글은 고치기 전 글을 쓴다
-  4. 심사 (이미지 안 봄): 편집한 게시글 후보를 섞은 순서로 A·B·C로 보내 후보마다 따로 점수를 받고, 점수로 하나를 고른다
+  4. 심사 (이미지 안 봄): 편집한 게시글 후보를 섞은 순서로 A·B·C로 보내 후보마다 따로 점수를 받고, 점수로 하나를 고른다.
+     함께 올릴 짧은 게시글·랜딩 소개 글(편집한 글)도 같은 호출에 보내 사실 심사만 받는다 (judge_s17, #80 Backend 리뷰)
   5. 경고(issues): 고른 게시글·편집한 짧은 게시글·랜딩 소개 글의 코드 검사(validators/post.py),
-     생성의 이미지 사실 검사(fact_check), 고른 후보의 사실 심사 탈락.
+     생성의 이미지 사실 검사(fact_check), 고른 후보·짧은 게시글·랜딩 소개 글의 사실 심사 탈락 또는 심사 결과 없음.
+     사실 통과는 fact_pass가 true이고 fact_issues가 비어 있을 때만이다(둘이 어긋나면 탈락으로 본다).
      모델이 쓴 문제 설명 원문은 응답·로그에 넣지 않고 정해진 문장만 쓴다
 
 프롬프트: prompts/post_system.txt·post_user.txt(생성, 실험 s20), post_edit_system.txt(편집, 실험 s23),
-post_judge_system.txt(심사, 실험 judge_s16).
+post_judge_system.txt(심사, judge_s16 + 함께 올릴 글 사실 심사 = judge_s17).
 생성 입력에는 기획서(v6z6)의 먹는 법(중심 매력 다음 줄)과 사장님 이야기(## 사장님 이야기)가 들어간다.
 편집·심사는 같은 기획서와 사장님 이야기를 본다. 고르는 계산은 실험(run_judge_s10.new_pick)과 같다.
 """
@@ -36,7 +38,15 @@ from app.generators.ad_copy import (
     generate_structured,
 )
 from app.generators.prompt import BRIEF_MOOD_NONE
-from app.schemas import BriefItemInput, JudgeScore, PostDraft, PostEditBatch, PostJudgement, PostRequest
+from app.schemas import (
+    BriefItemInput,
+    JudgeExtraFact,
+    JudgeScore,
+    PostDraft,
+    PostEditBatch,
+    PostJudgement,
+    PostRequest,
+)
 from app.validators.post import CAPTION_LENGTH, EDITED_CAPTION_LENGTH, check_post_caption, check_post_extras
 from app.validators.post_spots import (
     Spot,
@@ -52,8 +62,10 @@ from app.validators.rules import Issue
 GATE = 7
 SCORE_KEYS = ("connect", "opening", "concrete", "unity", "taste", "natural")
 
-JUDGE_HEAD = "아래 기획서와 사장님 이야기로 쓴 게시글 후보 중 올릴 글 하나를 골라라."
+JUDGE_HEAD = "아래 기획서와 사장님 이야기로 쓴 게시글 후보 중 올릴 글 하나를 골라라. 함께 올릴 글은 사실을 확인하라."
 JUDGE_LABELS = "ABC"  # 심사에 보이는 후보 이름 (섞은 순서로 붙인다)
+# 함께 올릴 글: 심사에 보이는 이름 → (제목, 응답 칸 이름). 사실 심사만 받는다
+JUDGE_EXTRAS = {"short": ("짧은 게시글", "short_post"), "landing": ("랜딩페이지 소개 글", "landing_intro")}
 EDIT_HEAD = "아래 게시글 {count}개, 짧은 게시글, 랜딩페이지 소개 글에서 글마다 고칠 곳만 고쳐라."
 EDIT_TITLE = {"short": "짧은 게시글", "landing": "랜딩페이지 소개 글"}  # 그 밖(c1, c2 …)은 "게시글"
 NONE = "없음"
@@ -111,10 +123,13 @@ def _brief_section(generate_user: str) -> str:
     return generate_user.split("## SNS 광고")[0].split("\n", 1)[1].strip()
 
 
-def render_judge_prompts(brief_section: str, captions: dict[str, str]) -> StructuredPrompts:
-    """captions: 심사에 보이는 이름(A, B …) → 편집한 후보 글."""
+def render_judge_prompts(brief_section: str, captions: dict[str, str], extras: dict[str, str]) -> StructuredPrompts:
+    """captions: 심사에 보이는 이름(A, B …) → 편집한 후보 글. extras: short·landing → 함께 올릴 글(사실 심사만)."""
     candidates = "\n\n".join(f"### {label}\n```\n{text.strip()}\n```" for label, text in captions.items())
-    user = f"{JUDGE_HEAD}\n\n{brief_section}\n\n## 후보\n{candidates}"
+    together = "\n\n".join(
+        f"### {eid} ({JUDGE_EXTRAS[eid][0]})\n```\n{text.strip()}\n```" for eid, text in extras.items()
+    )
+    user = f"{JUDGE_HEAD}\n\n{brief_section}\n\n## 후보\n{candidates}\n\n## 함께 올릴 글\n{together}"
     return StructuredPrompts(system=_load("post_judge_system.txt").rstrip("\n"), user=user, output=PostJudgement)
 
 
@@ -150,6 +165,14 @@ def render_edit_prompts(brief_section: str, jobs: list[EditJob]) -> StructuredPr
     return StructuredPrompts(system=_load("post_edit_system.txt").rstrip("\n"), user=user, output=PostEditBatch)
 
 
+def fact_ok(passed: bool, problems: list[str]) -> bool:
+    """사실 심사 통과: 통과 표시가 true이고 문제 목록이 비어 있을 때만.
+
+    둘이 어긋나면(통과인데 문제를 적음) 모순된 출력이라 안전한 쪽(탈락)으로 본다 (#80 Backend 리뷰).
+    """
+    return passed and not any(item.strip() for item in problems)
+
+
 def _total(score: JudgeScore) -> int:
     return sum(getattr(score, key) for key in SCORE_KEYS)
 
@@ -157,14 +180,26 @@ def _total(score: JudgeScore) -> int:
 def pick_score(scores: list[JudgeScore]) -> JudgeScore:
     """심사 점수로 하나를 고른다 (실험 new_pick).
 
-    사실 통과 후보(모두 탈락이면 모든 후보) 중 connect·natural 둘 다 7점 이상에서 합계 1등(같으면 connect)
+    사실 통과 후보(fact_ok, 모두 탈락이면 모든 후보) 중 connect·natural 둘 다 7점 이상에서 합계 1등(같으면 connect)
     → 없으면 connect+natural 1등(같으면 합계).
     """
-    passed = [score for score in scores if score.fact_pass] or scores
+    passed = [score for score in scores if fact_ok(score.fact_pass, score.fact_issues)] or scores
     gate_ok = [score for score in passed if score.connect >= GATE and score.natural >= GATE]
     if gate_ok:
         return max(gate_ok, key=lambda s: (_total(s), s.connect))
     return max(passed, key=lambda s: (s.connect + s.natural, _total(s)))
+
+
+def _extra_fact_issues(extras: list[JudgeExtraFact]) -> list[Issue]:
+    """짧은 게시글·랜딩 소개 글의 사실 심사 결과를 경고로. 결과가 없거나 같은 이름이 여러 번이면 검사 못 함으로 본다."""
+    issues: list[Issue] = []
+    for eid, (title, field_name) in JUDGE_EXTRAS.items():
+        found = [extra for extra in extras if extra.id == eid]
+        if len(found) != 1:
+            issues.append(Issue(field_name, "fact_unchecked", f"{title}의 사실 심사 결과가 없습니다"))
+        elif not fact_ok(found[0].fact_pass, found[0].fact_issues):
+            issues.append(Issue(field_name, "fact_check_failed", f"{title}이 사실 심사를 통과하지 못했습니다"))
+    return issues
 
 
 @dataclass
@@ -212,10 +247,16 @@ def generate_post(request: PostRequest, client: StructuredClient, *, rng: random
     rng.shuffle(order)
     labels = dict(zip(JUDGE_LABELS, order))
     judged = generate_structured(
-        render_judge_prompts(brief_section, {label: texts[cid] for label, cid in labels.items()}), client
+        render_judge_prompts(
+            brief_section,
+            {label: texts[cid] for label, cid in labels.items()},
+            {eid: texts[eid] for eid in JUDGE_EXTRAS},
+        ),
+        client,
     )
     calls.append(("judge", judged))
-    scores = [score for score in cast(PostJudgement, judged.content).scores if score.id in labels]
+    judgement = cast(PostJudgement, judged.content)
+    scores = [score for score in judgement.scores if score.id in labels]
     if not scores:
         raise AdGenerationError("invalid_output", "심사 결과에 후보 이름이 없습니다")
     best = pick_score(scores)
@@ -228,8 +269,9 @@ def generate_post(request: PostRequest, client: StructuredClient, *, rng: random
     # 사실 문제 (모델 원문은 넣지 않는다. 편집은 문장만 다듬으므로 사실 탈락을 지우지 않는다)
     if any(item.strip() for item in draft.input_read.fact_check):
         issues.append(Issue("image", "image_unsupported_claim", "이미지에 입력으로 확인되지 않는 주장이 있습니다"))
-    if not best.fact_pass:
+    if not fact_ok(best.fact_pass, best.fact_issues):
         issues.append(Issue("post", "fact_check_failed", "게시글이 사실 심사를 통과하지 못했습니다"))
+    issues += _extra_fact_issues(judgement.extras)
     return PostResult(
         post=final.strip(),
         short_post=texts["short"].strip(),

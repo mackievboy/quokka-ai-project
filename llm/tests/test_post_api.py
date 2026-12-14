@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from app.main import app, get_structured_client, get_structured_client_factory
 from tests.fakes import FakeStructuredClient, ScriptedStructuredClient
 from tests.post_samples import (
-    GOOD_CAPTION, HASHTAGS, LANDING, POST_DATA, SHORT_POST, draft_text, edit_text, judge_text, post_data, score,
+    GOOD_CAPTION, HASHTAGS, LANDING, POST_DATA, SHORT_POST, draft_text, edit_text, extra, judge_text, post_data, score,
 )
 
 api = TestClient(app)
@@ -85,3 +85,32 @@ def test_키가_없으면_500():
     response = api.post("/post", json=POST_DATA)
     assert response.status_code == 500
     assert response.json()["error"]["code"] == "INTERNAL_ERROR"
+
+
+
+def test_편집한_짧은_글_랜딩의_없는_주장은_보류_issue():
+    # #80 Backend 리뷰 재현: 긴 글은 사실 통과, 편집이 짧은 글·랜딩에 입력에 없는 인증을 넣음
+    short = "모든 재료가 유기농 인증을 받았어요."
+    landing = "모든 재료가 유기농 인증을 받았어요. 안심하고 드셔 보세요."
+    use(ScriptedStructuredClient([
+        draft_text([GOOD_CAPTION]),
+        edit_text({"short": short, "landing": landing}),
+        judge_text([score("A")], extras=[extra("short", fact_pass=False, issues=[short]),
+                                         extra("landing", fact_pass=False, issues=[landing])]),
+    ]))
+    response = api.post("/post", json=POST_DATA)
+    assert response.status_code == 200
+    issues = [(i["field"], i["code"]) for i in response.json()["issues"]]
+    assert ("short_post", "FACT_CHECK_FAILED") in issues and ("landing_intro", "FACT_CHECK_FAILED") in issues
+    assert "유기농" not in str(response.json()["issues"])
+
+
+def test_통과_표시와_사실_문제가_함께_오면_보류_issue():
+    organic = GOOD_CAPTION.replace("말랑하고 쫄깃한 쌀떡", "유기농 인증을 받은 쌀떡")
+    use(ScriptedStructuredClient([
+        draft_text([organic]), edit_text({}),
+        judge_text([score("A", issues=["유기농 인증을 받았다는 근거가 입력에 없습니다."])]),
+    ]))
+    response = api.post("/post", json=POST_DATA)
+    assert response.status_code == 200
+    assert ("post", "FACT_CHECK_FAILED") in [(i["field"], i["code"]) for i in response.json()["issues"]]

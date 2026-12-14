@@ -2,12 +2,16 @@
 
 - 모양(칸·타입) 검사는 generate_structured()가 이미 했다. 여기서는 개수·근거·사실만 본다.
 - 문제가 있어도 결과를 버리지 않고 Issue 목록을 함께 돌려준다 (/generate와 같은 방식).
+- /brief 결과는 Backend를 거쳐 /post 입력(PostBriefInput)으로 다시 들어간다. 그 입력 검사를 여기서도 돌려
+  /post에 그대로 넣을 수 없는 칸을 too_long·too_many로 알린다 (#80 Backend 리뷰). 글은 자르지 않는다.
 - 기획서 LLM은 프로모션을 보지 않는다. 그래서 할인·이벤트를 뜻하는 말이 나오면 모두 알린다
   (0원 메뉴가 있을 때의 "무료"는 예외).
 """
 
+from pydantic import ValidationError
+
 from app import schemas
-from app.schemas import BriefDraft, BriefRequest
+from app.schemas import BriefDraft, BriefRequest, PostBriefInput
 from app.validators.rules import Issue, _bundles, _has_unparsable_price, _percents, _prices
 
 
@@ -97,4 +101,50 @@ def check_brief(request: BriefRequest, draft: BriefDraft) -> list[Issue]:
         for first, second in sorted(_bundles(text)):
             add(field, "unsupported_promotion", f"기획서에는 묶음 이벤트를 쓰지 않습니다: {first}+{second}")
 
+    # 매력 개수(too_many)처럼 위에서 이미 알린 칸·code는 다시 넣지 않는다
+    seen = {(issue.field, issue.code) for issue in issues}
+    issues += [issue for issue in _post_input_issues(draft, has_mood) if (issue.field, issue.code) not in seen]
     return issues
+
+
+# /post 입력 칸 이름 → 이 검사의 칸 이름 (기존 issue와 같이 BriefDraft 이름을 쓴다)
+_POST_FIELD_NAMES = {"unique_features": "unique"}
+
+
+def _post_input_issues(draft: BriefDraft, has_mood: bool) -> list[Issue]:
+    """이 기획서를 /post에 그대로 넣었을 때 입력 검사(PostBriefInput)에 걸리는 칸.
+
+    빈 칸은 위에서 empty로 이미 알리므로 뺀다. 개수 초과는 too_many, 그 밖(글자 수·결합 문자 등)은 too_long.
+    """
+    data = {
+        "product": draft.product,
+        "unique_features": [{"text": item.text} for item in draft.unique],
+        "owner_appeals": [{"text": item.text} for item in draft.owner_appeals],
+        "food_appeals": [{"text": item.text} for item in draft.food_appeals],
+        "hero_appeal": draft.hero_appeal,
+        "mood": {"ko": draft.mood.ko if has_mood else None},  # 분위기 입력이 없으면 build_brief가 null로 둔다
+        "how_to_eat": (
+            {"text": draft.how_to_eat.text, "basis": draft.how_to_eat.basis} if draft.how_to_eat is not None else None
+        ),
+        "owner_notes": [{"kind": note.kind, "text": note.text} for note in draft.owner_notes],
+    }
+    try:
+        PostBriefInput.model_validate(data)
+    except ValidationError as error:
+        found: list[Issue] = []
+        for item in error.errors():
+            if item["type"] == "string_too_short":
+                continue
+            field = ""
+            for part in item["loc"]:
+                if isinstance(part, int):
+                    field += f"[{part}]"
+                else:
+                    name = _POST_FIELD_NAMES.get(str(part), str(part))
+                    field += f".{name}" if field else name
+            if item["type"] == "too_long":  # 목록 개수 상한
+                found.append(Issue(field, "too_many", f"{field}: /post에 넣을 수 있는 개수를 넘습니다"))
+            else:
+                found.append(Issue(field, "too_long", f"{field}: /post에 넣을 수 있는 글자 수를 넘습니다"))
+        return found
+    return []

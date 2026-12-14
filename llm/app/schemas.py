@@ -673,9 +673,18 @@ class JudgeScore(BaseModel):
     weak_points: list[JudgeWeakPoint]
 
 
+class JudgeExtraFact(BaseModel):
+    # 함께 올릴 짧은 게시글·랜딩 소개 글의 사실 심사 (점수 없음, judge_s17)
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(description="short 또는 landing")
+    fact_pass: bool
+    fact_issues: list[str]
+
+
 class PostJudgement(BaseModel):
     model_config = ConfigDict(extra="forbid")
     scores: list[JudgeScore]
+    extras: list[JudgeExtraFact] = Field(description="함께 올릴 글(short, landing)마다 사실 심사")
     best: str
     best_reason: str
 

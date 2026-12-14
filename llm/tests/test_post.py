@@ -38,6 +38,7 @@ from tests.post_samples import (
     SHORT_POST,
     draft_text,
     edit_text,
+    extra,
     judge_text,
     post_data,
     score,
@@ -188,10 +189,13 @@ def test_편집에_보내는_글은_생성_순서대로_c1_c2_c3_short_landing()
 
 def test_심사는_A_B_C로_후보를_봄():
     section = _brief_section(render_post_prompts(POST_REQUEST).user)
-    judge = render_judge_prompts(section, {"A": "글 하나", "B": "글 둘"})
+    judge = render_judge_prompts(section, {"A": "글 하나", "B": "글 둘"}, {"short": "짧은 글", "landing": "랜딩 글"})
     assert judge.output is PostJudgement and judge.image_data_url is None
-    assert judge.user == f"{JUDGE_HEAD}\n\n{section}\n\n## 후보\n### A\n```\n글 하나\n```\n\n### B\n```\n글 둘\n```"
-    assert JUDGE_HEAD == "아래 기획서와 사장님 이야기로 쓴 게시글 후보 중 올릴 글 하나를 골라라."
+    assert judge.user == (
+        f"{JUDGE_HEAD}\n\n{section}\n\n## 후보\n### A\n```\n글 하나\n```\n\n### B\n```\n글 둘\n```"
+        "\n\n## 함께 올릴 글\n### short (짧은 게시글)\n```\n짧은 글\n```\n\n### landing (랜딩페이지 소개 글)\n```\n랜딩 글\n```"
+    )
+    assert JUDGE_HEAD == "아래 기획서와 사장님 이야기로 쓴 게시글 후보 중 올릴 글 하나를 골라라. 함께 올릴 글은 사실을 확인하라."
 
 
 # 3. 코드 검사
@@ -281,6 +285,13 @@ def test_7점_이상이_없으면_문장_잇기_더하기_말_1등_같으면_합
     assert pick_score(_scores(score("A", connect=6, natural=6, total_rest=5), score("B", connect=6, natural=6, total_rest=9))).id == "B"
 
 
+def test_통과_표시와_사실_문제가_어긋나면_탈락으로_봄():
+    # #80 Backend 리뷰: fact_pass=true인데 fact_issues가 있으면 모순 → 탈락 쪽으로
+    picked = pick_score(_scores(score("A", issues=["근거 없는 인증"], total_rest=10), score("B")))
+    assert picked.id == "B"
+    assert pick_score(_scores(score("A", issues=[" ", ""], total_rest=10), score("B"))).id == "A"  # 빈 글자만이면 문제 없음
+
+
 def test_사실_탈락은_빼고_모두_탈락이면_모두에서_고름():
     assert pick_score(_scores(score("A", fact_pass=False, total_rest=10), score("B"))).id == "B"
     picked = pick_score(_scores(score("A", fact_pass=False, issues=["a"], total_rest=5), score("B", fact_pass=False, issues=["a", "b"])))
@@ -321,7 +332,10 @@ def test_생성_편집_심사_차례로_부르고_편집한_글을_돌려줌():
     for text in (*CAPTIONS, SHORT_POST, LANDING):
         assert text in edit.user
     assert all(text in judge.user for text in EDITED.values()) and all(text not in judge.user for text in CAPTIONS)
-    assert EDITED_SHORT not in judge.user
+    # 짧은 게시글·랜딩 소개 글은 편집한 글을 '함께 올릴 글'로 본다 (사실 심사만)
+    together = judge.user.split("## 함께 올릴 글", 1)[1]
+    assert EDITED_SHORT in together and EDITED_LANDING in together
+    assert SHORT_POST not in judge.user and LANDING not in judge.user
 
 
 def test_심사는_섞인_순서로_A_B_C를_붙임():
@@ -431,3 +445,51 @@ def test_짧은_게시글_랜딩_문제도_알림():
                                        judge_text([score("A"), score("B"), score("C")])])
     result = generate_post(POST_REQUEST, client, rng=_NoShuffle())
     assert ("short_post", "too_long") in codes(result.issues)
+
+
+
+# #80 Backend 리뷰: 함께 올릴 글의 사실 심사, 통과 표시와 문제 목록이 어긋난 심사
+
+ORGANIC_SHORT = "모든 재료가 유기농 인증을 받았어요."
+ORGANIC_LANDING = "모든 재료가 유기농 인증을 받았어요. 안심하고 드셔 보세요."
+
+
+def test_편집이_짧은_글_랜딩에_넣은_주장도_사실_심사에_보냄():
+    client = ScriptedStructuredClient([
+        draft_text(CAPTIONS),
+        edit_text({**EDITED, "short": ORGANIC_SHORT, "landing": ORGANIC_LANDING}),
+        judge_text([score("A"), score("B"), score("C")], extras=[
+            extra("short", fact_pass=False, issues=[ORGANIC_SHORT]),
+            extra("landing", fact_pass=False, issues=[ORGANIC_LANDING]),
+        ]),
+    ])
+    result = generate_post(POST_REQUEST, client, rng=_NoShuffle())
+    judge_user = client.calls[2].user
+    assert ORGANIC_SHORT in judge_user and ORGANIC_LANDING in judge_user
+    assert codes(result.issues) == [("short_post", "fact_check_failed"), ("landing_intro", "fact_check_failed")]
+    assert all("유기농" not in issue.message for issue in result.issues)  # 모델 원문은 넣지 않는다
+    assert [step for step, _ in result.calls] == ["generate", "edit", "judge"]  # 호출은 그대로 3번
+
+
+@pytest.mark.parametrize(("extras", "expected"), [
+    ([], [("short_post", "fact_unchecked"), ("landing_intro", "fact_unchecked")]),
+    ([extra("short")], [("landing_intro", "fact_unchecked")]),
+    ([extra("short"), extra("short"), extra("landing")], [("short_post", "fact_unchecked")]),
+    ([extra("short", issues=["근거 없는 인증"]), extra("landing")], [("short_post", "fact_check_failed")]),
+], ids=["결과 없음", "landing 없음", "short 두 번", "통과인데 문제 있음"])
+def test_함께_올릴_글_사실_심사가_없거나_어긋나면_보류(extras, expected):
+    client = ScriptedStructuredClient([
+        draft_text(CAPTIONS), _all_edited(), judge_text([score("A"), score("B"), score("C")], extras=extras),
+    ])
+    assert codes(generate_post(POST_REQUEST, client, rng=_NoShuffle()).issues) == expected
+
+
+def test_고른_후보가_통과_표시인데_사실_문제가_있으면_알림():
+    organic = GOOD_CAPTION.replace("말랑하고 쫄깃한 쌀떡", "유기농 인증을 받은 쌀떡")
+    client = ScriptedStructuredClient([
+        draft_text([organic]), edit_text({}),
+        judge_text([score("A", issues=["유기농 인증을 받았다는 근거가 입력에 없습니다."])]),
+    ])
+    result = generate_post(POST_REQUEST, client)
+    assert codes(result.issues) == [("post", "fact_check_failed")]
+    assert all("유기농" not in issue.message for issue in result.issues)

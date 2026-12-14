@@ -310,3 +310,36 @@ def test_모양이_틀리면_invalid_output_모르는_칸은_숨김():
         generate_brief(REQUEST, FakeStructuredClient(json.dumps(bad, ensure_ascii=False)))
     assert caught.value.kind == "invalid_output"
     assert "hero_appeal" in str(caught.value) and "SECRET_FIELD_NAME" not in str(caught.value)
+
+
+# #80 Backend 리뷰: /brief 결과를 /post에 그대로 넣을 수 있는지 (생산·소비 상한 맞춤)
+
+@pytest.mark.parametrize(("changes", "expected"), [
+    ({"product": "가" * 301}, ("product", "too_long")),
+    ({"owner_notes": [{"kind": "숫자", "text": "하루 100인분"}] * 11}, ("owner_notes", "too_many")),
+    ({"how_to_eat": {"text": "가" * 151, "basis": "음식 이해"}}, ("how_to_eat.text", "too_long")),
+    ({"unique": [{"text": "국내산 쌀떡", "basis": "묘사"}] * 6}, ("unique", "too_many")),
+    ({"unique": [{"text": "가" * 151, "basis": "묘사"}]}, ("unique[0].text", "too_long")),
+    ({"mood": {"ko": "가" * 81, "en": "cozy"}}, ("mood.ko", "too_long")),
+], ids=["product 301자", "owner_notes 11개", "how_to_eat 151자", "unique 6개", "unique 한 줄 151자", "mood.ko 81자"])
+def test_post에_넣을_수_없는_기획서는_알림(changes, expected):
+    found = codes(check_brief(REQUEST, draft(**changes)))
+    assert expected in found
+    assert found.count(expected) == 1
+
+
+def test_매력_개수_초과는_한_번만_알림():
+    item = {"text": "쫄깃한 떡", "basis": "묘사"}
+    found = codes(check_brief(REQUEST, draft(owner_appeals=[item] * 6)))
+    assert found.count(("owner_appeals", "too_many")) == 1
+
+
+def test_분위기_입력이_없으면_긴_mood도_post_검사를_하지_않음():
+    request = BriefRequest.model_validate(edited(lambda d: d["today"].pop("mood")))
+    assert check_brief(request, draft(mood={"ko": "가" * 81, "en": "cozy"})) == []
+
+
+def test_post_검사는_글을_자르지_않음():
+    long = draft(product="가" * 301)
+    check_brief(REQUEST, long)
+    assert long.product == "가" * 301
