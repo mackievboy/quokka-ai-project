@@ -1,11 +1,16 @@
 # Kakao Local 프록시·지도 시험 준비 제안
 
-2026-12-11 Backend 협의용 Draft. API 구현·공통 계약 확정·공유 DB 등록·배포 완료가 아니다.
+2026-12-11 작성 · 2026-12-14 협의 반영. Backend 협의용 Draft다.
 변경 범위는 이 Backend 문서 한 개다. shared/, 루트 docs/, Frontend·Infra는 변경하지 않는다.
 
 ## 현재 확인과 우선 작업
 
-Frontend가 Android 실기기 Kakao 지도 연동 성공을 보고했다. Backend가 개발 Gateway의
+Frontend는 12월 14일 16:42 KST에 개발 HTTPS Gateway를 사용하는 Android 실기기에서
+카카오맵, 현재 위치, 공개 매장 조회, 카카오 로그인 흐름을 포함한 기본 동작을 확인했다.
+실제 매장 마커·선택 카드와 점주 권한 공동 QA는 시험 데이터 준비 후 진행한다.
+[#81 실기기 보고](https://github.com/mackievboy/quokka-ai-project/pull/81#pullrequestreview-6326410839)
+
+Backend가 개발 Gateway의
 `GET /stores?limit=50` 및 두 상세 GET을 읽기 전용 호출해 모두 HTTP 200을 확인했다.
 두 매장의 current_session/next_session은 null이며 유효한 표시 좌표가 없다.
 설정된 개발 DB의 두 매장 membership 조회는 0건이었다. VM의 실제 DB 연결과 같은
@@ -21,7 +26,7 @@ Frontend가 Android 실기기 Kakao 지도 연동 성공을 보고했다. Backen
 | 승인된 Supabase 사용자 UUID | Android 로그인 계정과 연결 미확인 | 계정 관리자·Frontend |
 | 실제 시험 장소와 좌표 | 미지정; 임의로 사용자 위치를 선택하지 않음 | Frontend·시험 진행자 |
 | 시작·종료·시간대 | 미지정; timezone-aware 입력 필요 | 시험 진행자 |
-| 개발 DB·Gateway·실행 SHA | DB/VM 대상 일치 및 제한 역할 확인 필요 | Infra·Backend |
+| 개발 DB·Gateway·실행 SHA | 실기기 Gateway 일치 확인. Infra가 확인한 VM의 개발 DB와 Backend 로컬 설정은 비공개로 대조할 예정 | Infra·Backend |
 
 실제 등록 전 대상 DB·계정·매장·등록할 회차를 확인하고 기존 사용자 데이터는 덮어쓰지 않는다.
 동일 매장의 기존 confirmed 비휴무 회차와 겹치면 중단한다. 현재 또는 다음 회차로 선택되는
@@ -31,12 +36,18 @@ Frontend가 Android 실기기 Kakao 지도 연동 성공을 보고했다. Backen
 `GET /owner/stores`, 권한 없는 계정의 비공개 접근 차단을 확인한다.
 공개 데이터·membership 등록은 본 PR에서 수행하지 않는다.
 
-## 제안하는 API 범위 — Frontend 동의 전 미확정
+## 주소·장소 검색 API 협의
 
 주소 검색과 장소 키워드 검색을 구분한 `GET /locations/search`를 제안한다.
 `q`는 trim 후 비어 있지 않은 검색어, `kind`는 address 또는 keyword다.
-응답 후보는 `items`와 페이지 종료 여부이며 각 항목은 이름, 주소, latitude, longitude다.
-페이지·최대 검색어 길이·항목 상한·오류 envelope는 Frontend와 합의 후 확정한다.
+Frontend는 읽기 전용 경계와 `items`/`next_page` 방식에 동의했다. 항목 후보는
+`name`, `address`, `latitude`, `longitude`이며 마지막 페이지의 `next_page`는 null로 제안한다.
+[#81 Frontend 의견](https://github.com/mackievboy/quokka-ai-project/pull/81#pullrequestreview-6326001985)
+
+계약 검토 시작값으로 trim 후 검색어 1~100자(UTF-8 최대 400바이트), `page` 1부터 시작,
+페이지당 10개 고정을 제안한다. 공개 최대 페이지는 공급자 범위와 앱 화면 요구에 맞춰 정한다.
+정상 빈 결과는 200이다. 입력 오류, 서비스 호출 한도 초과, 공급자 장애, timeout의
+상태 코드·공통 오류 형식은 기존 Backend API와 대조해 확정한다.
 카카오 원본 documents와 응답 DTO를 그대로 동일시하지 않는다.
 
 Local의 주소→좌표와 장소 키워드 검색은 서로 다른 API다.
@@ -70,10 +81,10 @@ Kakao의 x는 경도, y는 위도이며 Backend DTO에서는 longitude/latitude�
 | Infra @seolwoom | 서버 키 공급·허용 경로·HTTPS upstream·할당량·Gateway 제한 |
 | Backend/Supabase | 스키마 검증·오류 매핑·제한·개인정보·기존 지역 카탈로그와 분리 |
 
-합의 후 Backend 전용 HTTP 클라이언트·서비스·Router·Mock 회귀를 이 PR의 후속 커밋으로
-추가한다. 공통 파일 반영은 사용자에게 영향·소비자·검증 계획을 보고한 후 별도 경계에서 진행한다.
-검증 예정: 정상/빈 결과, x/y 역전, NaN·범위 초과·중복 JSON 키·과대 응답, key/검색어
-비노출, timeout·공급자 401/429/5xx, redirect·임의 URL 차단 및 Android 선택 좌표 표시.
+[PR #92](https://github.com/mackievboy/quokka-ai-project/pull/92)에 내부 HTTP 클라이언트와 Mock 검증을 분리했다.
+주소·키워드 검색, 좌표 범위·응답 상한, 빈 결과와 장애 구분, 검색어·키 로그 비노출을 검증했다.
+현재 PR은 문서 범위이며 공개 Router는 상세 계약·요청 제한 합의 후 별도로 구현한다.
+공통 파일 반영은 사용자에게 영향·소비자·검증 계획을 보고한 후 별도 경계에서 진행한다.
 
-현재 수행한 검증은 문서 UTF-8·공백·diff·내용 확인과 위 읽기 전용 점검이다.
-Local Mock/API/Android/DB 쓰기 시험을 수행한 것으로 보고하지 않는다.
+이 문서의 대조 근거는 위 읽기 전용 점검, Frontend 실기기 보고와 #92 검증 기록이다.
+실제 Kakao Local 호출과 시험 데이터 적용은 후속 범위다.
