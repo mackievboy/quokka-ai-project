@@ -1,8 +1,148 @@
 const assert = require('node:assert/strict')
+const { readFileSync } = require('node:fs')
+const { dirname, resolve } = require('node:path')
+const { runInThisContext } = require('node:vm')
+const ts = require('typescript')
 
 const { createMockAuthProvider } = require('../src/features/auth/provider.ts')
 const { parseOAuthCallback, isPendingOAuth, isPkceAuthorizeUrl, NATIVE_CALLBACK } = require('../src/features/auth/oauthCallback.ts')
 const { readSupabasePublicConfiguration } = require('../src/features/auth/supabaseConfiguration.ts')
+const { DEV_FRONTEND_ORIGIN } = require('../src/features/ownerApi/archiveReviewTarget.ts')
+
+async function validateSupabaseSessions() {
+  const project = 'https://project.supabase.co'
+  const redirect = `${DEV_FRONTEND_ORIGIN}/auth/callback`
+  process.env.EXPO_PUBLIC_AUTH_MODE = 'supabase'
+  process.env.EXPO_PUBLIC_DEV_ARCHIVE_REVIEW = '1'
+  process.env.EXPO_PUBLIC_SUPABASE_URL = project
+  process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY = 'sb_publishable_test_fixture'
+  process.env.EXPO_PUBLIC_AUTH_REDIRECT_URI = redirect
+  process.env.EXPO_PUBLIC_AUTH_NATIVE_REDIRECT_URI = NATIVE_CALLBACK
+
+  const values = new Map()
+  const storage = {
+    getItem: async key => values.get(key) ?? null,
+    setItem: async (key, value) => { values.set(key, value) },
+    removeItem: async key => { values.delete(key) },
+  }
+  const email = 'owner@example.test'
+  const emailSession = { user: { id: 'email-owner', email, app_metadata: { provider: 'email' } }, access_token: 'email-fixture-token' }
+  const kakaoSession = { user: { id: 'kakao-owner', app_metadata: { provider: 'kakao' }, user_metadata: {} }, access_token: 'kakao-fixture-token' }
+  let session = null
+  let verifyCalls = 0
+  let exchanges = 0
+  let nativeReturn = NATIVE_CALLBACK
+  let verify = async () => emailSession
+  const auth = {
+    getSession: async () => ({ data: { session }, error: null }),
+    verifyOtp: async input => {
+      verifyCalls += 1
+      assert.deepEqual(input, { email, token: '123456', type: 'email' })
+      const result = await verify()
+      if (!result.user) return { data: { session: null }, error: result }
+      session = result
+      return { data: { session }, error: null }
+    },
+    signOut: async options => {
+      assert.deepEqual(options, { scope: 'local' })
+      session = null
+      return { error: null }
+    },
+    signInWithOAuth: async ({ provider, options }) => {
+      assert.equal(provider, 'kakao')
+      assert.equal(options.skipBrowserRedirect, true)
+      const query = new URLSearchParams({ provider, redirect_to: options.redirectTo, code_challenge: 'A'.repeat(43), code_challenge_method: 's256' })
+      return { data: { url: `${project}/auth/v1/authorize?${query}` }, error: null }
+    },
+    exchangeCodeForSession: async code => {
+      assert.equal(code, 'fixture-code')
+      exchanges += 1
+      session = kakaoSession
+      return { data: { session }, error: null }
+    },
+  }
+  const platform = { OS: 'web' }
+  const stubs = {
+    'react-native-url-polyfill/auto.js': {},
+    'react-native': { Platform: platform },
+    'expo-linking': { getInitialURL: async () => null },
+    'expo-web-browser': { openAuthSessionAsync: async () => ({ type: 'success', url: nativeReturn }) },
+    '@react-native-async-storage/async-storage': { __esModule: true, default: storage },
+    '@supabase/supabase-js': { createClient: (_url, _key, options) => {
+      assert.equal(options.auth.flowType, 'pkce')
+      return { auth }
+    } },
+    './nativePkceCrypto': { ensureNativePkceCrypto: () => true },
+  }
+  const filename = resolve(__dirname, '../src/features/auth/supabaseProvider.ts')
+  const compiled = ts.transpileModule(readFileSync(filename, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+  const exports = {}
+  runInThisContext(`(function(require, exports) {${compiled}\n})`, { filename })(specifier => {
+    if (Object.hasOwn(stubs, specifier)) return stubs[specifier]
+    return require(resolve(dirname(filename), `${specifier}.ts`))
+  }, exports)
+  const createProvider = exports.createSupabaseAuthProvider
+  const setLocation = href => {
+    globalThis.window = { location: new URL(href), history: { replaceState: (_data, _title, next) => setLocation(next) } }
+  }
+  setLocation(`${DEV_FRONTEND_ORIGIN}/dev/owner/archive-review`)
+  const provider = createProvider()
+  const signIn = (on = provider, signal) => on.signInWithEmailCode(email, '123456', signal)
+  for (const code of ['otp_expired', 'invalid_otp']) {
+    verify = async () => ({ code })
+    await assert.rejects(signIn(), { code: 'failed' })
+    assert.equal(await provider.restoreSession(), null)
+    assert.equal(await provider.getAccessToken(emailSession.user.id), null)
+  }
+
+  const enteredVerify = Promise.withResolvers()
+  const finishVerify = Promise.withResolvers()
+  verify = () => { enteredVerify.resolve(); return finishVerify.promise }
+  const cancellation = new AbortController()
+  const pending = signIn(provider, cancellation.signal)
+  await enteredVerify.promise
+  cancellation.abort()
+  session = emailSession // The SDK can persist a successful response before resolving verifyOtp.
+  assert.equal(await provider.restoreSession(), null)
+  assert.equal(await provider.getAccessToken(emailSession.user.id), null)
+  finishVerify.resolve(emailSession)
+  await assert.rejects(pending, { code: 'cancelled' })
+  assert.equal(await createProvider().restoreSession(), null)
+
+  verify = async () => emailSession
+  assert.equal((await signIn()).provider, 'email')
+  const refreshed = createProvider()
+  assert.equal((await refreshed.restoreSession()).id, emailSession.user.id)
+  assert.equal(await refreshed.getAccessToken(emailSession.user.id), emailSession.access_token)
+  assert.equal(await refreshed.getAccessToken(kakaoSession.user.id), null)
+  await refreshed.signOut()
+  assert.equal(await createProvider().restoreSession(), null)
+
+  const previousVerifyCalls = verifyCalls
+  process.env.EXPO_PUBLIC_DEV_ARCHIVE_REVIEW = '0'
+  await assert.rejects(signIn(createProvider()), { code: 'configuration' })
+  process.env.EXPO_PUBLIC_DEV_ARCHIVE_REVIEW = '1'
+  setLocation('https://other.example.test/')
+  assert.equal(createProvider().signInWithEmailCode, undefined)
+  platform.OS = 'android'
+  await assert.rejects(signIn(createProvider()), { code: 'configuration' })
+  assert.equal(verifyCalls, previousVerifyCalls)
+  nativeReturn = `${NATIVE_CALLBACK}?code=fixture-code`
+  assert.equal((await createProvider().signIn('kakao', 'primary')).provider, 'kakao')
+  assert.equal(exchanges, 1)
+
+  platform.OS = 'web'
+  await storage.setItem(`quokka:oauth-pending:${project}:${redirect}`, JSON.stringify({ redirect, startedAt: Date.now() }))
+  setLocation(`${redirect}?code=fixture-code`)
+  const webReturn = createProvider()
+  setLocation(`${DEV_FRONTEND_ORIGIN}/SessionBootstrap`)
+  assert.equal((await webReturn.restoreSession()).provider, 'kakao')
+  assert.equal((await webReturn.restoreSession()).provider, 'kakao')
+  assert.equal(exchanges, 2)
+  assert.equal(window.location.pathname, '/SessionBootstrap')
+}
 
 async function main() {
   const previous = {
@@ -72,7 +212,8 @@ async function main() {
   await mock.signIn('kakao', 'primary')
   assert.equal(await mock.getAccessToken(), null)
   assert.equal((await mock.restoreSession()).id, 'mock-kakao-account-a')
-  console.log('auth integration validation: passed')
+  await validateSupabaseSessions()
+  console.log('auth integration validation: OTP failures, cancellation, reload, logout and Kakao PKCE passed')
 }
 
 main().catch((error) => { console.error(error); process.exitCode = 1 })

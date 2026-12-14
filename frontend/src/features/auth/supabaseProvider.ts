@@ -10,9 +10,13 @@ import { AuthProviderError, type AuthProvider, type AuthSession, type SocialProv
 import { readSupabasePublicConfiguration } from './supabaseConfiguration'
 import { ensureNativePkceCrypto } from './nativePkceCrypto'
 import { isPendingOAuth, isPkceAuthorizeUrl, parseOAuthCallback } from './oauthCallback'
+import { isDevArchiveReviewEnabled } from '../ownerApi/archiveReviewTarget'
 
 function toAuthSession(session: Session): AuthSession {
   const provider = session.user.app_metadata.provider
+  if (provider === 'email' && isDevArchiveReviewEnabled()) {
+    return { id: session.user.id, displayName: '테스트 점주', provider }
+  }
   if (provider !== 'kakao') throw new AuthProviderError('failed')
   const metadata = session.user.user_metadata
   const displayName = typeof metadata.name === 'string' && metadata.name.trim()
@@ -35,6 +39,8 @@ export function createSupabaseAuthProvider(): AuthProvider {
     }
   }
   const { url, anonKey, redirectUri } = configuration
+  // Navigation can rewrite the launch URL before the session restore effect runs.
+  const initialWebUrl = web ? window.location.href : null
   const pendingKey = `quokka:oauth-pending:${url}:${redirectUri}`
   const client = createClient(url, anonKey, {
     auth: {
@@ -70,8 +76,7 @@ export function createSupabaseAuthProvider(): AuthProvider {
     }
   }
 
-  async function performSignIn(provider: SocialProvider, signal: AbortSignal): Promise<AuthSession> {
-    if (provider !== 'kakao') throw new AuthProviderError('configuration')
+  async function prepareSignIn(signal: AbortSignal) {
     if (signal.aborted) throw new AuthProviderError('cancelled')
     // Do not accept a pre-existing session as the result of a new login.
     const before = await client.auth.getSession()
@@ -82,6 +87,11 @@ export function createSupabaseAuthProvider(): AuthProvider {
     }
     if (signal.aborted) throw new AuthProviderError('cancelled')
     await AsyncStorage.removeItem(pendingKey)
+  }
+
+  async function performSignIn(provider: SocialProvider, signal: AbortSignal): Promise<AuthSession> {
+    if (provider !== 'kakao') throw new AuthProviderError('configuration')
+    await prepareSignIn(signal)
     const { data, error } = await client.auth.signInWithOAuth({
       provider: 'kakao', options: { redirectTo: redirectUri, skipBrowserRedirect: true },
     })
@@ -109,19 +119,67 @@ export function createSupabaseAuthProvider(): AuthProvider {
     } finally { signal.removeEventListener('abort', dismiss) }
   }
 
+  async function performEmailSignIn(email: string, code: string, signal: AbortSignal): Promise<AuthSession> {
+    if (!web || !isDevArchiveReviewEnabled()) throw new AuthProviderError('configuration')
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email) || !/^\d{6,10}$/u.test(code)) {
+      throw new AuthProviderError('failed')
+    }
+    await prepareSignIn(signal)
+    if (signal.aborted || signingOut) throw new AuthProviderError('cancelled')
+    const { data, error } = await client.auth.verifyOtp({ email, token: code, type: 'email' })
+    if (error || !data.session) throw new AuthProviderError('failed')
+    try {
+      if (signal.aborted || signingOut) throw new AuthProviderError('cancelled')
+      if (data.session.user.app_metadata.provider !== 'email' || data.session.user.email?.toLowerCase() !== email.toLowerCase()) {
+        throw new AuthProviderError('failed')
+      }
+      return toAuthSession(data.session)
+    } catch (error) {
+      await client.auth.signOut({ scope: 'local' }).catch(() => undefined)
+      throw error
+    }
+  }
+
+  async function runSignIn(operation: (signal: AbortSignal) => Promise<AuthSession>, signal?: AbortSignal) {
+    if (signal?.aborted || active || signingOut) throw new AuthProviderError('cancelled')
+    const controller = new AbortController()
+    activeAbort = controller
+    blocked = false
+    const abort = () => controller.abort()
+    signal?.addEventListener('abort', abort, { once: true })
+    if (signal?.aborted) abort()
+    active = operation(controller.signal)
+    try {
+      const session = await active
+      if (controller.signal.aborted || signingOut) {
+        await client.auth.signOut({ scope: 'local' }).catch(() => undefined)
+        throw new AuthProviderError('cancelled')
+      }
+      return session
+    } catch (error) {
+      blocked = true
+      await AsyncStorage.removeItem(pendingKey).catch(() => undefined)
+      throw error instanceof AuthProviderError ? error : new AuthProviderError('failed')
+    } finally {
+      signal?.removeEventListener('abort', abort)
+      active = null
+      activeAbort = null
+    }
+  }
+
   return {
     kind: 'supabase',
     async restoreSession() {
-      if (blocked || signingOut) return null
+      if (blocked || signingOut || active) return null
       if (!restored) {
         restored = true
-        const raw = web ? window.location.href : await Linking.getInitialURL()
+        const raw = web ? initialWebUrl : await Linking.getInitialURL()
         if (raw) {
           const parsed = parseOAuthCallback(raw, redirectUri)
           const callback = parsed.kind !== 'unrelated' && raw !== redirectUri
           if (callback) {
             const pending = await AsyncStorage.getItem(pendingKey)
-            if (web) window.history.replaceState(null, '', redirectUri)
+            if (web && window.location.href === raw) window.history.replaceState(null, '', redirectUri)
             // A repeated launch URL after successful exchange must not exchange the code again.
             if (isPendingOAuth(pending, redirectUri)) {
               try { return await exchangeCallback(raw) }
@@ -133,37 +191,12 @@ export function createSupabaseAuthProvider(): AuthProvider {
         }
       }
       const { data, error } = await client.auth.getSession()
+      if (blocked || signingOut || active) return null
       if (error) throw new AuthProviderError('failed')
       return data.session ? toAuthSession(data.session) : null
     },
-    async signIn(provider, _testAccount, signal) {
-      if (signal?.aborted || active || signingOut) throw new AuthProviderError('cancelled')
-      const controller = new AbortController()
-      activeAbort = controller
-      blocked = false
-      const abort = () => controller.abort()
-      signal?.addEventListener('abort', abort, { once: true })
-      if (signal?.aborted) abort()
-      const operation = performSignIn(provider, controller.signal)
-      active = operation
-      try {
-        const session = await operation
-        if (controller.signal.aborted || signingOut) {
-          await client.auth.signOut({ scope: 'local' }).catch(() => undefined)
-          throw new AuthProviderError('cancelled')
-        }
-        return session
-      }
-      catch (error) {
-        blocked = true
-        await AsyncStorage.removeItem(pendingKey).catch(() => undefined)
-        throw error instanceof AuthProviderError ? error : new AuthProviderError('failed')
-      } finally {
-        signal?.removeEventListener('abort', abort)
-        active = null
-        activeAbort = null
-      }
-    },
+    signIn: (provider, _testAccount, signal) => runSignIn(inner => performSignIn(provider, inner), signal),
+    signInWithEmailCode: (email, code, signal) => runSignIn(inner => performEmailSignIn(email, code, inner), signal),
     async signOut() {
       if (signingOut) return
       signingOut = true

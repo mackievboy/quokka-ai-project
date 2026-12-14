@@ -23,6 +23,7 @@ interface AuthStateValue {
   authPhase: AuthPhase
   authError: string | null
   signIn: (provider: SocialProvider, testAccount?: TestAccount, signal?: AbortSignal) => Promise<boolean>
+  signInWithEmailCode: (email: string, code: string, signal?: AbortSignal) => Promise<boolean>
   signOut: () => Promise<void>
   expireSession: () => Promise<void>
   getAccessToken: () => Promise<string | null>
@@ -72,19 +73,14 @@ export function AuthStateProvider({ children }: PropsWithChildren) {
   }, [authPhase])
 
   const authGeneration = authRunsRef.current.current()
-  const value = useMemo<AuthStateValue>(() => ({
-    authProviderKind: configuredProvider.kind,
-    account,
-    authReady,
-    authPhase,
-    authError,
-    signIn: async (provider, testAccount = 'primary', signal) => {
+  const value = useMemo<AuthStateValue>(() => {
+    const runSignIn = async (operation: () => Promise<AuthSession>, signal?: AbortSignal) => {
       const run = authRunsRef.current.begin()
       setAccount(null)
       setAuthPhase('signing-in')
       setAuthError(null)
       try {
-        const nextAccount = await configuredProvider.signIn(provider, testAccount, signal)
+        const nextAccount = await operation()
         if (!authRunsRef.current.accepts(run)) return false
         if (signal?.aborted) { setAuthPhase('anonymous'); return false }
         setAccount(nextAccount)
@@ -103,27 +99,39 @@ export function AuthStateProvider({ children }: PropsWithChildren) {
           : '로그인에 실패했습니다. 잠시 후 다시 시도해 주세요.')
         return false
       }
-    },
-    signOut: async () => {
-      authRunsRef.current.invalidate()
-      setAccount(null)
-      setAuthPhase('anonymous')
-      setAuthError(null)
-      await configuredProvider.signOut().catch(() => undefined)
-    },
-    expireSession: async () => {
-      authRunsRef.current.invalidate()
-      setAccount(null)
-      setAuthPhase('expired')
-      setAuthError('세션이 만료되었습니다. 다시 로그인해 주세요.')
-      await configuredProvider.signOut().catch(() => undefined)
-    },
-    getAccessToken: async () => {
-      if (!account || authPhase !== 'authenticated' || !authRunsRef.current.accepts(authGeneration)) return null
-      const token = await configuredProvider.getAccessToken(account.id)
-      return authRunsRef.current.accepts(authGeneration) ? token : null
-    },
-  }), [account, authError, authPhase, authReady, authGeneration])
+    }
+    return {
+      authProviderKind: configuredProvider.kind,
+      account,
+      authReady,
+      authPhase,
+      authError,
+      signIn: (provider, testAccount = 'primary', signal) => runSignIn(() => configuredProvider.signIn(provider, testAccount, signal), signal),
+      signInWithEmailCode: (email, code, signal) => runSignIn(() => {
+        if (!configuredProvider.signInWithEmailCode) throw new AuthProviderError('configuration')
+        return configuredProvider.signInWithEmailCode(email, code, signal)
+      }, signal),
+      signOut: async () => {
+        authRunsRef.current.invalidate()
+        setAccount(null)
+        setAuthPhase('anonymous')
+        setAuthError(null)
+        await configuredProvider.signOut().catch(() => undefined)
+      },
+      expireSession: async () => {
+        authRunsRef.current.invalidate()
+        setAccount(null)
+        setAuthPhase('expired')
+        setAuthError('세션이 만료되었습니다. 다시 로그인해 주세요.')
+        await configuredProvider.signOut().catch(() => undefined)
+      },
+      getAccessToken: async () => {
+        if (!account || authPhase !== 'authenticated' || !authRunsRef.current.accepts(authGeneration)) return null
+        const token = await configuredProvider.getAccessToken(account.id)
+        return authRunsRef.current.accepts(authGeneration) ? token : null
+      },
+    }
+  }, [account, authError, authPhase, authReady, authGeneration])
 
   return <AuthStateContext.Provider value={value}>{children}</AuthStateContext.Provider>
 }

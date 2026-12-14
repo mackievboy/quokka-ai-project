@@ -35,6 +35,7 @@ export type RootStackParamList = {
   OwnerAdReview: { draft: import('../hooks/useAppState').AdvertisementDraft }
   OwnerAdGenerating: { draft: import('../hooks/useAppState').AdvertisementDraft; attempt?: number }
   OwnerAdResult: { draft: import('../hooks/useAppState').AdvertisementDraft; failed?: boolean; existingAdId?: string }
+  OwnerArchiveReview: undefined
   OwnerAdDetail: { adId: string }
   OwnerProfileSettings: undefined
   UIStateGallery: undefined

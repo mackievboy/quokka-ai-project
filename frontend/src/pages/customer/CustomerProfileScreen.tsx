@@ -10,6 +10,8 @@ import { SafeAreaView } from 'react-native-safe-area-context'
 import { TrukuIllustration } from '../../components/TrukuIllustration'
 import { isOwnerApproved } from '../../features/ownerApplication/model'
 import { ownerStatusPresentation } from '../../features/ownerApplication/statusPresentation'
+import { isDevArchiveReviewEnabled } from '../../features/ownerApi/archiveReviewTarget'
+import { AppButton } from '../../components/AppButton'
 import { useAppState } from '../../hooks/useAppState'
 import type { RootStackParamList } from '../../navigation/types'
 import { premiumColors, premiumRadius, premiumSpacing } from '../../styles/theme'
@@ -65,8 +67,9 @@ export function CustomerProfileScreen() {
         <View style={styles.profile}>
           <View style={styles.avatar}><MaterialCommunityIcons name="account-outline" size={42} color={premiumColors.inkMuted} /></View>
           <Text style={styles.name}>{account?.displayName.replace('테스트 사용자', '예시 사용자') ?? '소비자 님'}</Text>
-          <Text style={styles.caption}>{account ? `${account.provider === 'kakao' ? '카카오' : '네이버'} 계정으로 이용 중` : '로그인 없이 둘러보는 중이에요'}</Text>
+          <Text style={styles.caption}>{account?.provider === 'email' ? '테스트 점주 이메일 계정으로 이용 중' : account ? `${account.provider === 'kakao' ? '카카오' : '네이버'} 계정으로 이용 중` : '로그인 없이 둘러보는 중이에요'}</Text>
         </View>
+        {isDevArchiveReviewEnabled() && account?.provider === 'email' ? <AppButton label="X-024 비게시 결과 보기" onPress={() => navigation.navigate('OwnerArchiveReview')} /> : null}
 
         <View style={styles.menu}>
           {items.map(([icon, label], index) => (

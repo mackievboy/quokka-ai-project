@@ -12,12 +12,20 @@ import { createMockLoginRunController, type MockLoginRunController } from '../..
 import type { RootStackParamList } from '../../navigation/types'
 import { colors, radius, spacing } from '../../styles/theme'
 import { TrukuIllustration } from '../../components/TrukuIllustration'
+import { AppButton } from '../../components/AppButton'
+import { FormField } from '../../components/FormField'
+import { useAuthState } from '../../features/auth/AuthState'
+import { isDevArchiveReviewEnabled } from '../../features/ownerApi/archiveReviewTarget'
 
 type Props = NativeStackScreenProps<RootStackParamList, 'OwnerLogin'>
 
 export function OwnerLoginScreen({ navigation, route }: Props) {
   const winter = useSeasonalTheme().season === 'christmas'
   const { authError, authPhase, authProviderKind, signIn } = useAppState()
+  const { signInWithEmailCode } = useAuthState()
+  const showTestSignIn = isDevArchiveReviewEnabled()
+  const [email, setEmail] = useState('')
+  const [emailCode, setEmailCode] = useState('')
   const intent = route.params?.intent ?? 'profile'
   const [phase, setPhase] = useState<'idle' | 'loading' | 'failed' | 'cancelled'>('idle')
   const loginRunRef = useRef<MockLoginRunController | null>(null)
@@ -25,14 +33,15 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
   if (!loginRunRef.current) loginRunRef.current = createMockLoginRunController()
 
   const cancelPendingLogin = () => {
-    const timerCancelled = loginRunRef.current?.cancel() ?? false
+    const hadPendingLogin = loginAbortRef.current !== null
+    loginRunRef.current?.cancel()
     loginAbortRef.current?.abort()
     loginAbortRef.current = null
-    return timerCancelled
+    return hadPendingLogin
   }
 
   useEffect(() => {
-    const cancelOnLeave = () => { cancelPendingLogin() }
+    const cancelOnLeave = () => { if (cancelPendingLogin()) setPhase('cancelled') }
     const unsubscribeBlur = navigation.addListener('blur', cancelOnLeave)
     const unsubscribeBeforeRemove = navigation.addListener('beforeRemove', cancelOnLeave)
     return () => {
@@ -42,27 +51,42 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
     }
   }, [navigation])
 
-  const continueWithKakao = (testAccount: 'primary' | 'secondary' = 'primary') => {
-    if (phase === 'loading' || loginRunRef.current?.isPending()) return
+  const continueWith = (start: (signal: AbortSignal) => Promise<boolean>, openNext: () => void, useMockDelay = false) => {
+    if (phase === 'loading' || loginAbortRef.current || loginRunRef.current?.isPending()) return
     setPhase('loading')
     const controller = new AbortController()
     loginAbortRef.current = controller
     const execute = () => {
-      void signIn('kakao', testAccount, controller.signal).then((success) => {
+      void start(controller.signal).then((success) => {
         if (controller.signal.aborted || loginAbortRef.current !== controller) return
         loginAbortRef.current = null
         if (!success) {
           setPhase('failed')
           return
         }
-        if (intent === 'owner-application') navigation.replace('OwnerRegistration')
-        else navigation.replace('CustomerTabs', { screen: 'CustomerProfile' })
+        openNext()
       }).catch(() => {
-        if (!controller.signal.aborted) setPhase('failed')
+        if (!controller.signal.aborted) { loginAbortRef.current = null; setPhase('failed') }
       })
     }
-    if (authProviderKind === 'mock') loginRunRef.current?.start(execute, 450)
+    if (useMockDelay) loginRunRef.current?.start(execute, 450)
     else execute()
+  }
+
+  const continueWithKakao = (testAccount: 'primary' | 'secondary' = 'primary') => continueWith(
+    signal => signIn('kakao', testAccount, signal),
+    () => {
+      if (intent === 'owner-application') navigation.replace('OwnerRegistration')
+      else navigation.replace('CustomerTabs', { screen: 'CustomerProfile' })
+    },
+    authProviderKind === 'mock',
+  )
+
+  const continueWithEmail = () => {
+    if (!showTestSignIn || !email.trim() || !/^\d{6,10}$/u.test(emailCode)) return
+    const code = emailCode
+    setEmailCode('')
+    continueWith(signal => signInWithEmailCode(email.trim(), code, signal), () => navigation.replace('OwnerArchiveReview'))
   }
 
   const continueAsGuest = () => {
@@ -86,6 +110,12 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
         </Pressable>
       </View>
       <Pressable accessibilityRole="button" accessibilityState={{ disabled: true }} disabled style={[styles.provider, styles.disabledProvider, styles.naver]}><MaterialCommunityIcons name="alpha-n-box" size={21} color="#FFFFFF" /><Text style={[styles.providerText, styles.naverText]}>네이버 로그인 · 후속 지원 예정</Text></Pressable>
+      {showTestSignIn ? <View style={styles.buttons}>
+        <Text accessibilityRole="header" style={styles.providerText}>테스트 점주 이메일 로그인</Text>
+        <FormField label="테스트 점주 이메일" value={email} autoCapitalize="none" autoCorrect={false} keyboardType="email-address" maxLength={254} onChangeText={setEmail} editable={phase !== 'loading'} />
+        <FormField label="일회용 코드" value={emailCode} secureTextEntry keyboardType="number-pad" autoComplete="one-time-code" maxLength={10} onChangeText={setEmailCode} editable={phase !== 'loading'} onSubmitEditing={continueWithEmail} />
+        <AppButton label="이메일로 로그인" variant="secondary" disabled={!email.trim() || !/^\d{6,10}$/u.test(emailCode) || phase === 'loading'} onPress={continueWithEmail} />
+      </View> : null}
       {phase === 'loading' ? <View style={styles.phase}><ActivityIndicator color={colors.orange} /><Text style={styles.phaseText}>계정 준비 중…</Text></View> : null}
       {phase === 'failed' ? <Text accessibilityLiveRegion="polite" style={styles.error}>{authError ?? '로그인에 실패했습니다. 다시 시도해 주세요.'}</Text> : null}
       {phase === 'cancelled' ? <Text accessibilityLiveRegion="polite" style={styles.error}>로그인이 취소되었습니다. 소비자 탐색은 계속할 수 있습니다.</Text> : null}

@@ -41,6 +41,8 @@ import { AdGeneratingScreen } from './src/pages/owner/AdGeneratingScreen'
 import { AdManagementScreen } from './src/pages/owner/AdManagementScreen'
 import { AdResultScreen } from './src/pages/owner/AdResultScreen'
 import { AdReviewScreen } from './src/pages/owner/AdReviewScreen'
+import { OwnerArchiveReviewScreen } from './src/pages/owner/OwnerArchiveReviewScreen'
+import { isDevArchiveReviewEnabled } from './src/features/ownerApi/archiveReviewTarget'
 import { MenuManagementScreen } from './src/pages/owner/MenuManagementScreen'
 import { OwnerAccessRequiredScreen } from './src/pages/owner/OwnerAccessRequiredScreen'
 import { OwnerDashboardScreen } from './src/pages/owner/OwnerDashboardScreen'
@@ -153,7 +155,7 @@ function AdminAdReviewDetailRoute(props: ComponentProps<typeof AdminAdReviewDeta
 
 const linking = {
   prefixes: [Linking.createURL('/'), 'quokkafoodtruck://'],
-  config: { screens: { PublicLanding: 'share/truck/:truckId', TruckDetail: 'trucks/:truckId', OwnerAdDetail: 'ads/:adId', ...(__DEV__ ? { TrukuGallery: 'dev/truku-gallery', TrukuHomeConcept: 'dev/truku-home-concept', ChristmasAssetGallery: 'dev/christmas-assets' } : {}) } },
+  config: { screens: { PublicLanding: 'share/truck/:truckId', TruckDetail: 'trucks/:truckId', OwnerAdDetail: 'ads/:adId', ...(isDevArchiveReviewEnabled() ? { OwnerArchiveReview: 'dev/owner/archive-review' } : {}), ...(__DEV__ ? { TrukuGallery: 'dev/truku-gallery', TrukuHomeConcept: 'dev/truku-home-concept', ChristmasAssetGallery: 'dev/christmas-assets' } : {}) } },
 }
 
 const navigationTheme = {
@@ -188,6 +190,7 @@ export default function App() {
             <RootStack.Screen name="OwnerAdReview" component={ApprovedAdReview} options={{ title: '' }} />
             <RootStack.Screen name="OwnerAdGenerating" component={ApprovedAdGenerating} options={{ title: '' }} />
             <RootStack.Screen name="OwnerAdResult" component={ApprovedAdResult} options={{ title: '' }} />
+            {isDevArchiveReviewEnabled() ? <RootStack.Screen name="OwnerArchiveReview" component={OwnerArchiveReviewScreen} options={{ title: 'X-024 비게시 결과' }} /> : null}
             <RootStack.Screen name="OwnerAdDetail" component={ApprovedAdDetail} options={{ title: '' }} />
             <RootStack.Screen name="OwnerProfileSettings" component={ApprovedOwnerProfile} options={{ title: '' }} />
             <RootStack.Screen name="UIStateGallery" component={UIStateGalleryScreen} options={{ title: '' }} />
