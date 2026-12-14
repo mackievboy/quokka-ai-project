@@ -54,6 +54,7 @@ from app.publishing.api_schemas import (
     MetaErrorInfo,
     PrepareRequest,
     PrepareResponse,
+    PrepareStore,
     PublishRequest,
     PublishResponse,
     ReconcileRequest,
@@ -164,14 +165,28 @@ def _check_service_token(authorization: str | None) -> None:
         raise InstagramFailure("UNAUTHORIZED")
 
 
+# 오류 fields에 쓸 수 있는 칸 이름: 요청 스키마에 정의된 이름뿐이다. 요청 키는 아무 글자나 될 수 있으므로
+# (서명된 사진 주소·토큰도 키 이름으로 올 수 있다) 모르는 키 이름은 응답에 그대로 쓰지 않는다(#76 Backend 리뷰).
+_KNOWN_FIELDS = frozenset(
+    name for model in (PrepareRequest, PrepareStore, PublishRequest, ReconcileRequest) for name in model.model_fields
+)
+
+
 def _field_path(loc: tuple) -> str:
-    # ("body", "stores", 0, "name") → "stores[0].name". 칸 이름으로 시작하지 않으면 칸을 특정할 수 없어 빈 글자.
+    """("body", "stores", 0, "name") → "stores[0].name".
+
+    스키마에 있는 칸 이름과 배열 위치만 쓴다. 모르는 이름(추가 키, 내부 타입 표시 등)이 나오면 거기서 멈추고
+    바로 위 칸까지만 돌려준다. 맨 위의 모르는 키처럼 위 칸이 없으면 빈 글자(칸을 특정할 수 없음).
+    """
     parts = loc[1:] if loc and loc[0] == "body" else loc
-    if not parts or not isinstance(parts[0], str):
-        return ""
     path = ""
     for part in parts:
-        path += f"[{part}]" if isinstance(part, int) else (f".{part}" if path else str(part))
+        if isinstance(part, int) and not isinstance(part, bool) and path:
+            path += f"[{part}]"
+        elif isinstance(part, str) and part in _KNOWN_FIELDS:
+            path += f".{part}" if path else part
+        else:
+            break
     return path
 
 

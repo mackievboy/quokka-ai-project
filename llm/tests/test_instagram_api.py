@@ -15,7 +15,17 @@ from app.main import app
 from app.publishing import api
 from app.publishing import instagram as api_instagram
 from app.publishing.api import SERVICE_TOKEN_ENV, get_instagram_client_factory
-from tests.test_instagram import USER, TOKEN, FakeMeta, FakeTimer, limit_reply, meta_error, ok_id, status
+from tests.test_instagram import (
+    TOKEN,
+    USER,
+    FakeMeta,
+    FakeTimer,
+    _BrokenStream,
+    limit_reply,
+    meta_error,
+    ok_id,
+    status,
+)
 
 SERVICE_TOKEN = "service-token-for-tests-0123456789abcdef"
 AUTH = {"Authorization": f"Bearer {SERVICE_TOKEN}"}
@@ -521,7 +531,7 @@ def _store_change(index: int, **changes: object) -> dict:
         (prepare_body(1, deadline_at="2026-12-16T08:16:00"), ["deadline_at"]),  # 시간대 없음
         (prepare_body(1, images=[]), ["images"]),
         (prepare_body(1, images=IMAGE_URLS[:1] * 11, stores=[store(0)] * 11), ["images", "stores"]),
-        (prepare_body(1, extra="x"), ["extra"]),
+        (prepare_body(1, extra="x"), []),  # 모르는 키 이름은 돌려주지 않는다(맨 위라 칸을 특정할 수 없음)
         (_store_change(0, hashtags=["꿀떡"]), ["stores[0].hashtags[0]"]),
         (_store_change(0, hashtags=["#a b"]), ["stores[0].hashtags[0]"]),
         (_store_change(1, hashtags=[f"#t{i}" for i in range(6)]), ["stores[1].hashtags"]),
@@ -646,6 +656,28 @@ def test_게시_요청_도중_끝_시각에_끊기면_uncertain() -> None:
 
     use(_ClosingFakeMeta(status("FINISHED"), timer_rings))
     assert post_publish().json()["result"] == "uncertain"
+
+
+@pytest.mark.parametrize("error", [httpx2.StreamClosed, RuntimeError], ids=["StreamClosed", "일반 RuntimeError"])
+def test_게시_응답을_읽다가_끝_시각에_RuntimeError가_나도_200_uncertain(error: type[RuntimeError]) -> None:
+    """#76 Backend 리뷰: POST를 보낸 뒤 응답을 읽는 중 타이머가 울리고 일반 RuntimeError가 나도 424·false가 아니다."""
+    meta = use(_ClosingFakeMeta(status("FINISHED"), httpx2.Response(200, stream=_BrokenStream(True, error))))
+    response = post_publish()
+    assert response.status_code == 200
+    assert response.json() == {"result": "uncertain", **ECHO}
+    assert len(publish_requests(meta)) == 1
+
+
+def test_게시_요청을_받은_쪽에서_타이머가_울리고_RuntimeError가_나도_200_uncertain() -> None:
+    def received_then_timer_rings() -> RuntimeError:
+        FakeTimer.made[0].fire()
+        return RuntimeError("연결이 닫힘")
+
+    meta = use(_ClosingFakeMeta(status("FINISHED"), received_then_timer_rings))
+    response = post_publish()
+    assert response.status_code == 200
+    assert response.json() == {"result": "uncertain", **ECHO}
+    assert len(publish_requests(meta)) == 1
 
 
 def assert_publish_error(response, status_code: int, code: str, *, sent: bool, echo: bool = True) -> dict:
@@ -835,3 +867,62 @@ def test_대조_형식_오류는_400() -> None:
     assert response.status_code == 400
     assert response.json()["error"]["fields"] == ["container_id"]
     assert "media_publish_sent" not in response.json()
+
+
+# ---- #76 Backend 리뷰: 마감 경계, 오류 fields에 요청 키 이름 반사 ----
+
+
+def test_준비_마감_비교와_끝난_시각이_같은_값이라_deadline_at을_넘지_않는다() -> None:
+    """마감 비교 때는 deadline_at 정각, 바로 다음 시계 읽기는 그 뒤인 경우에도 응답 시각은 deadline_at 이하다."""
+    meta = _ClosingFakeMeta(ok_id("400"))
+
+    def finished_on_time() -> tuple[int, dict]:
+        meta.now = 960
+        return status("FINISHED")
+
+    meta.replies.append(finished_on_time)
+
+    def wall() -> datetime:
+        value = START + timedelta(seconds=meta.now)
+        if meta.now == 960:
+            meta.now = 960.000001  # 마감 정각을 읽은 바로 다음 읽기는 1마이크로초 뒤
+        return value
+
+    app.dependency_overrides[get_instagram_client_factory] = lambda: lambda: meta.client(now=wall)
+    body = prepare_body(1)
+    response = post_prepare(body)
+    assert response.status_code == 200, response.text
+    finished = datetime.fromisoformat(response.json()["execution_finished_at"])
+    assert finished <= datetime.fromisoformat(body["deadline_at"])
+
+
+SECRET_KEY = "https://img.example.com/secret-signed-key.jpg?X-Sig=LEAKED"
+
+
+@pytest.mark.parametrize(
+    ("path", "body", "fields"),
+    [
+        ("/instagram/prepare", prepare_body(1, **{SECRET_KEY: 1}), []),
+        ("/instagram/prepare", prepare_body(1, **{TOKEN: 1}), []),
+        ("/instagram/prepare", {**prepare_body(1), "stores": [{**store(0), SECRET_KEY: 1}]}, ["stores[0]"]),
+        ("/instagram/publish", {**PUBLISH_BODY, SECRET_KEY: 1}, []),
+        ("/instagram/reconcile", {**RECONCILE_BODY, SECRET_KEY: 1}, []),
+    ],
+    ids=["준비 맨 위 주소 키", "준비 맨 위 토큰 키", "준비 stores 안 주소 키", "게시 맨 위 주소 키", "대조 맨 위 주소 키"],
+)
+def test_모르는_키_이름은_오류_fields에_넣지_않는다(path: str, body: dict, fields: list[str]) -> None:
+    meta = use(_ClosingFakeMeta())
+    response = http.post(path, json=body, headers=AUTH)
+    assert response.status_code == 400
+    assert response.json()["error"]["fields"] == fields
+    assert "secret-signed" not in response.text and "LEAKED" not in response.text
+    assert TOKEN not in response.text
+    assert meta.made == []
+
+
+def test_fields에는_스키마에_있는_칸_이름만_쓴다() -> None:
+    assert api._field_path(("body", "stores", 0, "name")) == "stores[0].name"
+    assert api._field_path(("body", "stores", 1, "hashtags", 0)) == "stores[1].hashtags[0]"
+    assert api._field_path(("body", "region", "str")) == "region"  # 내부 타입 표시는 쓰지 않는다
+    assert api._field_path(("body", "모르는키")) == ""
+    assert api._field_path(("body", 0)) == ""
