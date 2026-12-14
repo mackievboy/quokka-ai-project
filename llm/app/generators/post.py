@@ -12,8 +12,8 @@
      사실 통과는 fact_pass가 true이고 fact_issues가 비어 있을 때만이다(둘이 어긋나면 탈락으로 본다).
      모델이 쓴 문제 설명 원문은 응답·로그에 넣지 않고 정해진 문장만 쓴다
 
-프롬프트: prompts/post_system.txt·post_user.txt(생성, 실험 s20), post_edit_system.txt(편집, 실험 s23),
-post_judge_system.txt(심사, judge_s16 + 함께 올릴 글 사실 심사 = judge_s17).
+프롬프트: prompts/post_system.txt·post_user.txt(생성, 실험 s20), post_edit_system.txt(편집, 실험 s24p),
+post_judge_system.txt(심사, judge_s16 + 함께 올릴 글 사실 심사 = judge_s17, 먹는 동작 기준을 편집에 맞춤 = judge_s18).
 생성 입력에는 기획서(v6z6)의 먹는 법(중심 매력 다음 줄)과 사장님 이야기(## 사장님 이야기)가 들어간다.
 편집·심사는 같은 기획서와 사장님 이야기를 본다. 고르는 계산은 실험(run_judge_s10.new_pick)과 같다.
 """
