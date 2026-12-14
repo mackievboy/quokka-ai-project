@@ -114,3 +114,17 @@ def test_통과_표시와_사실_문제가_함께_오면_보류_issue():
     response = api.post("/post", json=POST_DATA)
     assert response.status_code == 200
     assert ("post", "FACT_CHECK_FAILED") in [(i["field"], i["code"]) for i in response.json()["issues"]]
+
+
+def test_같은_후보의_통과_탈락_중복으로_사실_탈락이_사라지지_않음():
+    # #80 Backend 리뷰 2차 재현: A 탈락 + A 통과 + B 탈락 + C 탈락
+    organic = GOOD_CAPTION.replace("말랑하고 쫄깃한 쌀떡", "유기농 인증을 받은 쌀떡")
+    fail = ["입력에 없는 유기농 인증"]
+    for a_rows in ([score("A", fact_pass=False, issues=fail), score("A")], [score("A"), score("A", fact_pass=False, issues=fail)]):
+        use(ScriptedStructuredClient([
+            draft_text([organic] * 3), edit_text({}),
+            judge_text([*a_rows, score("B", fact_pass=False, issues=fail), score("C", fact_pass=False, issues=fail)]),
+        ]))
+        response = api.post("/post", json=POST_DATA)
+        assert response.status_code == 200
+        assert ("post", "FACT_CHECK_FAILED") in [(i["field"], i["code"]) for i in response.json()["issues"]]

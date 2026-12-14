@@ -18,6 +18,7 @@ post_judge_system.txt(심사, judge_s16 + 함께 올릴 글 사실 심사 = judg
 편집·심사는 같은 기획서와 사장님 이야기를 본다. 고르는 계산은 실험(run_judge_s10.new_pick)과 같다.
 """
 import random
+from collections import Counter
 from dataclasses import dataclass, field
 from string import Template
 from typing import cast
@@ -256,9 +257,12 @@ def generate_post(request: PostRequest, client: StructuredClient, *, rng: random
     )
     calls.append(("judge", judged))
     judgement = cast(PostJudgement, judged.content)
-    scores = [score for score in judgement.scores if score.id in labels]
+    # 후보마다 심사 결과가 정확히 한 번인 것만 쓴다. 같은 후보가 두 번 이상 오면 어느 판정을 믿을지 알 수 없어
+    # 그 후보를 고르기에서 뺀다(통과 줄만 남아 사실 탈락이 사라지지 않게, #80 Backend 리뷰). 모르는 이름도 뺀다.
+    counts = Counter(score.id for score in judgement.scores)
+    scores = [score for score in judgement.scores if score.id in labels and counts[score.id] == 1]
     if not scores:
-        raise AdGenerationError("invalid_output", "심사 결과에 후보 이름이 없습니다")
+        raise AdGenerationError("invalid_output", "심사 결과에 후보마다 한 번씩인 판정이 없습니다")
     best = pick_score(scores)
     chosen = labels[best.id]
     final = texts[chosen]

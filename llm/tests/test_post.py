@@ -493,3 +493,50 @@ def test_고른_후보가_통과_표시인데_사실_문제가_있으면_알림(
     result = generate_post(POST_REQUEST, client)
     assert codes(result.issues) == [("post", "fact_check_failed")]
     assert all("유기농" not in issue.message for issue in result.issues)
+
+
+# #80 Backend 리뷰 2차: 같은 후보의 심사 결과가 여러 번 오면
+
+ORGANIC_CAPTIONS = [c.replace("말랑하고 쫄깃한 쌀떡", "유기농 인증을 받은 쌀떡") for c in CAPTIONS]
+ORGANIC_FAIL = ["입력에 없는 유기농 인증"]
+
+
+@pytest.mark.parametrize("a_rows", [
+    [score("A", fact_pass=False, issues=ORGANIC_FAIL), score("A", total_rest=10)],
+    [score("A", total_rest=10), score("A", fact_pass=False, issues=ORGANIC_FAIL)],
+], ids=["탈락 다음 통과", "통과 다음 탈락"])
+def test_같은_후보가_통과_탈락으로_두_번_오면_그_후보를_고르지_않음(a_rows):
+    client = ScriptedStructuredClient([
+        draft_text(ORGANIC_CAPTIONS), edit_text({}),
+        judge_text([*a_rows, score("B", fact_pass=False, issues=ORGANIC_FAIL), score("C", fact_pass=False, issues=ORGANIC_FAIL)]),
+    ])
+    result = generate_post(POST_REQUEST, client, rng=_NoShuffle())
+    assert result.post != ORGANIC_CAPTIONS[0].strip()
+    assert ("post", "fact_check_failed") in codes(result.issues)  # 사실 탈락이 사라지지 않는다
+
+
+def test_중복된_후보를_빼고_한_번씩인_후보에서_고름():
+    client = ScriptedStructuredClient([
+        draft_text(CAPTIONS), edit_text({}),
+        judge_text([score("A", total_rest=10), score("A", total_rest=10), score("B", total_rest=5), score("C", total_rest=6)]),
+    ])
+    result = generate_post(POST_REQUEST, client, rng=_NoShuffle())
+    assert result.post == CAPTIONS[2].strip() and result.issues == []  # A(중복)를 빼고 B·C 중 합계 1등
+
+
+def test_모든_후보가_중복이면_invalid_output():
+    client = ScriptedStructuredClient([
+        draft_text(CAPTIONS), edit_text({}),
+        judge_text([score(cid) for cid in "AABBCC"]),
+    ])
+    with pytest.raises(AdGenerationError) as caught:
+        generate_post(POST_REQUEST, client, rng=_NoShuffle())
+    assert caught.value.kind == "invalid_output"
+
+
+def test_후보마다_한_번씩이면_그대로_고름():
+    client = ScriptedStructuredClient([
+        draft_text(CAPTIONS), edit_text({}),
+        judge_text([score("A", total_rest=5), score("B", total_rest=9), score("C", total_rest=6)]),
+    ])
+    assert generate_post(POST_REQUEST, client, rng=_NoShuffle()).post == CAPTIONS[1].strip()
