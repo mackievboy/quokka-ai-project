@@ -242,6 +242,13 @@ def test_다른_메뉴_이름이_겹치지_않으면_그대로_걸림():
     assert _other_menu_codes("치즈 불닭 떡볶이", ["떡볶이", "어묵"], caption) == ["post:other_menu"]
 
 
+@pytest.mark.parametrize("featured", ["麻辣湯", "たこ焼き", "!!!"])
+def test_다른_메뉴_광고_이름이_비교에서_비어도_그대로_걸림(featured):
+    # 한글·영문·숫자가 없는 광고 이름은 비교용으로 비지만, 다른 메뉴 검사를 끄면 안 된다 (#87 리뷰)
+    caption = GOOD_CAPTION.replace("천천히", "어묵이랑 천천히")
+    assert _other_menu_codes(featured, ["어묵"], caption) == ["post:other_menu"]
+
+
 def test_다른_메뉴_한계_광고_이름을_품은_다른_메뉴는_못_잡음():
     # 받아들인 한계: 광고 "떡볶이"일 때 메뉴판의 "떡볶이 세트"는 묶음과 구별하지 못해 경고하지 않는다
     caption = GOOD_CAPTION.replace("천천히", "떡볶이 세트로 천천히")

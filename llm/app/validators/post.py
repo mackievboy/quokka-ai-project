@@ -111,7 +111,10 @@ def check_post_caption(
     featured_norm = _norm(featured)
     for menu in store.menus:
         menu_norm = _norm(menu.name)
-        if not menu_norm or menu_norm in featured_norm or featured_norm in menu_norm:
+        if not menu_norm:
+            continue
+        # 광고 이름이 지우는 글자(중국어·일본어·기호 등)로만 되어 비면 겹침 비교를 하지 않는다. 빈 문자열은 어디에나 들어 있다 (#87 리뷰)
+        if featured_norm and (menu_norm in featured_norm or featured_norm in menu_norm):
             continue
         if menu_norm in _norm(body):
             add("post", "other_menu", f"본문에 다른 메뉴가 있습니다: {menu.name}")
