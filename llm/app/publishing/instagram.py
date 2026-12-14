@@ -63,7 +63,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import TypeVar
@@ -667,7 +667,9 @@ class InstagramClient:
         # 마지막 응답과 감시 타이머가 겹치면 응답은 받았어도 끝 시각을 넘겼을 수 있다. 끝 시각을 넘긴 준비는 성공으로
         # 답하지 않는다(#75 Backend 리뷰). 준비는 게시하지 않으므로 올라간 것은 없고, 컨테이너는 24시간 뒤 만료된다.
         # 게시·대조·한도에는 넣지 않는다: 이미 받은 게시물 ID를 실패로 바꾸면 안 된다.
-        if self._aborted or self._now() > received_wall + timedelta(seconds=finish_in):
+        # 끝난 시각은 한 번만 읽어 마감 비교와 응답에 같이 쓴다. 두 번 읽으면 비교는 마감 안, 응답은 마감 뒤일 수 있다(#75 Infra 리뷰).
+        finished_at = self._now()
+        if self._aborted or finished_at > received_wall + timedelta(seconds=finish_in):
             raise DeadlineExceededError("준비 마감", built.container_id)
         return PreparedPost(
             container_id=built.container_id,
@@ -677,7 +679,7 @@ class InstagramClient:
             caption=built.caption,
             prepared_at=built.created_at,
             expires_at=built.created_at + CONTAINER_LIFETIME,
-            execution_finished_at=self._now(),
+            execution_finished_at=finished_at,
         )
 
     def _with_watchdog(self, seconds: float, work: Callable[[], "_T"]) -> "_T":
@@ -972,22 +974,24 @@ class InstagramClient:
         _check_id(container_id)
         timeout = self._timeout("게시", deadline, container_id)
         path = f"/{self._config.user_id}/media_publish"
+        marker = _SendMarker()
         try:
             response = self._http.post(
                 self._config.base_url + path,
                 data={"creation_id": container_id},
                 headers=self._headers(),
                 timeout=timeout,
+                auth=marker,
             )
         except httpx2.DecodingError:
             raise PublishUncertainError(container_id, "응답 본문 해석 실패") from None
         except httpx2.TransportError:
             raise PublishUncertainError(container_id, "응답 없음") from None
-        except RuntimeError as error:
-            if self._closed_before_send(error):
-                # 남은 시간 확인과 보내기 사이에 감시 타이머가 연결을 닫음: httpx2가 보내기 전에 낸 오류다
+        except RuntimeError:
+            if not marker.entered and self._aborted:
+                # 남은 시간 확인과 보내기 사이에 감시 타이머가 연결을 닫음: httpx2가 닫힌 연결 확인에서 멈췄다(보내지 않음)
                 raise DeadlineExceededError("게시", container_id) from None
-            # 응답 스트림 오류(httpx2.StreamClosed 등)는 보낸 뒤에도 난다. 안 보냈다는 증거가 없으면 결과 불명이다
+            # 보내기 단계에 들어간 뒤의 오류(응답 읽기 중 RuntimeError·StreamClosed 등)는 보냈는지 알 수 없다(#75 Infra 리뷰)
             raise PublishUncertainError(container_id, "응답 읽기 실패") from None
         if 400 <= response.status_code < 500:
             self._parse("게시", response)  # 명확한 거절: 4xx는 _parse가 항상 InstagramApiError를 낸다
@@ -1071,15 +1075,6 @@ class InstagramClient:
             raise
         return self._parse(step, response)
 
-    def _closed_before_send(self, error: RuntimeError) -> bool:
-        """httpx2가 '닫힌 클라이언트라 보내지 않음'으로 낸 오류인지. 셋이 모두 맞을 때만 보내지 않은 것으로 본다.
-
-        - 정확히 RuntimeError (하위 종류인 StreamClosed 등 응답 스트림 오류는 보낸 뒤에도 난다)
-        - 감시 타이머가 울렸다
-        - 연결이 닫혀 있다
-        """
-        return type(error) is RuntimeError and self._aborted and self._http.is_closed
-
     @staticmethod
     def _parse(step: str, response: httpx2.Response) -> dict:
         try:
@@ -1118,6 +1113,21 @@ _PUBLISH_LOCKS_GUARD = threading.Lock()
 def _container_lock(container_id: str) -> threading.Lock:
     with _PUBLISH_LOCKS_GUARD:
         return _PUBLISH_LOCKS.setdefault(container_id, threading.Lock())
+
+
+class _SendMarker(httpx2.Auth):
+    """게시 요청이 보내기 단계에 들어갔는지 표시한다. 요청은 바꾸지 않는다.
+
+    httpx2는 '닫힌 연결' 확인을 통과한 뒤에 auth 흐름을 시작하고, 그다음 전송한다. 그래서 entered가 False면
+    닫힌 연결 확인에서 멈춘 것(확실히 안 보냄)이고, True면 보냈을 수 있다(보냈는지 모름).
+    """
+
+    def __init__(self) -> None:
+        self.entered = False
+
+    def auth_flow(self, request: httpx2.Request) -> Iterator[httpx2.Request]:
+        self.entered = True
+        yield request
 
 
 def _media_id(response: httpx2.Response) -> str | None:

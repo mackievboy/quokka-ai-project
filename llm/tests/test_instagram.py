@@ -1387,20 +1387,37 @@ def test_Meta_일시_장애_판단(http: int, transient: bool, expected: bool) -
 
 
 class _BrokenStream(httpx2.SyncByteStream):
-    """응답 본문을 읽는 순간 (원하면 감시 타이머를 울리고) 스트림 오류를 낸다. 요청은 이미 보낸 뒤다."""
+    """응답 본문을 읽는 순간 (원하면 감시 타이머를 울리고) 오류를 낸다. 요청은 이미 보낸 뒤다."""
 
-    def __init__(self, fire_timer: bool) -> None:
+    def __init__(self, fire_timer: bool, error: type[RuntimeError] = httpx2.StreamClosed) -> None:
         self.fire_timer = fire_timer
+        self.error = error
 
     def __iter__(self):
         if self.fire_timer:
             FakeTimer.made[0].fire()
-        raise httpx2.StreamClosed()
+        raise self.error()
 
 
+@pytest.mark.parametrize("error", [httpx2.StreamClosed, RuntimeError], ids=["StreamClosed", "일반 RuntimeError"])
 @pytest.mark.parametrize("fire_timer", [True, False], ids=["타이머가 울린 뒤", "타이머 없이"])
-def test_게시_요청을_보낸_뒤_응답_스트림_오류는_uncertain이다(fire_timer: bool) -> None:
-    meta = FakeMeta(status("FINISHED"), httpx2.Response(200, stream=_BrokenStream(fire_timer)))
+def test_게시_요청을_보낸_뒤_응답_읽기_오류는_uncertain이다(fire_timer: bool, error: type[RuntimeError]) -> None:
+    """#75 Infra 리뷰: POST를 받은 뒤 응답을 읽다가 타이머가 울리고 일반 RuntimeError가 나도 '안 보냄'이 아니다."""
+    meta = FakeMeta(status("FINISHED"), httpx2.Response(200, stream=_BrokenStream(fire_timer, error)))
+    outcome = publisher(meta).publish_prepared("300", account_id=USER)
+    assert outcome.result == "uncertain"
+    assert outcome.media_publish_sent is True
+    assert publish_count(meta) == 1
+
+
+def test_게시_요청을_받은_쪽에서_타이머가_울리고_RuntimeError가_나도_uncertain이다() -> None:
+    """전송 계층이 POST를 받은 뒤(보낸 뒤) 끝 시각이 되어 일반 RuntimeError가 나는 경우."""
+
+    def received_then_timer_rings() -> RuntimeError:
+        FakeTimer.made[0].fire()
+        return RuntimeError("연결이 닫힘")
+
+    meta = FakeMeta(status("FINISHED"), received_then_timer_rings)
     outcome = publisher(meta).publish_prepared("300", account_id=USER)
     assert outcome.result == "uncertain"
     assert outcome.media_publish_sent is True
@@ -1468,4 +1485,23 @@ def test_준비가_끝_시각에_딱_맞춰_끝나면_성공이다() -> None:
 
     meta.replies[1] = finished_on_time
     result = prepare(preparer(meta), URLS[:1])
+    assert result.execution_finished_at == DEADLINE
+
+
+def test_마감_비교와_끝난_시각은_같은_시계_값이다() -> None:
+    """#75 Infra 리뷰: 시계를 두 번 읽으면 비교는 마감 정각, 응답은 마감 뒤일 수 있다. 한 번만 읽어야 한다."""
+    meta = FakeMeta(ok_id("400"), status("FINISHED"))
+
+    def finished_on_time() -> tuple[int, dict]:
+        meta.now = 960
+        return status("FINISHED")
+
+    def wall() -> datetime:
+        value = START + timedelta(seconds=meta.now)
+        if meta.now == 960:
+            meta.now = 961  # 마감 정각을 읽은 바로 다음 읽기는 마감 뒤가 된다
+        return value
+
+    meta.replies[1] = finished_on_time
+    result = prepare(preparer(meta, wall=wall), URLS[:1])
     assert result.execution_finished_at == DEADLINE
