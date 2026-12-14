@@ -18,6 +18,26 @@
 
 후보 설정을 생략하면 기존 X-024 client/projection 동작을 유지한다. 후보로 시작한 작업은 재시작·복귀 때도 같은 등록 정보·endpoint·pin의 후보 client로 조립해야 한다. 기존 client/endpoint로 작업을 넘기지 않는다. 새 작업의 배포 라우팅 결정은 Infra와 별도 진행한다.
 
+## 승인된 광고 한 건의 Image 시험 실행
+
+전용 시험 프로세스에서 `ImageTrialApproval(candidate, owner_sha256, brief_sha256, expires_at)`을
+서버의 승인 기록으로 생성한다. `candidate.binding`은 등록된 작업/revision·매장·고정 Image
+ID·원본과 스냅샷 SHA를 포함한다. 일반 워커가 같은 시험 작업을 소비하지 않는 실행 창에서,
+기존 검증기·원본 resolver·제한 executor·비공개 storage를 공급한 뒤
+`await worker.run_image_trial_once(approval, frozen_brief)`로 한 단계씩 실행한다.
+
+이 경로는 승인된 작업/revision만 lease하며, 초기 Brief 단계에서는 승인한 전체
+`{content, issues, meta}`를 검증해 저장한다. Image POST 직전에도 원본·owner·Brief와 승인
+유효 시각을 대조한다. `owner_sha256`과 `brief_sha256`은 Image 승인 파일과 같은 정렬·비압축
+JSON 직렬화의 SHA-256이다. 기존 Backend submission SHA와 구분한다.
+
+시험 경로는 LLM Brief/Post를 직접 호출하지 않는다. Image 채널 manifest 조회·성공 자산 검증과
+저장까지만 수행한다. 일반 결과 확정에는 기존 Post 검수와 결과 조회 경로가 계속 필요하다.
+응답이 불명확하면 `reconcile_trial_image(approval)` 또는
+`reconcile_trial_channel(approval, dispatch_id)`로 정해진 작업만 대조한다.
+승인 만료 뒤에도 같은 pin·ID의 회수는 허용하며 새 POST는 하지 않는다. `False`는 이번
+호출에서 처리 가능한 단계가 없었다는 의미다. 기본 앱의 실행 경로에는 등록하지 않는다.
+
 ## Brief와 제출 지문
 
 - producer-owned 전체 응답 검증을 통과한 Brief의 `content`, `issues`, `meta`를 같은 revision의 workflow에 보관한다. `meta`는 필수 기본 필드/유한 수치/크기 검사 뒤 깊은 복사하며, 검증 callback이 meta를 삭제·정규화한 경우 원문 보존으로 간주하지 않고 거부한다.
@@ -45,7 +65,11 @@ Migration 후보는 [202612110004_image_runtime_candidate.sql](../../supabase/mi
 
 executor에는 새 테이블의 4개 컬럼 SELECT/INSERT만 부여한다. ENABLE/FORCE RLS와 시스템 역할 전용 정책, immutable UPDATE/DELETE guard를 둔다. 매 transaction 감사는 새 테이블이 있으면 정확한 새 grants를 요구하고, 없으면 기존 정확 권한 집합을 검사한다. 후보 pin 저장은 테이블이 없으면 실패한다. 이전 binary는 새 grants를 예상하지 못하므로 배포 시 Migration과 새 Backend 코드의 순서를 조율해야 한다.
 
-이 번호는 이번 Backend 후보 파일이며 공유 환경에 미적용이다. #73/#78과 이미 알려진 Migration 버전 충돌·환경 이력 조율은 별도이며 이번 변경으로 해결했다고 보고하지 않는다. 실제 적용 전 전체 번호 중복과 적용 순서를 다시 대조한다.
+2026-12-14에 이 파일만 팀 개발 Supabase에 적용했다. 적용 전 executor 세션이 없는 것을 확인했고,
+커밋 뒤 FORCE RLS, executor 전용 SELECT/INSERT 컬럼 권한과 UPDATE/DELETE 차단 트리거를 확인했다.
+개발 DB에 Supabase 버전 관리 테이블이 없어 적용 여부는 DB 객체로 대조했다. 다음 통합 적용 시
+이 파일을 다시 실행하지 않는다. #73/#78과 다른 Migration의 환경 이력은
+[Migration 번호 정리](migration-order-20261211.md)를 참조한다.
 
 복귀는 신규 접수를 중단하고 후보 작업을 같은 endpoint/pin으로 대조하는 방식이다. pin이나 실행 이력을 DROP/수정하여 이전 서비스에 넘기는 역 Migration을 제공하지 않는다. 실제 배포·자격증명·모델 실행은 별도 승인 범위다.
 

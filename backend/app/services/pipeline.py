@@ -1,5 +1,6 @@
 """Revision stages are shared; channel execution never creates an Image job."""
 import asyncio
+from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Protocol
 
@@ -45,18 +46,53 @@ class ExecutionWorker:
         await self._execute(value, reconcile=False)
         return True
 
+    async def run_image_trial_once(self, approval, frozen_brief):
+        """Advance one approved Image trial; never call either LLM endpoint."""
+        await self.producer.bind_image_trial(approval)
+        binding = approval.candidate.binding
+        if self.clock() < approval.expires_at:
+            frozen = deepcopy(frozen_brief)
+            approval.verify_brief(frozen)
+            stage = await self.repository.claim_stage(trial_binding=binding)
+            if stage is not None:
+                await self._stage(stage, trial=approval, frozen_brief=frozen)
+                return True
+        value = await self.repository.claim(trial_binding=binding)
+        if value is None:
+            return False
+        await self._execute(value, reconcile=False)
+        return True
+
     async def reconcile_image(self, job_id, revision):
         value = await self.repository.reconcile_image_stage(job_id, revision)
         await self._stage(value, reconcile=True)
 
-    async def _stage(self, value, *, reconcile=False):
+    async def reconcile_trial_image(self, approval):
+        await self.producer.bind_image_trial(approval)
+        binding = approval.candidate.binding
+        value = await self.repository.reconcile_image_stage(
+            binding.job_id, binding.revision, trial_binding=binding,
+        )
+        await self._stage(value, reconcile=True, trial=approval)
+
+    async def _stage(self, value, *, reconcile=False, trial=None, frozen_brief=None):
         result_received = False
         post_started = False
         try:
             async with asyncio.timeout(self.remaining(value)):
                 if not reconcile and not await self.repository.authorize_stage(value):
                     return
-                if value.stage == 'brief':
+                if trial is not None:
+                    if value.stage == 'brief' and not reconcile:
+                        result = await self.producer.frozen_trial_brief(
+                            value, trial, frozen_brief, self.remaining(value),
+                        )
+                    elif value.stage == 'image':
+                        operation = self.producer.lookup_image if reconcile else self.producer.submit_image
+                        result = await operation(value, self.remaining(value), trial=trial)
+                    else:
+                        raise ExecutionError('INVALID_IMAGE_TRIAL')
+                elif value.stage == 'brief':
                     result = await self.producer.brief(value, self.remaining(value))
                 elif value.stage == 'image':
                     operation = self.producer.lookup_image if reconcile else self.producer.submit_image
@@ -110,6 +146,13 @@ class ExecutionWorker:
 
     async def reconcile(self, dispatch_id):
         value = await self.repository.reconcile_claim(dispatch_id)
+        await self._execute(value, reconcile=True)
+
+    async def reconcile_trial_channel(self, approval, dispatch_id):
+        await self.producer.bind_image_trial(approval)
+        value = await self.repository.reconcile_claim(
+            dispatch_id, trial_binding=approval.candidate.binding,
+        )
         await self._execute(value, reconcile=True)
 
     async def _execute(self, value, *, reconcile):

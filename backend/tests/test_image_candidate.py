@@ -1,6 +1,7 @@
 """Opt-in candidate integration using synthetic HTTP/validators, no real models."""
 from copy import deepcopy
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import unittest
@@ -11,7 +12,7 @@ import httpx
 
 from app.services.ad_execution import StageResult,ExecutionError,image_artifacts
 from app.services.execution_producer import ExecutionProducer,ImageValidation
-from app.services.image_candidate import ImageCandidate
+from app.services.image_candidate import ImageCandidate, ImageTrialApproval, image_json_sha256
 from app.services.image_client import ImageClient
 from app.services.llm_stages import LLMStages
 from app.services.service_http import ServiceHTTP,ServiceHTTPError
@@ -90,6 +91,61 @@ class CandidateTests(unittest.IsolatedAsyncioTestCase):
 
     def stage(self):
         return replace(self.h.stage('image'),brief_response={**deepcopy(BRIEF),'meta':{**META,'trace':{'approved':'synthetic'}}})
+
+    def trial_approval(self, brief, *, expires_at=None):
+        return ImageTrialApproval(
+            self.approval, image_json_sha256(self.h.source.submission['job']),
+            image_json_sha256(brief), expires_at or datetime.now(timezone.utc) + timedelta(minutes=5),
+        )
+
+    async def test_trial_worker_reuses_frozen_brief_and_posts_only_fixed_image_job(self):
+        stage = self.stage()
+        frozen = stage.brief_response
+        trial = self.trial_approval(frozen)
+        repository = AsyncMock()
+        repository.claim_stage.side_effect = [self.h.stage('brief'), stage]
+        worker = ExecutionWorker(repository, self.h.producer, AsyncMock())
+        self.assertTrue(await worker.run_image_trial_once(trial, frozen))
+        self.assertEqual(self.h.requests, [])
+        self.assertEqual(repository.finish_stage.await_args.args[1].response, frozen)
+        self.assertTrue(await worker.run_image_trial_once(trial, frozen))
+        repository.claim_stage.assert_awaited_with(trial_binding=self.approval.binding)
+        posts = [request for request in self.h.requests if request.method == 'POST']
+        self.assertEqual([request.url.path for request in posts], [self.image.path(stage.binding)])
+        self.assertEqual(json.loads(posts[0].content)['brief_response'], frozen)
+
+    async def test_trial_rejects_changed_approval_and_rechecks_expiry_after_readyz(self):
+        stage = self.stage()
+        trial = self.trial_approval(stage.brief_response)
+        wrong_owner = replace(trial, owner_sha256='a' * 64)
+        with self.assertRaises(ExecutionError) as caught:
+            await self.h.producer.submit_image(stage, 4, trial=wrong_owner)
+        self.assertEqual(caught.exception.code, 'IMAGE_TRIAL_OWNER_MISMATCH')
+        self.assertEqual(self.h.requests, [])
+        self.h.producer.clock = unittest.mock.Mock(side_effect=[
+            trial.expires_at - timedelta(seconds=1), trial.expires_at,
+        ])
+        with self.assertRaises(ExecutionError) as caught:
+            await self.h.producer.submit_image(stage, 4, trial=trial)
+        self.assertEqual(caught.exception.code, 'IMAGE_TRIAL_APPROVAL_EXPIRED')
+        self.assertEqual([request.method for request in self.h.requests], ['GET'])
+
+    async def test_expired_trial_only_recovers_existing_work_without_a_new_stage(self):
+        stage = self.stage()
+        frozen = stage.brief_response
+        trial = self.trial_approval(frozen, expires_at=datetime.now(timezone.utc) - timedelta(seconds=1))
+        repository = AsyncMock()
+        repository.claim.return_value = None
+        repository.reconcile_image_stage.return_value = stage
+        worker = ExecutionWorker(repository, self.h.producer, AsyncMock())
+        self.assertFalse(await worker.run_image_trial_once(trial, frozen))
+        repository.claim_stage.assert_not_awaited()
+        repository.claim.assert_awaited_once_with(trial_binding=stage.binding)
+        await worker.reconcile_trial_image(trial)
+        repository.reconcile_image_stage.assert_awaited_once_with(
+            stage.binding.job_id, stage.binding.revision, trial_binding=stage.binding,
+        )
+        self.assertEqual([request.method for request in self.h.requests], ['GET', 'GET'])
 
     async def test_brief_meta_survives_validation_projection_and_wire_copy(self):
         result=await self.h.producer.brief(self.h.stage('brief'),4)
