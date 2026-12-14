@@ -44,6 +44,7 @@ from app.publishing.instagram import (
     PublishResult,
     PublishUncertainError,
     is_caption_rejection,
+    is_meta_unavailable,
     publish_rejection_code,
 )
 from app.schemas import KST
@@ -1352,6 +1353,35 @@ def test_대조도_계정이_다르면_조회하지_않는다() -> None:
         publisher(meta).reconcile("300", account_id="1")
     assert info.value.code == "ACCOUNT_MISMATCH"
     assert meta.requests == []
+
+# ---- 한도 조회 감시 타이머 (PR 2) ----
+
+
+def test_한도_조회는_150초_감시_타이머를_켜고_정리한다() -> None:
+    limit = publisher(FakeMeta(limit_reply())).get_publishing_limit()
+    assert limit.remaining == 48
+    timer = FakeTimer.made[0]
+    assert timer.delay == 150.0
+    assert timer.started and timer.cancelled and timer.joined
+
+
+def test_한도_조회_도중_끝_시각에_끊기면_DeadlineExceededError() -> None:
+    def timer_rings_during_limit() -> Exception:
+        FakeTimer.made[0].fire()
+        return httpx2.ReadError("connection closed")
+
+    with pytest.raises(DeadlineExceededError):
+        publisher(FakeMeta(timer_rings_during_limit)).get_publishing_limit()
+
+
+@pytest.mark.parametrize(
+    ("http", "transient", "expected"),
+    [(400, False, False), (403, False, False), (400, True, True), (500, False, True), (503, False, True), (200, False, True)],
+)
+def test_Meta_일시_장애_판단(http: int, transient: bool, expected: bool) -> None:
+    error = InstagramApiError("단계", http, code=1, subcode=2, is_transient=transient)
+    assert is_meta_unavailable(error) is expected
+
 
 # ---- #75 Backend 리뷰 반영: 보낸 뒤 스트림 오류, 끝 시각을 넘긴 준비 성공 ----
 

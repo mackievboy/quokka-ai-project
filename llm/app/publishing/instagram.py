@@ -95,8 +95,8 @@ NEW_REQUEST_MARGIN_SECONDS = 60.0  # 끝 시각 이 시간 전부터는 새 Meta
 URL_MIN_REMAINING_SECONDS = 1200.0  # 시작 때 사진 주소가 이만큼(20분) 남아 있어야 시작한다
 CONTAINER_LIFETIME = timedelta(hours=24)  # Meta 컨테이너는 만든 뒤 24시간이 지나면 만료된다
 
-# 게시(publish_prepared)·대조(reconcile) 한 번의 LLM 쪽 상한. Backend 호출 timeout 180초(#74 4절)보다 짧게 둔다.
-# 끝나면 감시 타이머가 연결을 닫는다. 게시 요청 도중 닫히면 결과 불명이다.
+# 게시(publish_prepared)·대조(reconcile)·한도 조회 한 번의 LLM 쪽 상한. Backend 호출 timeout 180초(#74 4절)보다
+# 짧게 둔다. 끝나면 감시 타이머가 연결을 닫는다. 게시 요청 도중 닫히면 결과 불명이다.
 PUBLISH_FINISH_SECONDS = 150.0
 
 # 캐러셀 사진 수. Meta 문서끼리 최대 10장/20장으로 어긋나서 작은 쪽(10장)을 쓴다.
@@ -525,6 +525,11 @@ class InstagramClient:
         self._timer = timer  # prepare의 끝 시각 감시 타이머 (확인용으로 가짜 타이머를 끼울 수 있다)
         self._aborted = False  # 감시 타이머가 연결을 닫았으면 True. 그 뒤로는 요청을 보내지 않는다
 
+    @property
+    def account_id(self) -> str:
+        """이 서버가 게시하는 계정 ID (IG_USER_ID). 준비 응답의 account_id로 돌려준다."""
+        return self._config.user_id
+
     # ---- 연결 정리 ----
 
     def close(self) -> None:
@@ -834,9 +839,8 @@ class InstagramClient:
         except (InstagramNetworkError, DeadlineExceededError):
             raise PublishNotSentError("META_UNAVAILABLE") from None
         except InstagramApiError as error:
-            unavailable = error.is_transient or error.http_status >= 500 or error.http_status < 400
             raise PublishNotSentError(
-                "META_UNAVAILABLE" if unavailable else "META_REJECTED",
+                "META_UNAVAILABLE" if is_meta_unavailable(error) else "META_REJECTED",
                 http_status=error.http_status,
                 meta_code=error.code,
                 meta_subcode=error.subcode,
@@ -1002,13 +1006,19 @@ class InstagramClient:
         GET /{ig_user_id}/content_publishing_limit?fields=quota_usage,config
         → {"data": [{"quota_usage": 2, "config": {"quota_total": 50, "quota_duration": 86400}}]}
         한도가 남았는지 보고 게시를 막을지·미룰지는 Backend가 정한다. 여기서는 값만 돌려준다.
+        PUBLISH_FINISH_SECONDS(150초)가 지나면 감시 타이머가 연결을 닫는다(DeadlineExceededError).
         """
         step = "한도 조회"
-        body = self._request(
-            step,
-            "GET",
-            f"/{self._config.user_id}/content_publishing_limit",
-            params={"fields": "quota_usage,config"},
+        deadline = self._clock() + PUBLISH_FINISH_SECONDS
+        body = self._with_watchdog(
+            PUBLISH_FINISH_SECONDS,
+            lambda: self._request(
+                step,
+                "GET",
+                f"/{self._config.user_id}/content_publishing_limit",
+                deadline=deadline,
+                params={"fields": "quota_usage,config"},
+            ),
         )
         data = body.get("data")
         item = data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else {}
@@ -1163,6 +1173,14 @@ def _is_fetch_failure(error: InstagramApiError) -> bool:
 def is_caption_rejection(error: InstagramApiError) -> bool:
     """최종 컨테이너 만들기에서 게시글이 한도를 넘었다는 거절인지 (CAPTION_REJECTIONS → CAPTION_INVALID)."""
     return error.http_status == 400 and (error.code, error.subcode) in CAPTION_REJECTIONS
+
+
+def is_meta_unavailable(error: InstagramApiError) -> bool:
+    """Meta 오류가 일시 장애(META_UNAVAILABLE)인지. 아니면 토큰·권한 등 거절(META_REJECTED)이다.
+
+    일시 장애 표시가 있거나, 5xx이거나, 오류가 아닌 상태 번호인데 답의 모양이 이상한 경우(예: 200인데 JSON이 아님)다.
+    """
+    return bool(error.is_transient) or error.http_status >= 500 or error.http_status < 400
 
 
 def publish_rejection_code(error: InstagramApiError) -> str | None:

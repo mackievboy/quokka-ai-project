@@ -15,6 +15,6 @@ def _no_real_openai_settings(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _no_real_instagram_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    """실제 인스타 토큰·계정으로 게시하는 일이 테스트에서 생기지 않게 지운다."""
-    for name in ("IG_USER_ID", "IG_API_HOST", "IG_ACCESS_TOKEN", "IG_API_VERSION"):
+    """실제 인스타 토큰·계정과 서비스 토큰으로 게시하는 일이 테스트에서 생기지 않게 지운다."""
+    for name in ("IG_USER_ID", "IG_API_HOST", "IG_ACCESS_TOKEN", "IG_API_VERSION", "LLM_SERVICE_TOKEN"):
         monkeypatch.delenv(name, raising=False)
