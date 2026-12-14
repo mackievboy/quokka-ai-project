@@ -9,7 +9,7 @@ POST /generate: 입력 검사 → 광고 생성 → 규칙 검사 → 결과와 
 import logging
 from collections.abc import Callable
 from functools import lru_cache
-from typing import Annotated
+from typing import Annotated, cast
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler
@@ -18,16 +18,32 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.generators.ad_copy import AdClient, AdGenerationError, OpenAIAdClient, generate_ad
+from app.generators.ad_copy import (
+    AdClient,
+    AdGenerationError,
+    OpenAIAdClient,
+    OpenAIStructuredClient,
+    StructuredClient,
+    generate_ad,
+)
+from app.generators.post import generate_post
+from app.generators.prompt import build_brief, generate_brief
 from app.schemas import (
     AdRequest,
+    BriefDraft,
+    BriefRequest,
+    BriefResponse,
+    CallMeta,
     ErrorDetail,
     ErrorResponse,
     GenerateResponse,
     GenerationMeta,
     IssueItem,
+    PostRequest,
+    PostResponse,
 )
-from app.validators.rules import check_ad
+from app.validators.brief import check_brief
+from app.validators.rules import Issue, check_ad
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +105,22 @@ def get_ad_client_factory() -> Callable[[], AdClient]:
     확인·테스트에서는 app.dependency_overrides로 가짜 클라이언트를 돌려주는 함수로 바꿔 끼운다.
     """
     return get_ad_client
+
+
+@lru_cache(maxsize=1)
+def get_structured_client() -> StructuredClient:
+    """두 단계 흐름(/brief, /post)이 함께 쓰는 실제 OpenAI 클라이언트. 만드는 규칙은 get_ad_client()와 같다."""
+    return OpenAIStructuredClient()
+
+
+def get_structured_client_factory() -> Callable[[], StructuredClient]:
+    """get_ad_client_factory()와 같은 이유로 클라이언트 대신 만드는 함수를 넘긴다."""
+    return get_structured_client
+
+
+def _issue_items(issues: list[Issue]) -> list[IssueItem]:
+    # 검사기는 소문자 code를 쓰고, API 응답에서는 오류 code와 같은 대문자 표기로 바꾼다.
+    return [IssueItem(field=i.field, code=i.code.upper(), message=i.message) for i in issues]
 
 
 # 클라이언트를 만들 때(설정 없음)와 생성 중 실패를 한곳에서 같은 모양으로 바꾼다.
@@ -190,4 +222,78 @@ def generate(
             input_tokens=result.input_tokens,
             output_tokens=result.output_tokens,
         ),
+    )
+
+
+@app.post(
+    "/brief",
+    response_model=BriefResponse,
+    responses={
+        400: {"model": ErrorResponse},
+        422: {"description": "사용하지 않음: 입력 오류는 400 INVALID_REQUEST로 돌려준다"},
+        500: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+def brief(
+    request: BriefRequest,
+    client_factory: Annotated[Callable[[], StructuredClient], Depends(get_structured_client_factory)],
+) -> BriefResponse:
+    """두 단계 흐름 1단계: 사장님 입력으로 이미지 엔진에 넘길 광고 기획서를 만든다.
+
+    LLM은 사진·장소·시간·프로모션을 보지 않는다. 장소·시간·프로모션·메뉴판과 규칙 줄은 코드가 붙인다.
+    오류 응답·로그 규칙은 /generate와 같다. 규칙 위반(issues)이 있어도 200으로 돌려준다.
+    """
+    client = client_factory()  # 입력 검사를 통과한 뒤에 만든다
+    result = generate_brief(request, client)
+    draft = cast(BriefDraft, result.content)  # generate_structured()가 BriefDraft 모양을 이미 검사했다
+    return BriefResponse(
+        brief=build_brief(request, draft),
+        issues=_issue_items(check_brief(request, draft)),
+        meta=GenerationMeta(
+            model=result.model,
+            elapsed_seconds=result.elapsed_seconds,
+            input_tokens=result.input_tokens,
+            output_tokens=result.output_tokens,
+        ),
+    )
+
+
+@app.post(
+    "/post",
+    response_model=PostResponse,
+    responses={
+        400: {"model": ErrorResponse},
+        422: {"description": "사용하지 않음: 입력 오류는 400 INVALID_REQUEST로 돌려준다"},
+        500: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+def post(
+    request: PostRequest,
+    client_factory: Annotated[Callable[[], StructuredClient], Depends(get_structured_client_factory)],
+) -> PostResponse:
+    """두 단계 흐름 2단계: 기획서·엔진 결과·SNS 완성 이미지로 게시글·짧은 게시글·랜딩 소개 글·해시태그를 만든다.
+
+    생성 → 코드 검사(찾은 곳) → 편집 → 심사 (LLM 호출 3번). 어느 호출이든 실패하면 /generate와 같은 오류 응답.
+    돌려주는 것은 Backend에 필요한 칸뿐이다. 가게 줄·메뉴 줄·해시태그는 게시할 때 붙인다.
+    """
+    client = client_factory()  # 입력 검사를 통과한 뒤에 만든다
+    result = generate_post(request, client)
+    return PostResponse(
+        post=result.post,
+        short_post=result.short_post,
+        hashtags=result.hashtags,
+        landing_intro=result.landing_intro,
+        issues=_issue_items(result.issues),
+        meta=[
+            CallMeta(
+                step=step,
+                model=call.model,
+                elapsed_seconds=call.elapsed_seconds,
+                input_tokens=call.input_tokens,
+                output_tokens=call.output_tokens,
+            )
+            for step, call in result.calls
+        ],
     )

@@ -9,8 +9,10 @@
 #   출력 제한(글자 수·개수·형식·입력과의 일치)은 프롬프트로 안내하고 app/validators/(검수기)에서 검사한다.
 #   출력 스키마는 결과의 "모양"만 정한다.
 
+import base64
+import binascii
 from datetime import timedelta, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import (
     AfterValidator,
@@ -328,3 +330,404 @@ class ErrorDetail(BaseModel):
 
 class ErrorResponse(BaseModel):
     error: ErrorDetail
+
+
+# ---------------------------------------------------------------------------
+# 두 단계 흐름 1단계: 기획서 (POST /brief, 2026-12-11)
+#
+# 사장님 입력 → LLM이 다시 써서 기획서 → Backend가 보관하고 이미지 엔진(세희님)에 넘긴다.
+# LLM은 사진을 보지 않는다. 장소·시간·프로모션도 LLM에 넣지 않고 코드가 기획서에 그대로 붙인다.
+#
+# 두 겹으로 나눈다.
+#   BriefDraft: LLM 출력 모양. 프롬프트(prompts/brief_system.txt)와 한 쌍이라 함께 바뀔 수 있다.
+#   Brief:      Backend·엔진에 주는 모양(계약). 바꾸려면 Backend·이미지 담당과 협의한다.
+# ---------------------------------------------------------------------------
+
+BRIEF_VERSION = "v6z6"  # 기획서 판. 프롬프트나 규칙 줄을 바꾸면 올린다 (v6z6: 한 줄 소개 입력, how_to_eat·owner_notes 칸, 음식 이해 매력은 특징 메모)
+STORE_INTRO_MAX = 50  # LLM 안전: 가게를 한 문장으로 소개하면 충분 (실험 입력 18~24자). 길면 지시문을 끼워 넣을 공간이 생긴다
+BRIEF_OWNER_APPEALS_MAX = 5
+BRIEF_FOOD_APPEALS_MAX = 5
+BRIEF_VISUAL_APPEALS_MAX = 1  # 이미지 담당 제안: 사진에 없는 모습은 최대 1개, 허락일 뿐 요청이 아님
+# 근거 값. unique·owner_appeals는 "묘사", food_appeals는 "음식 이해", visual_appeals는 둘 중 하나
+BASIS_OWNER = "묘사"
+BASIS_FOOD = "음식 이해"
+
+
+class BriefStoreInfo(StoreInfo):
+    # /brief만 받는 칸. /generate의 StoreInfo는 그대로 둔다 (모르는 칸은 거부).
+    # 가게 한 줄 소개 (선택, 사장님 입력). 없으면 프롬프트에 "없음"으로 들어간다.
+    intro: Annotated[str | None, _chars(STORE_INTRO_MAX)] = None
+
+    _blank_intro = field_validator("intro", mode="before")(_blank_to_none)
+
+
+class BriefRequest(AdRequest):
+    # /generate와 같은 사장님 입력 + 가게 한 줄 소개(선택). 사진은 받지 않는다 (사진은 이미지 엔진만 본다).
+    store: BriefStoreInfo
+
+
+# LLM 출력 (OpenAI structured output). description은 실험(기획서 v6z2~v6z6 출력 모양)과 글자 하나까지 같게 둔다.
+# BasedItem·VisualAppeal·DraftMood는 실험도 이 파일의 것을 그대로 썼다.
+class BasedItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(description="내용 (한국어)")
+    basis: str = Field(description="근거: 묘사 / 메뉴판 / 음식 이해")
+
+
+class VisualAppeal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(description="음식 자체의 모습 한 줄")
+    shows: str = Field(description="이 모습이 보여 주는 맛·식감")
+    basis: str = Field(description="근거: 묘사 / 음식 이해")
+
+
+class DraftMood(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ko: str | None = Field(description="사장님이 입력한 분위기의 느낌을 이 음식에 붙인 짧은 한국어 구 (입력 없음이면 null)")
+    en: str | None = Field(description="ko의 영어 형용사 1~2개 (입력 없음이면 null)")
+
+
+HowToEatBasis = Literal["묘사", "음식 이해"]
+OwnerNoteKind = Literal["먹는 때", "손님 반응", "포장", "숫자", "새 소식"]
+
+
+class HowToEat(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(description="먹는 법 한 문장 (사장님 말이면 맞춤법·오타만 바로잡아 옮김)")
+    basis: HowToEatBasis = Field(description="근거")
+
+
+class OwnerNote(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: OwnerNoteKind = Field(description="종류")
+    text: str = Field(description="사장님이 쓴 문장 (맞춤법·오타만 바로잡음)")
+
+
+class BriefDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    product: str = Field(description="상품 소개 한두 문장 (한국어)")
+    unique: list[BasedItem] = Field(description="이 가게만의 특징, 근거 묘사 (없으면 빈 목록)")
+    owner_appeals: list[BasedItem] = Field(description="사장님 입력에서 찾은 매력 최대 5개 (없으면 빈 목록)")
+    food_appeals: list[BasedItem] = Field(
+        description="음식 이해로 찾은 매력 최대 5개, owner_appeals에 없는 것만 (없으면 빈 목록)"
+    )
+    hero_appeal: str = Field(description="사게 만드는 힘이 가장 큰 매력 하나의 text를 글자 그대로")
+    visual_appeals: list[VisualAppeal] = Field(
+        description="hero_appeal의 맛·식감이 담긴 음식의 모습 최대 1개 (없으면 빈 목록)"
+    )
+    how_to_eat: HowToEat | None = Field(description="이 음식을 먹는 고유한 방법 하나 (없으면 null)")
+    owner_notes: list[OwnerNote] = Field(
+        description="위 칸에 담기지 않은 사장님 가게 이야기: 먹는 때, 손님 반응, 포장, 숫자, 새 소식 (없으면 빈 목록)"
+    )
+    mood: DraftMood
+
+
+# Backend·이미지 엔진에 주는 기획서 (계약). 세희님께 보낸 기획서 JSON과 같은 모양이다.
+# v6z6에서 store.intro, how_to_eat, owner_notes를 더했다 (Backend·이미지 담당 확인 필요).
+class BriefStore(BaseModel):
+    name: str
+    category: str
+    intro: str | None  # 가게 한 줄 소개 (사장님 입력, 없으면 null)
+
+
+class BriefFeaturedMenu(BaseModel):
+    name: str
+    price: int | None  # null이면 가격을 쓰지 않는다
+
+
+class BriefToday(BaseModel):
+    place: str
+    start_at: AwareDatetime
+    end_at: AwareDatetime
+    hours_text: str  # 사람이 읽는 영업 시간 (예: 12월 14일(월) 07:30~12:00)
+    promotion: str | None
+
+
+class BriefMenuItem(BaseModel):
+    name: str
+    price: int | None
+    featured: bool  # 광고할 메뉴인지
+
+
+class BriefMood(BaseModel):
+    input: str | None  # 사장님이 입력한 분위기 (없으면 null)
+    ko: str | None  # input이 null이면 null
+    en: str | None  # input이 null이면 null
+
+
+class Brief(BaseModel):
+    brief_version: str
+    store: BriefStore
+    featured_menu: BriefFeaturedMenu
+    today: BriefToday
+    product: str
+    unique_features: list[BasedItem]
+    hero_appeal: str
+    owner_appeals: list[BasedItem]
+    food_appeals: list[BasedItem]
+    visual_appeals: list[VisualAppeal]
+    how_to_eat: HowToEat | None  # 먹는 법 (근거가 "음식 이해"면 이 음식의 일반 이야기, 사장님 추천 아님)
+    owner_notes: list[OwnerNote]  # 위 칸에 담기지 않은 사장님 가게 이야기
+    menu_board: list[BriefMenuItem]
+    mood: BriefMood
+    fact_rules: list[str]  # 코드가 넣는 사실 규칙 (prompts/brief_fact_rules.txt)
+    creative_rules: list[str]  # 코드가 넣는 창작 규칙 (prompts/brief_creative_rules.txt)
+
+
+class BriefResponse(BaseModel):
+    brief: Brief
+    issues: list[IssueItem]
+    meta: GenerationMeta
+
+
+# ---------------------------------------------------------------------------
+# 두 단계 흐름 2단계: 게시글 (POST /post, 2026-12-11)
+#
+# Backend가 보내는 것: 지금 사장님 입력(store·today) + /brief 기획서 + 엔진 결과(큰 글자·콘셉트) + SNS 완성 이미지
+# 사실(가게·메뉴·장소·시간·프로모션)은 store·today에서, 매력은 brief에서 가져온다.
+# 흐름: 생성(후보 3개 + 짧은 게시글 + 랜딩 글 + 해시태그) → 찾은 곳 → 편집(다섯 글 한 번에) → 심사 → 고르기
+# Backend에 돌려주는 것: post, short_post, hashtags, landing_intro, issues, meta (필요한 칸만)
+# ---------------------------------------------------------------------------
+
+# 이미지 (SNS 완성 이미지). URL은 받지 않는다(서버가 밖으로 요청하지 않게, SSRF 방지).
+# - 형식은 jpeg·png·webp만. media_type만 믿지 않고 파일 머리 바이트로 실제 형식을 확인한다.
+# - 크기 상한: 실험 이미지는 1.5MB 안팎이라 넉넉히 5MB. Backend 요청 크기 상한과 함께 맞춘다 (협의 필요).
+IMAGE_MAX_BYTES = 5 * 1024 * 1024
+# base64는 3바이트를 4글자로 쓴다. 풀기 전에 글자 수로 먼저 막아 큰 입력을 풀지 않는다.
+IMAGE_BASE64_MAX = -(-IMAGE_MAX_BYTES // 3) * 4
+
+# Backend를 거쳐 다시 들어오는 기획서·엔진 결과의 글자 수 상한 (LLM 쪽 초안, 협의 필요).
+# 실험(기획서 v6p~v6t)에서 product 50~90자, 매력 한 줄 20~45자, mood.ko 15~25자.
+BRIEF_PRODUCT_MAX = 300
+BRIEF_ITEM_MAX = 150  # 매력·특징·모습 한 줄
+BRIEF_MOOD_MAX = 80
+BRIEF_UNIQUE_MAX = 5
+BRIEF_OWNER_NOTES_MAX = 10  # 사장님 이야기: 묘사(100자)와 한 줄 소개(50자)에서 나오므로 실험에서 1~3개, 넉넉히
+# 엔진 결과: 실험에서 큰 글자 6~10자, 콘셉트 150~250자
+SNS_COPY_MAX = 50
+SNS_CONCEPT_MAX = 800
+
+# 생성 결과 (프롬프트 post_system.txt와 같은 숫자. 검사기가 쓴다)
+POST_CANDIDATES = 3
+POST_HASHTAGS = 5  # Instagram 게시물당 해시태그 한도 (#74 합의: 생성 5개)
+SHORT_POST_MAX = 80  # #74 합의: 최대 80자, 이모지 1개
+SHORT_POST_EMOJI_MAX = 1
+LANDING_POST_MAX = 120  # 랜딩 소개 글: 70자 안팎, 최대 120자
+
+
+def _magic_type(data: bytes) -> str | None:
+    # 파일 머리 바이트로 실제 형식을 알아낸다.
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+class ImageInput(BaseModel):
+    """/post에 넣는 SNS 완성 이미지.
+
+    경계: 실제 디코딩·픽셀 수·SHA·출처 검증은 Image가 하고, Backend는 검증을 통과한 같은 revision의 파일만 넘긴다.
+    여기서는 base64·크기·파일 머리 바이트만 본다. 머리만 맞고 속이 깨진 파일은 걸러지지 않는다.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    media_type: Literal["image/jpeg", "image/png", "image/webp"]
+    # base64 글자 (data: 접두어 없이). 줄바꿈·공백 없는 표준 base64만 받는다.
+    data: Annotated[str, Field(min_length=1, max_length=IMAGE_BASE64_MAX)]
+
+    @model_validator(mode="after")
+    def _check_image(self) -> "ImageInput":
+        try:
+            raw = base64.b64decode(self.data, validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError("이미지 base64 형식이 아닙니다") from None
+        if len(raw) > IMAGE_MAX_BYTES:
+            raise ValueError(f"이미지는 최대 {IMAGE_MAX_BYTES // (1024 * 1024)}MB입니다")
+        if _magic_type(raw) != self.media_type:
+            raise ValueError("이미지 실제 형식이 media_type과 다릅니다")
+        return self
+
+    def data_url(self) -> str:
+        return f"data:{self.media_type};base64,{self.data}"
+
+
+_BriefText = Annotated[str, Field(min_length=1), _chars(BRIEF_ITEM_MAX)]
+
+
+class BriefItemInput(BaseModel):
+    # 기획서의 특징·매력 한 줄. 근거(basis)는 게시글에 쓰지 않으므로 받기만 한다.
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    text: _BriefText
+
+
+class BriefHowToEatInput(BaseModel):
+    # 기획서 v6z6의 먹는 법. 근거는 게시글 프롬프트에서 "사장님 말"인지 "음식 이해"인지 밝히는 데 쓴다.
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    text: _BriefText
+    basis: HowToEatBasis
+
+
+class BriefOwnerNoteInput(BaseModel):
+    # 기획서 v6z6의 사장님 이야기 한 줄 (먹는 때·손님 반응·포장·숫자·새 소식)
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    kind: OwnerNoteKind
+    text: _BriefText
+
+
+class BriefMoodInput(BaseModel):
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    ko: Annotated[str, Field(min_length=1), _chars(BRIEF_MOOD_MAX)] | None = None  # 사장님 분위기 입력이 없으면 null
+
+
+class PostBriefInput(BaseModel):
+    # /brief가 돌려준 기획서 전체를 그대로 받는다. 게시글에 쓰는 칸만 길이·개수를 검사하고 나머지 칸은 버린다.
+    # (LLM이 만든 글이지만 Backend를 거쳐 다시 들어오므로 입력으로 검사한다. 가게·메뉴·장소·시간은 store·today를 쓴다)
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    product: Annotated[str, Field(min_length=1), _chars(BRIEF_PRODUCT_MAX)]
+    unique_features: Annotated[list[BriefItemInput], Field(max_length=BRIEF_UNIQUE_MAX)]
+    owner_appeals: Annotated[list[BriefItemInput], Field(max_length=BRIEF_OWNER_APPEALS_MAX)]
+    food_appeals: Annotated[list[BriefItemInput], Field(max_length=BRIEF_FOOD_APPEALS_MAX)]
+    hero_appeal: _BriefText
+    mood: BriefMoodInput
+    # v6z6에서 더한 칸. v6w 이전 기획서에는 없으므로 없으면 "없음"으로 본다.
+    how_to_eat: BriefHowToEatInput | None = None
+    owner_notes: Annotated[list[BriefOwnerNoteInput], Field(max_length=BRIEF_OWNER_NOTES_MAX)] = []
+
+
+class EngineResult(BaseModel):
+    # 이미지 엔진(세희님)이 만든 SNS 광고의 글
+    model_config = _INPUT_CONFIG
+
+    sns_copy: Annotated[str, Field(min_length=1), _chars(SNS_COPY_MAX)]  # 이미지에 크게 들어간 광고 문구
+    sns_concept: Annotated[str, Field(min_length=1), _chars(SNS_CONCEPT_MAX)]  # 이미지를 어떤 장면으로 만들었는지
+
+
+class PostRequest(BaseModel):
+    model_config = _INPUT_CONFIG
+
+    store: StoreInfo  # 지금 매장 정보
+    today: TodayBusiness  # 지금 영업 정보 (기획서를 만든 뒤 바뀌었을 수 있다)
+    brief: PostBriefInput
+    engine: EngineResult
+    image: ImageInput  # SNS 완성 이미지
+
+
+# LLM 출력 (생성·심사·편집). 프롬프트와 한 쌍이라 함께 바뀔 수 있다. Backend에는 보내지 않는다.
+class PostAppeal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    appeal: str = Field(description="기획서에 적힌 매력")
+    kind: Literal["구성", "맛·식감", "관계"] = Field(description="매력의 종류")
+    in_image: Literal["쓰임", "안 쓰임"] = Field(description="이미지 속 모습이나 큰 글자에 드러나 있는지")
+    obvious: Literal["당연함", "알릴 만함"] = Field(description="그 음식이면 당연히 그런 것인지")
+
+
+class PostInputRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    lettering: list[str] = Field(description="정보 글자를 뺀 광고 글자")
+    appeals: list[PostAppeal] = Field(description="기획서의 매력 전부와 쓰는 법")
+    fact_check: list[str] = Field(description="디자인 팀이 더한 것 중 근거 없는 주장")
+
+
+class PostCandidate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    approach: str = Field(description="이 후보가 무엇을 앞세워 어떻게 썼는지 한 줄")
+    instagram_caption: str = Field(description="인스타그램 게시글")
+
+
+class PostDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    input_read: PostInputRead
+    candidates: list[PostCandidate] = Field(description="서로 다른 게시글 후보 3개")
+    hashtags: list[str] = Field(description="해시태그 5개")
+    short_post: str = Field(description="짧은 게시글 (80자 이내)")
+    landing_intro: str = Field(description="랜딩페이지 소개 글 (2~3문장)")
+
+
+class JudgeWeakPoint(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    quote: str = Field(description="고칠 문장 그대로")
+    problem: str = Field(description="어떤 기준에서 왜 약한지")
+
+
+class JudgeScore(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str
+    fact_pass: bool
+    fact_issues: list[str]
+    connect: int = Field(description="문장 잇기 1~10")
+    opening: int = Field(description="첫 문장 1~10")
+    concrete: int = Field(description="구체성 1~10")
+    unity: int = Field(description="한 줄기 1~10")
+    taste: int = Field(description="맛 1~10")
+    natural: int = Field(description="말 1~10")
+    reason: str
+    weak_points: list[JudgeWeakPoint]
+
+
+class JudgeExtraFact(BaseModel):
+    # 함께 올릴 짧은 게시글·랜딩 소개 글의 사실 심사 (점수 없음, judge_s17)
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(description="short 또는 landing")
+    fact_pass: bool
+    fact_issues: list[str]
+
+
+class PostJudgement(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scores: list[JudgeScore]
+    extras: list[JudgeExtraFact] = Field(description="함께 올릴 글(short, landing)마다 사실 심사")
+    best: str
+    best_reason: str
+
+
+class EditChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    before: str = Field(description="원래 문장 그대로")
+    after: str = Field(description="고친 문장. 뺐으면 빈 글자")
+    why: str
+
+
+class EditKept(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    quote: str
+    reason: str
+
+
+class PostEditItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(description="글 id 그대로 (c1, c2, c3, short, landing)")
+    changes: list[EditChange]
+    kept: list[EditKept]
+    caption: str = Field(description="고친 글 전체")
+
+
+class PostEditBatch(BaseModel):  # 편집 한 번에 글 다섯 개 (게시글 후보 3개, 짧은 게시글, 랜딩 소개 글)
+    model_config = ConfigDict(extra="forbid")
+    edits: list[PostEditItem] = Field(description="받은 글마다 하나, 받은 순서대로")
+
+
+# Backend에 주는 응답 (계약)
+class CallMeta(BaseModel):
+    step: Literal["generate", "judge", "edit"]
+    model: str
+    elapsed_seconds: float
+    input_tokens: int
+    output_tokens: int
+
+
+class PostResponse(BaseModel):
+    post: str  # 긴 게시글 본문 (편집 끝 + 친구 태그 줄). 가게 줄·메뉴·해시태그는 게시할 때 붙인다
+    short_post: str  # 짧은 게시글 (캐러셀용)
+    hashtags: list[str]
+    landing_intro: str
+    issues: list[IssueItem]
+    meta: list[CallMeta]  # 실제로 부른 LLM 호출마다 하나 (생성·편집·심사 3개)
