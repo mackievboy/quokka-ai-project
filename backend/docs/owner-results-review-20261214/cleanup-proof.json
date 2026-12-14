@@ -1,0 +1,13 @@
+{
+  "clusters": [
+    {
+      "folder": "public-read-pg-chnvausn",
+      "pg_ctl_status": 3,
+      "temporary_key_removed": true
+    }
+  ],
+  "wrapper_hash_verified": true,
+  "snapshot_source_unchanged": true,
+  "batch_hashes_verified": true,
+  "integration_checks": 15
+}
