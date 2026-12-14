@@ -24,6 +24,10 @@ _PAGE_SIZE_MAX = {"address": 30, "keyword": 15}
 # Resource guards for this outbound client. The public API may set lower limits.
 _MAX_QUERY_BYTES = 512
 _MAX_RESPONSE_BYTES = 256 * 1024
+_MAX_DISPLAY_CHARS = 200
+# Keep display values on one line and reject bidi overrides/isolates and
+# unpaired surrogates. Ordinary Unicode text and emoji joiners remain valid.
+_INVALID_DISPLAY_CHAR = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff]")
 
 
 class KakaoLocalInputError(ValueError):
@@ -84,10 +88,11 @@ def _query(value: str) -> str:
     return value
 
 
-def _optional_text(value: object) -> str:
+def _display_text(value: object) -> str:
     if value is None:
         return ""
-    if type(value) is not str or any(0xD800 <= ord(char) <= 0xDFFF for char in value):
+    if (type(value) is not str or len(value) > _MAX_DISPLAY_CHARS
+            or _INVALID_DISPLAY_CHAR.search(value)):
         raise ValueError()
     return value.strip()
 
@@ -104,15 +109,16 @@ def _coordinate(value: object, maximum: int) -> float:
 def _location(kind: SearchKind, row: object) -> LocationMatch:
     if type(row) is not dict:
         raise ValueError()
+    fallback_address = _display_text(row.get("address_name"))
     if kind == "address":
         road = row.get("road_address")
         if road is not None and type(road) is not dict:
             raise ValueError()
-        road_name = _optional_text(road.get("address_name")) if road is not None else ""
+        road_name = _display_text(road.get("address_name")) if road is not None else ""
     else:
-        road_name = _optional_text(row.get("road_address_name"))
-    address = road_name or _optional_text(row.get("address_name"))
-    name = address if kind == "address" else _optional_text(row.get("place_name"))
+        road_name = _display_text(row.get("road_address_name"))
+    address = road_name or fallback_address
+    name = address if kind == "address" else _display_text(row.get("place_name"))
     if not name or not address:
         raise ValueError()
     return LocationMatch(name, address, latitude=_coordinate(row.get("y"), 90),

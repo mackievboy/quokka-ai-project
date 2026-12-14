@@ -1,6 +1,7 @@
 """Exercise the Kakao Local boundary with MockTransport and synthetic values."""
 
 import asyncio
+import json
 import logging
 import unittest
 
@@ -101,6 +102,40 @@ class KakaoLocalTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(empty.next_page)
         self.assertEqual(len(last.items), 1)
         self.assertIsNone(last.next_page)
+
+    async def test_display_text_accepts_200_unicode_characters_and_emoji_joiners(self):
+        name = "가" * 197 + "👩\u200d🍳"
+        address = "나" * 200
+        data = page(address_row(place_name=name, road_address_name=address))
+        async with self.client(lambda _: httpx.Response(200, json=data)) as client:
+            result = await client.search("keyword", QUERY, size=1)
+        self.assertEqual(result.items[0].name, name)
+        self.assertEqual(result.items[0].address, address)
+
+    async def test_invalid_display_text_rejects_the_page_with_a_safe_error(self):
+        sentinel = "synthetic-upstream-display"
+        for kind, fields in (
+            ("keyword", {"place_name": sentinel + "\n"}),
+            ("keyword", {"place_name": "가" * 201}),
+            ("keyword", {"road_address_name": sentinel + "\x85"}),
+            ("keyword", {"road_address_name": "가" * 201}),
+            ("keyword", {"address_name": sentinel + "\u202e", "road_address_name": "가상로 1"}),
+            ("address", {"address_name": sentinel + "\x00"}),
+            ("address", {"address_name": "가" * 201}),
+            ("address", {"road_address": {"address_name": sentinel + "\u2028"}}),
+            ("address", {"road_address": {"address_name": "가" * 201}}),
+            ("address", {"road_address": {"address_name": sentinel + "\ud800"}}),
+        ):
+            data = page(address_row(**{"place_name": "가상 장소", **fields}))
+            body = json.dumps(data, ensure_ascii=True).encode("ascii")
+            with self.subTest(kind=kind, fields=tuple(fields)):
+                async with self.client(lambda _: httpx.Response(
+                    200, content=body, headers={"Content-Type": "application/json"},
+                )) as client:
+                    with self.assertRaises(KakaoLocalError) as caught:
+                        await client.search(kind, QUERY, size=1)
+                    self.assertEqual(caught.exception.code, "KAKAO_LOCAL_INVALID_RESPONSE")
+                    self.assertNotIn(sentinel, str(caught.exception))
 
     async def test_invalid_query_and_provider_limits_send_no_request(self):
         async with self.client(lambda _: self.fail("Unexpected HTTP request")) as client:
