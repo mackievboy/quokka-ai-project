@@ -1,7 +1,7 @@
 # 인스타 게시 계약 (LLM ↔ Backend)
 
-- 상태: **초안**. #74에서 합의한 6단계 계약 가운데 Backend가 응답을 검증할 때 필요한 규칙을 모은다.
-- 버전: **v1 (제안)**. 바꿀 때의 규칙은 9절. Backend와 합의하면 상태를 "v1"로 바꾼다.
+- 상태: **합의** ([#88](https://github.com/mackievboy/quokka-ai-project/pull/88) 병합 `fc67bfd`, Backend 승인). #74에서 합의한 6단계 계약 가운데 Backend가 응답을 검증할 때 필요한 규칙을 모은다.
+- 버전: **v1**. 바꿀 때의 규칙은 9절.
 - 생산자: LLM (`llm/app/publishing/`, #76 `/instagram/*`)
 - 소비자: Backend (#73 `SNSHTTPAdapter`)
 - 기준 코드: main `3a1ff68` (#75 `d161750`, #76 `3a1ff68` 머지) (`llm/app/publishing/api_schemas.py`, `api.py`, `instagram.py`)
@@ -226,11 +226,11 @@ code별 뜻은 6절 표를 본다.
   | `PUBLISH_LIMIT_REACHED` | (9, 2207042) 하루 게시 한도 초과 |
   | `PUBLISH_REJECTED` | (4, 2207051) 스팸 판단, (25, 2207050) 계정 제한, (9007, 2207027) 게시할 수 있는 상태 아님, (-2, 2207020) 컨테이너 만료 |
 
-- `media_publish_sent: false`인 4xx를 Backend가 "이번 호출 미전송"으로 받을지, 어느 code부터 받을지는 Backend가 정한다. LLM 초안은 3.4 (8절 ②). 정하기 전까지 Backend는 200이 아닌 `/publish` 응답을 모두 결과 불명으로 본다.
+- `media_publish_sent: false`인 응답 가운데 Backend가 "이번 호출 미전송"으로 믿는 것은 **3.4에 열거된 응답**뿐이다(409·424와 Meta 설정 누락 503). 미전송 판정 기준과 code 목록은 #88에서 합의했고, 상태 이름·전이는 Backend가 정한다. Backend가 3.4를 구현하기 전까지는 200이 아닌 `/publish` 응답을 모두 결과 불명으로 본다.
 
-### 3.4 Backend가 믿어도 되는 경우 (8절 ② 초안)
+### 3.4 Backend가 믿어도 되는 경우
 
-> LLM 초안이다. 받아들일 범위와 상태 이름·전이는 Backend가 정한다. 정하기 전까지는 3.3 마지막 줄대로 200이 아닌 `/publish` 응답을 모두 결과 불명으로 본다.
+> 믿는 조건과 code 목록은 #88에서 합의했다. 아래 "상태 이름과 이동" 표는 LLM 제안이며 상태 이름·전이는 Backend가 정한다. Backend가 구현하기 전까지는 3.3 마지막 줄대로 200이 아닌 `/publish` 응답을 모두 결과 불명으로 본다.
 
 **공통 조건.** 아래를 모두 만족할 때만 "이번 호출 미전송" 또는 "게시 거절"로 믿는다. 하나라도 아니면 결과 불명이다.
 
@@ -309,7 +309,7 @@ code별 뜻은 6절 표를 본다.
 
 | HTTP | code | 나는 경로 | 언제 | Backend 다음 행동 (#74 제안) |
 |---|---|---|---|---|
-| 400 | `INVALID_REQUEST` | 모두 | 요청 모양·값이 틀림. `fields`에 칸 이름 | 고쳐서 다시 |
+| 400 | `INVALID_REQUEST` | 모두 | 요청 모양·값이 틀림. `fields`에 칸 이름 | prepare·reconcile: 고쳐서 다시. publish: 식별자가 없으므로 결과 불명(`unknown`)으로 기록하고, 저장된 `account_id`·`container_id`로 `/reconcile` (3.4). `/publish`는 다시 부르지 않음 (1.5) |
 | 401 | `UNAUTHORIZED` | 모두 | 서비스 토큰이 없거나 틀림 | 설정 확인. publish: 결과 불명, 인증 복구 뒤 `/reconcile` (3.4) |
 | 409 | `DEADLINE_TOO_CLOSE` | prepare | 받았을 때 새 Meta 요청 마감(`deadline_at` 60초 전)이 지남. Meta를 부르지 않음 | 새 마감으로 다시 준비 (자동 1번) |
 | 409 | `IMAGE_URL_EXPIRING` | prepare | 시작 때 사진 주소가 20분 미만 남았거나 도중에 만료 | 같은 승인 JPEG에 새 주소로 다시 준비 (자동 1번) |
@@ -343,8 +343,8 @@ code별 뜻은 6절 표를 본다.
 | # | 내용 | 누구와 |
 |---|---|---|
 | ① | 2.4의 시계 오차 허용 폭과 서버 시계 맞춤 | Backend·Infra |
-| ② | 3.3의 `media_publish_sent: false` 4xx를 "이번 호출 미전송"으로 받을 code 목록, 미전송·거절 상태 이름과 전이. **LLM 초안: 3.4** | Backend |
-| ③ | 계약 버전 표기(제안: v1)와 바꿀 때의 하위 호환 규칙. **LLM 초안: 9절** | Backend |
+| ② | 3.4에 열거된 "이번 호출 미전송" 응답의 판정 기준과 code 목록, 미전송·거절 상태 이름과 전이. **끝남: 판정 기준·code 목록은 3.4 (#88 합의). 상태 이름·전이는 Backend가 정함** | Backend |
+| ③ | 계약 버전 표기(제안: v1)와 바꿀 때의 하위 호환 규칙. **끝남: v1, 9절 (#88 합의)** | Backend |
 | ④ | 1.5의 프록시 timeout·자동 재전송 설정 실측, 두 서버 시계 편차 | Infra |
 | 다음 버전 후보 | 3.4의 "이번 호출 미전송"이 확인된 경우 Backend가 새 `send_id`로 `/publish`를 다시 부르는 예외. 켤 때는 9절의 "1.5를 바꿀 때"를 따른다 | Backend·Infra |
 
@@ -357,9 +357,7 @@ code별 뜻은 6절 표를 본다.
   1. Backend 호출 주체와 #76 LLM 배포 호스트를 확인한다. 같은 VM이면 호스트 시계 공유를 확인하고, 다른 호스트면 양쪽 NTP 상태·참조 소스·오차를 같은 시간대에 반복해 재서 편차를 적는다.
   2. 잰 값으로 Backend와 허용 폭(①)을 정하고, #73 `clock_policy`가 `deadline_at`과 `execution_finished_at`을 맞게 비교하는지 시험한다: 마감 이내·초과, 시계 동기화가 불확실한 경우, 승인된 정책이 없을 때 준비 응답을 거부하는지.
 
-## 9. 버전과 바꿀 때 규칙 (8절 ③ 초안)
-
-> LLM 초안이다. Backend와 합의하면 맨 위 상태를 "v1"로 바꾼다.
+## 9. 버전과 바꿀 때 규칙
 
 - 이 문서의 버전은 **v1**이다. 기준 코드는 맨 위에 적는다.
 - 응답에는 버전 칸을 넣지 않는다. 지금은 LLM과 Backend를 함께 배포하고, 문서 버전과 기준 코드로 맞춘다. 따로 배포하게 되면 다시 정한다.
