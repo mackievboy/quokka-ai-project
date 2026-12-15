@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { runInThisContext } from 'node:vm'
 
 import { parseOwnerAdResult, parseOptionalShortPost } from '../src/api/ownerAdResults.ts'
 import { parseArchiveReview } from '../src/api/ownerArchiveReview.ts'
@@ -307,4 +309,118 @@ assert.ok(archiveUi.includes('긴 SNS 게시글'))
 assert.ok(archiveUi.includes('짧은 SNS 게시글'))
 assert.ok(archiveUi.includes('disabled={!view.review.shortPost}'))
 
-console.log('ad result & lifecycle validation: short_post DTO, Archive boundary, 11 lifecycle states, allowed_actions & unknown guard passed')
+// 6. Synthetic BackendAdJobScreen rendering verification for PR #78 short_post (present, null, omitted)
+const require = createRequire(import.meta.url)
+const React = require('react')
+const { renderToStaticMarkup } = require('react-dom/server')
+const ts = require('typescript')
+const clientMod = require('../src/api/client.ts')
+const adFlowMod = require('../src/features/ownerApi/adFlow.ts')
+const adLifecycleMod = require('../src/features/ownerApi/adLifecycle.ts')
+const ownerAdResultsMod = require('../src/api/ownerAdResults.ts')
+
+function renderBackendAdJobWithSyntheticResult(syntheticResult) {
+  let stateIndex = 0
+  const copied = []
+  const capturedButtons = []
+  const origUseState = React.useState
+  const mockedReact = {
+    ...React,
+    useState(initial) {
+      const idx = stateIndex++
+      if (idx === 3) return [syntheticResult, () => {}]
+      if (idx === 9) return [syntheticResult?.confirmedResult?.revision ?? null, () => {}]
+      return origUseState(initial)
+    },
+    useEffect() {},
+  }
+  const el = (tag) => (props) => React.createElement(tag, null, props?.children)
+  const stubs = {
+    react: mockedReact,
+    'react/jsx-runtime': require('react/jsx-runtime'),
+    'expo-clipboard': { setStringAsync: async (v) => { copied.push(v) } },
+    'expo-crypto': { randomUUID: () => '00000000-0000-4000-8000-000000000000' },
+    '@react-navigation/native': { useIsFocused: () => true },
+    'react-native': {
+      Image: (p) => React.createElement('img', { alt: p.accessibilityLabel || '' }),
+      Keyboard: { dismiss() {} },
+      Modal: (p) => (p.visible ? React.createElement('div', null, p.children) : null),
+      Platform: { OS: 'web' },
+      Pressable: (p) => React.createElement('button', { 'aria-label': p.accessibilityLabel }, p.children),
+      Share: { share: async () => {} },
+      StyleSheet: { create: (s) => s },
+      Text: el('span'),
+      View: el('div'),
+    },
+    '../../components/AppButton': {
+      AppButton: (p) => {
+        capturedButtons.push({ label: p.label, disabled: Boolean(p.disabled), onPress: p.onPress })
+        return React.createElement('button', { disabled: Boolean(p.disabled) }, p.label)
+      },
+    },
+    '../../api/client': clientMod,
+    '../../components/AppCard': { AppCard: el('section') },
+    '../../components/AppScreen': { AppScreen: (p) => React.createElement('main', null, p.title, p.children) },
+    '../../components/Chip': { Chip: (p) => React.createElement('span', null, p.label) },
+    '../../components/FormField': { FormField: () => null },
+    '../../components/StatusBadge': { StatusBadge: (p) => React.createElement('span', null, p.label) },
+    '../../components/StatusView': { StatusView: (p) => React.createElement('div', null, p.title, p.description) },
+    '../../features/ownerApi/adFlow': adFlowMod,
+    '../../features/ownerApi/adLifecycle': adLifecycleMod,
+    '../../api/ownerAdResults': ownerAdResultsMod,
+    '../../hooks/useAppState': {
+      useAppState: () => ({
+        authPhase: 'authenticated',
+        getAccessToken: async () => 'token',
+        backendOwnerStores: [{ id: storeId, name: '시험 트럭', categoryCode: 'snack' }],
+        hasOwnerAccess: true,
+      }),
+    },
+    '../../styles/theme': {
+      colors: { brown: '#000', brownSoft: '#666', orange: '#f60', orangeSoft: '#fed', orangeDark: '#c40', danger: '#f00', green: '#090', surface: '#eee', line: '#ddd' },
+      radius: { sm: 4 },
+      spacing: { xs: 4, sm: 8, md: 12 },
+    },
+  }
+  const filename = path.join(rootDir, 'src/pages/owner/BackendAdFlowScreens.tsx')
+  const compiled = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+  const exportsObj = {}
+  runInThisContext(`(function(require, exports) {${compiled}\n})`, { filename })((spec) => {
+    if (Object.hasOwn(stubs, spec)) return stubs[spec]
+    throw new Error(`Unexpected require in BackendAdFlowScreens: ${spec}`)
+  }, exportsObj)
+
+  const html = renderToStaticMarkup(React.createElement(exportsObj.BackendAdJobScreen, {
+    navigation: { navigate() {}, replace() {}, goBack() {} },
+    route: { params: { backendSelection: { storeId, storeName: '시험 트럭', key: 'frontend:ad:test:0001', input: { menuIds: [menuId], featuredMenuId: menuId, sessionId, mood: null, promotion: null } } } },
+  }))
+  return { html, capturedButtons, copied }
+}
+
+const renderedPresent = renderBackendAdJobWithSyntheticResult(withShort)
+assert.ok(renderedPresent.html.includes('긴 SNS 게시글 본문입니다. 오늘 서울광장에서 만나요.'))
+assert.ok(renderedPresent.html.includes('서울광장 바삭한 붕어빵, 오늘 저녁까지 운영해요!'))
+const longCopyBtn = renderedPresent.capturedButtons.find(b => b.label === '긴 게시글 복사')
+const shortCopyBtn = renderedPresent.capturedButtons.find(b => b.label === '짧은 게시글 복사')
+assert.equal(longCopyBtn?.disabled, false)
+assert.equal(shortCopyBtn?.disabled, false)
+await longCopyBtn.onPress()
+await shortCopyBtn.onPress()
+assert.deepEqual(renderedPresent.copied, [
+  '긴 SNS 게시글 본문입니다. 오늘 서울광장에서 만나요.',
+  '서울광장 바삭한 붕어빵, 오늘 저녁까지 운영해요!',
+])
+
+const renderedNull = renderBackendAdJobWithSyntheticResult(withNullShort)
+assert.equal(renderedNull.html.split('긴 SNS 게시글 본문입니다. 오늘 서울광장에서 만나요.').length - 1, 1)
+assert.ok(renderedNull.html.includes('미준비'))
+assert.equal(renderedNull.capturedButtons.find(b => b.label === '긴 게시글 복사')?.disabled, false)
+assert.equal(renderedNull.capturedButtons.find(b => b.label === '짧은 게시글 복사')?.disabled, true)
+
+const renderedOmitted = renderBackendAdJobWithSyntheticResult(withOmittedShort)
+assert.ok(renderedOmitted.html.includes('미준비'))
+assert.equal(renderedOmitted.capturedButtons.find(b => b.label === '짧은 게시글 복사')?.disabled, true)
+
+console.log('ad result & lifecycle validation: short_post DTO, synthetic screen rendering, Archive boundary, 11 lifecycle states, allowed_actions & unknown guard passed')

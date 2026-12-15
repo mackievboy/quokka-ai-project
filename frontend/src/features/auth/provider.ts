@@ -106,8 +106,11 @@ export function createMockAuthProvider(storage: AuthStorage): AuthProvider {
         if (generation === signInGeneration && !signal?.aborted) {
           // 지연된 이전 쓰기가 뒤늦게 완료돼도 최신 세션이 최종 저장값이 되게 합니다.
           await storage.setItem(MOCK_ACCOUNT_KEY, serialized)
-          committedSession = { generation, value: serialized }
-          return session
+          // 두 번째 저장 도중 취소·로그아웃·다른 로그인으로 generation이 바뀐 경우 세션을 확정하지 않습니다.
+          if (generation === signInGeneration && !signal?.aborted) {
+            committedSession = { generation, value: serialized }
+            return session
+          }
         }
 
         if (committedSession && committedSession.generation > generation) {

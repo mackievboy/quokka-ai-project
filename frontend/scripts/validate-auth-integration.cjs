@@ -212,6 +212,69 @@ async function main() {
   await mock.signIn('kakao', 'primary')
   assert.equal(await mock.getAccessToken(), null)
   assert.equal((await mock.restoreSession()).id, 'mock-kakao-account-a')
+
+  // PR #42 review 6327110835 regression: cancelling during second setItem must NOT persist session across restart.
+  {
+    const delayedValues = new Map()
+    let writeCount = 0
+    const enteredSecondWrite = Promise.withResolvers()
+    const finishSecondWrite = Promise.withResolvers()
+    const delayedStorage = {
+      getItem: async (key) => delayedValues.get(key) ?? null,
+      setItem: async (key, value) => {
+        writeCount += 1
+        if (writeCount === 2) {
+          enteredSecondWrite.resolve()
+          await finishSecondWrite.promise
+        }
+        delayedValues.set(key, value)
+      },
+      removeItem: async (key) => { delayedValues.delete(key) },
+    }
+    const provider = createMockAuthProvider(delayedStorage)
+    const cancelController = new AbortController()
+    const pending = provider.signIn('kakao', 'primary', cancelController.signal)
+    await enteredSecondWrite.promise
+    cancelController.abort()
+    finishSecondWrite.resolve()
+    await assert.rejects(pending, { code: 'cancelled' })
+    // Simulate full app restart with a fresh provider instance backed by the same storage.
+    assert.equal(await createMockAuthProvider(delayedStorage).restoreSession(), null)
+  }
+
+  // PR #42 race protection: cancelling account A during second setItem must NOT wipe subsequent account B's session.
+  {
+    const raceValues = new Map()
+    let aWrites = 0
+    const enteredSecondA = Promise.withResolvers()
+    const finishSecondA = Promise.withResolvers()
+    const raceStorage = {
+      getItem: async (key) => raceValues.get(key) ?? null,
+      setItem: async (key, value) => {
+        if (value.includes('mock-kakao-account-a')) {
+          aWrites += 1
+          if (aWrites === 2) {
+            enteredSecondA.resolve()
+            await finishSecondA.promise
+          }
+        }
+        raceValues.set(key, value)
+      },
+      removeItem: async (key) => { raceValues.delete(key) },
+    }
+    const provider = createMockAuthProvider(raceStorage)
+    const cancelA = new AbortController()
+    const pendingA = provider.signIn('kakao', 'primary', cancelA.signal)
+    await enteredSecondA.promise
+    cancelA.abort()
+    const pendingB = provider.signIn('kakao', 'secondary')
+    finishSecondA.resolve()
+    await assert.rejects(pendingA, { code: 'cancelled' })
+    const sessionB = await pendingB
+    assert.equal(sessionB.id, 'mock-kakao-account-b')
+    assert.equal((await createMockAuthProvider(raceStorage).restoreSession())?.id, 'mock-kakao-account-b')
+  }
+
   await validateSupabaseSessions()
   console.log('auth integration validation: OTP failures, cancellation, reload, logout and Kakao PKCE passed')
 }

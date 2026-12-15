@@ -74,9 +74,17 @@ assert.equal(adaptPublicStoreDetail(parsePublicStoreDetail(withDetailThumbnail))
 
 for (const invalidThumbnailUrl of [
   `http://images.example.test/stores/${thumbnailStoreId}/thumbnails/${thumbnailAssetId}`,
+  `https:images.example.test/stores/${thumbnailStoreId}/thumbnails/${thumbnailAssetId}`,
+  `https:/images.example.test/stores/${thumbnailStoreId}/thumbnails/${thumbnailAssetId}`,
+  `https:///images.example.test/stores/${thumbnailStoreId}/thumbnails/${thumbnailAssetId}`,
+  `https:\\\\images.example.test/stores/${thumbnailStoreId}/thumbnails/${thumbnailAssetId}`,
   `https://images.example.test/stores/00000000-0000-4000-8000-000000000999/thumbnails/${thumbnailAssetId}`,
+  `https://images.example.test/stores/${thumbnailStoreId}/thumbnails/${thumbnailAssetId}?`,
+  `https://images.example.test/stores/${thumbnailStoreId}/thumbnails/${thumbnailAssetId}#`,
+  `https://images.example.test/stores/${thumbnailStoreId}/thumbnails/${thumbnailAssetId}?#`,
   `https://images.example.test/stores/${thumbnailStoreId}/thumbnails/${thumbnailAssetId}?token=leak`,
   `https://images.example.test/stores/${thumbnailStoreId}/thumbnails/${thumbnailAssetId}#fragment`,
+  `https://images.example.test/other/../stores/${thumbnailStoreId}/thumbnails/${thumbnailAssetId}`,
   `https://user:pass@images.example.test/stores/${thumbnailStoreId}/thumbnails/${thumbnailAssetId}`,
   ` https://images.example.test/stores/${thumbnailStoreId}/thumbnails/${thumbnailAssetId}`,
   `https://images.example.test/stores/${thumbnailStoreId}/thumbnails/bad-id`,

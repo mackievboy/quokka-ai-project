@@ -178,13 +178,17 @@ function nullableSession(value: unknown) {
 function thumbnailUrl(value: unknown, storeId: string): string | null {
   if (value === null) return null
   const raw = stringValue(value, 1, 2048)
-  if (raw !== raw.trim() || /[\u0000-\u0020\u007f]/u.test(raw)) invalid()
+  if (raw !== raw.trim() || /[\u0000-\u0020\u007f\\]/u.test(raw)) invalid()
+  // https:// 뒤에 authority가 바로 오는 절대 URL만 허용하고 빈 ?/# 구분자도 차단합니다.
+  if (!/^https:\/\/[^/\\]/u.test(raw) || raw.includes('?') || raw.includes('#')) invalid()
   let parsed: URL
   try {
     parsed = new URL(raw)
   } catch {
     return invalid()
   }
+  const pathStart = raw.indexOf('/', 'https://'.length)
+  if (pathStart === -1 || raw.slice(pathStart) !== parsed.pathname) invalid()
   const prefix = `/stores/${storeId}/thumbnails/`
   if (parsed.protocol !== 'https:' || !parsed.hostname || parsed.username || parsed.password
     || parsed.search || parsed.hash || !parsed.pathname.startsWith(prefix)) invalid()
