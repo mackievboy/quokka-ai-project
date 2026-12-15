@@ -18,6 +18,7 @@ from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.routing import Match
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.generators.ad_copy import (
@@ -189,12 +190,27 @@ class _UnexpectedErrorMiddleware:
 _TOKEN_PATHS = frozenset({"/brief", "/post", "/generate"})
 
 
+def _needs_service_token(scope: Scope) -> bool:
+    """라우터가 이 요청을 생성 경로로 보낼지, 라우터와 같은 방법(route.matches)으로 판단한다.
+
+    주소 글자만 비교하면 앞 경로(root_path, 예: /llm/brief)가 붙었을 때 라우터는 /brief를 실행하는데
+    토큰 확인은 건너뛸 수 있다 (#95 리뷰). 라우터가 쓰는 판단을 그대로 쓰면 둘이 어긋나지 않는다.
+    메서드만 다른 경우(PARTIAL, 예: GET /brief)도 확인한다. 끝에 /가 붙은 주소는 라우터가 실행하지 않고
+    307로 돌려보내므로 여기서 막지 않는다.
+    """
+    for route in app.router.routes:
+        if getattr(route, "path", None) in _TOKEN_PATHS and route.matches(scope)[0] is not Match.NONE:
+            return True
+    return False
+
+
 class _ServiceTokenMiddleware:
     """생성 경로(/brief·/post·/generate)에서 요청 본문을 읽기 전에 서비스 토큰을 확인한다.
 
     - 토큰이 없거나 틀리면 401 UNAUTHORIZED. 본문 검사·모델 호출을 하지 않는다.
     - 서버에 토큰이 설정되지 않았거나 짧으면 500 INTERNAL_ERROR. OpenAI 키가 없을 때(config_error)와 같은
       서버 설정 오류로 본다. 이때도 경로를 열어 두지 않는다.
+    - Authorization 헤더가 두 개 이상이면 어느 것을 믿을지 정할 수 없으므로 401로 막는다.
     - 토큰 값은 응답·로그에 넣지 않는다. /instagram/*은 그 경로 묶음(app/publishing/api.py)이 따로 확인한다.
     """
 
@@ -202,18 +218,17 @@ class _ServiceTokenMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope["path"] not in _TOKEN_PATHS:
+        if scope["type"] != "http" or not _needs_service_token(scope):
             await self.app(scope, receive, send)
             return
-        authorization = next(
-            (value.decode("latin-1") for name, value in scope["headers"] if name == b"authorization"), None
-        )
+        values = [value for name, value in scope["headers"] if name == b"authorization"]
+        authorization = values[0].decode("latin-1") if len(values) == 1 else None
         status = service_token_status(authorization)
         if status == "ok":
             await self.app(scope, receive, send)
             return
         if status == "not_configured":
-            logger.warning("서비스 토큰이 설정되지 않았거나 짧아 %s을 막습니다", scope["path"])
+            logger.warning("서비스 토큰이 설정되지 않았거나 짧아 생성 경로를 막습니다")
             response = _error(500, "INTERNAL_ERROR")
         else:
             response = _error(401, "UNAUTHORIZED")

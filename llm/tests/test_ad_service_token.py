@@ -64,7 +64,10 @@ def test_본문을_읽기_전에_확인한다(monkeypatch, made, path):
 @pytest.mark.parametrize("path", PATHS)
 @pytest.mark.parametrize("configured", [None, "", "short-token"])
 def test_서버에_토큰이_없으면_500이고_열어_두지_않는다(monkeypatch, made, caplog, path, configured):
-    if configured is not None:
+    # 이 컴퓨터의 실제 환경 변수에 기대지 않도록, 없음(None)은 확실히 지운다
+    if configured is None:
+        monkeypatch.delenv(SERVICE_TOKEN_ENV, raising=False)
+    else:
         monkeypatch.setenv(SERVICE_TOKEN_ENV, configured)
     caplog.set_level(logging.WARNING)
     response = http.post(path, json=REQUEST_DATA, headers={"Authorization": f"Bearer {configured or ''}"})
@@ -102,3 +105,69 @@ def test_토큰은_응답과_로그에_남지_않는다(monkeypatch, made, caplo
 def test_health는_토큰_없이_열려_있다(monkeypatch):
     monkeypatch.delenv(SERVICE_TOKEN_ENV, raising=False)
     assert http.get("/health").json() == {"status": "ok"}
+
+
+# ---------------------------------------------------------------------------
+# 경로 경계 (#95 리뷰): 라우터가 생성 경로로 실행하는 요청은 주소 모양과 상관없이 토큰을 확인한다
+# ---------------------------------------------------------------------------
+
+behind_proxy = TestClient(app, root_path="/llm")  # 앞 경로(root_path)를 붙여 배포한 경우
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("prefix", ["/llm", ""])
+def test_앞_경로가_붙은_배포에서도_토큰_없으면_401(monkeypatch, made, path, prefix):
+    # 고치기 전에는 /llm/brief가 토큰 검사를 건너뛰고 200으로 모델을 불렀다
+    monkeypatch.setenv(SERVICE_TOKEN_ENV, SERVICE_TOKEN)
+    response = behind_proxy.post(prefix + path, json=REQUEST_DATA)
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "UNAUTHORIZED"
+    assert made == []
+
+
+def test_앞_경로가_붙은_배포에서_맞는_토큰이면_생성한다(monkeypatch, made):
+    monkeypatch.setenv(SERVICE_TOKEN_ENV, SERVICE_TOKEN)
+    assert behind_proxy.post("/llm/brief", json=REQUEST_DATA, headers=AUTH).status_code == 200
+    assert behind_proxy.post("/llm/generate", json=REQUEST_DATA, headers=AUTH).status_code == 200
+    assert made == ["structured", "ad"]
+
+
+@pytest.mark.parametrize("client", [http, behind_proxy], ids=["root", "llm"])
+@pytest.mark.parametrize("path", PATHS)
+def test_끝에_슬래시가_붙으면_실행하지_않고_돌려보낸다(monkeypatch, made, client, path):
+    # 라우터가 307로 /brief에 다시 보내라고만 답한다. 다시 보낸 요청은 위 시험처럼 토큰을 확인한다
+    monkeypatch.setenv(SERVICE_TOKEN_ENV, SERVICE_TOKEN)
+    prefix = "/llm" if client is behind_proxy else ""
+    response = client.post(prefix + path + "/", json=REQUEST_DATA, follow_redirects=False)
+    assert response.status_code == 307
+    assert made == []
+    followed = client.post(prefix + path + "/", json=REQUEST_DATA)
+    assert followed.status_code == 401
+    assert made == []
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_다른_메서드도_토큰을_먼저_확인한다(monkeypatch, made, path):
+    monkeypatch.setenv(SERVICE_TOKEN_ENV, SERVICE_TOKEN)
+    assert http.get(path).status_code == 401
+    assert http.get(path, headers=AUTH).status_code == 405
+    assert made == []
+
+
+@pytest.mark.parametrize("order", ["맞는_것_먼저", "틀린_것_먼저"])
+@pytest.mark.parametrize("path", PATHS)
+def test_Authorization_헤더가_두_개면_401(monkeypatch, made, path, order):
+    # 고치기 전에는 첫 번째 헤더만 봐서 순서에 따라 결과가 달랐다
+    monkeypatch.setenv(SERVICE_TOKEN_ENV, SERVICE_TOKEN)
+    good, bad = ("authorization", f"Bearer {SERVICE_TOKEN}"), ("authorization", "Bearer wrong-token-0123456789abcdef0123")
+    headers = [good, bad] if order == "맞는_것_먼저" else [bad, good]
+    response = http.post(path, json=REQUEST_DATA, headers=headers)
+    assert response.status_code == 401
+    assert made == []
+
+
+def test_토큰이_필요_없는_경로는_그대로(monkeypatch):
+    monkeypatch.setenv(SERVICE_TOKEN_ENV, SERVICE_TOKEN)
+    assert http.get("/health").status_code == 200
+    assert behind_proxy.get("/llm/health").status_code == 200
+    assert http.post("/없는-경로", json={}).status_code == 404

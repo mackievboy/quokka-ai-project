@@ -35,6 +35,7 @@
 
 - 서비스 토큰: 헤더 `Authorization: Bearer <LLM_SERVICE_TOKEN>`. `/health`를 뺀 모든 경로가 요청 본문을 읽기 전에 검사한다(`app/service_auth.py`).
   - 토큰이 없거나 틀리면 401 `UNAUTHORIZED`이고 모델을 부르지 않는다.
+  - Authorization 헤더가 두 개 이상이어도 401이다. 앞 경로(root_path, 예: `/llm/brief`)가 붙어도 서버가 생성 경로로 실행하는 요청이면 똑같이 검사한다.
   - 서버에 토큰이 설정되지 않았으면 생성 경로는 500 `INTERNAL_ERROR`, `/instagram/*`은 503 `SERVICE_UNAVAILABLE`이다(인스타 계약 1.4).
 - `/generate`는 두 단계 흐름(`/brief`→`/post`) 이전 방식이다. 새 연동에는 쓰지 않는다.
 - 요청·응답 칸은 `app/schemas.py`(광고), `app/publishing/api_schemas.py`(인스타)에 있다. 서버를 띄우면 `/docs`에서도 볼 수 있다.
