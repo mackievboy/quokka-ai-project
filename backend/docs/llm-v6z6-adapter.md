@@ -124,6 +124,16 @@ timeout/cancellation 때 자동 재호출하지 않고 `not_sent/unknown/respons
 이 경계에서 공통 계약이나 다른 pipeline 변경이 필요하면 영향과 소비자를 보고한 뒤 협의한다.
 기존 X-051을 키 변경만으로 v6z6에 연결하거나 새 결과를 legacy `StageResult`에 넣지 않는다.
 
+## 워커 Mock 검증
+
+`backend/tests/test_llm_ad_stages.py`에서 기존 `ExecutionWorker.run_once()`와 v6z6 `LLMAdStages`를
+합성 HTTP 응답, Image 결과, 메모리 저장소로 연결한다. 동일 revision의 `/brief` 결과와 SNS 이미지가
+`/post`까지 전달되고, `short_post`·`meta[]`·검수 판단이 원문과 함께 보존되는지 확인한다.
+`/post` 응답 유실은 워커가 `unknown`으로 기록하도록 요청하며 한 번만 호출한다.
+
+현재 실제 `ExecutionRepository.finish_stage()`는 `LLMAdResult`와 legacy 형식으로 감싼 v6z6 원문을
+SQL 실행 전에 거절한다. 배포용 워커 연결에는 v6z6 결과를 영속 보존하는 경로와 승인된 검증기가 필요하다.
+
 ## 검증 기록
 
 - Python 3.12.10: LLM 관련 신/구 어댑터·분류 회귀 **61개** 통과.

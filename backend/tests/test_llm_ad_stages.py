@@ -5,14 +5,18 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 import httpx
 
-from app.services.ad_execution import Artifact, ExecutionError, prepare_input
+from app.services.ad_execution import Artifact, ExecutionError, StageLease, StageResult, prepare_input
+from app.services.ad_execution_sql import ExecutionRepository
 from app.services.llm_ad_stages import LLMAdContracts, LLMAdStages, SNSPostImage
 from app.services.llm_client import LLMClientError
+from app.services.pipeline import ExecutionWorker
 from app.services.service_http import ServiceCredential, ServiceHTTP, ServiceHTTPError
 from test_service_adapters import BINDING, FINAL, SNAPSHOT, credential, settings
 
@@ -78,6 +82,108 @@ class AdStageTests(unittest.IsolatedAsyncioTestCase):
         self.replies.append(deepcopy(POST if response is None else response))
         return await self.adapter.call('post',changes.pop('binding',self.binding),
             changes.pop('prepared',self.prepared),1,brief=brief,image=changes.pop('image',self.image),**changes)
+
+    def worker_lease(self, stage):
+        post_image = (self.image.binding, self.image.artifact) if stage == 'post' else None
+        return StageLease(self.binding, stage, uuid4(), uuid4(), datetime.now(timezone.utc) + timedelta(seconds=5),
+                          deepcopy(self.prepared), None, post_image)
+
+    def mock_worker(self, stages, producer):
+        repository = AsyncMock()
+        repository.claim_stage.side_effect = [*stages, None]
+        repository.claim.return_value = None
+        repository.authorize_stage.return_value = True
+        return ExecutionWorker(repository, producer, AsyncMock()), repository
+
+    async def worker_post(self, lease, body, remaining, brief):
+        binding, artifact = lease.post_image
+        image = replace(self.image, binding=binding, artifact=artifact, body=body)
+        return await self.adapter.call('post', lease.binding, lease.prepared_input, remaining, brief=brief, image=image)
+
+    async def test_mock_worker_passes_v6z6_brief_through_image_fixture_to_post(self):
+        held_issue = {'field': 'image', 'code': 'IMAGE_UNSUPPORTED_CLAIM', 'message': 'synthetic issue'}
+        for issues in ([], [held_issue]):
+            with self.subTest(held=bool(issues)):
+                self.received.clear()
+                post_response = {**deepcopy(POST), 'issues': issues}
+                self.replies.extend((deepcopy(BRIEF), post_response))
+                saved = {}
+
+                async def save(lease, result):
+                    self.assertEqual((result.binding, result.stage), (lease.binding, lease.stage))
+                    saved[lease.stage] = result
+
+                async def brief(lease, remaining):
+                    return await self.adapter.call('brief', lease.binding, lease.prepared_input, remaining)
+
+                async def image(lease, remaining):
+                    self.assertEqual(saved['brief'].response, BRIEF)
+                    return StageResult(lease.binding, 'image', lease.operation_id, {'accepted': True})
+
+                async def post(lease, body, remaining):
+                    self.assertEqual(saved['image'].response, {'accepted': True})
+                    return await self.worker_post(lease, body, remaining, saved['brief'])
+
+                source = AsyncMock(return_value=(FINAL, 'image/png'))
+                producer = SimpleNamespace(brief=brief, submit_image=image, fetch=source, post=post)
+                worker, repository = self.mock_worker([self.worker_lease(stage) for stage in ('brief', 'image', 'post')],
+                                                      producer)
+                repository.finish_stage.side_effect = save
+
+                self.assertTrue(await worker.run_once())
+                self.assertTrue(await worker.run_once())
+                self.assertTrue(await worker.run_once())
+                self.assertFalse(await worker.run_once())
+
+                self.assertEqual(list(saved), ['brief', 'image', 'post'])
+                self.assertEqual([request.url.path for request in self.received], ['/brief', '/post'])
+                self.assertEqual(json.loads(self.received[-1].content)['brief'], BRIEF['brief'])
+                self.assertEqual(saved['post'].response, post_response)
+                self.assertEqual(saved['post'].sns_binding, self.image.binding)
+                self.assertEqual(saved['post'].artifact_sha256, self.image.artifact.sha256)
+                self.assertEqual(saved['post'].held, bool(issues))
+                source.assert_awaited_once()
+                repository.stage_uncertain.assert_not_awaited()
+
+    async def test_mock_worker_marks_lost_post_reply_unknown_and_does_not_send_again(self):
+        brief = await self.brief()
+        self.received.clear()
+
+        async def lost_reply(request):
+            raise httpx.ReadTimeout('synthetic lost response')
+
+        async def post(lease, body, remaining):
+            return await self.worker_post(lease, body, remaining, brief)
+
+        self.handler = lost_reply
+        lease = self.worker_lease('post')
+        producer = SimpleNamespace(fetch=AsyncMock(return_value=(FINAL, 'image/png')), post=post)
+        worker, repository = self.mock_worker([lease], producer)
+        with self.assertRaises(ExecutionError) as error:
+            await worker.run_once()
+        self.assertEqual(error.exception.code, 'EXECUTION_NEEDS_RECONCILIATION')
+        self.assertFalse(await worker.run_once())
+        self.assertEqual([request.url.path for request in self.received], ['/post'])
+        repository.stage_uncertain.assert_awaited_once_with(lease)
+        repository.finish_stage.assert_not_awaited()
+
+    async def test_legacy_repository_refuses_v6z6_envelopes_before_sql(self):
+        brief = await self.brief()
+        post = await self.post(brief)
+        pool = AsyncMock()
+        repository = ExecutionRepository(pool)
+        for result in (brief, post):
+            with self.subTest(stage=result.stage):
+                lease = self.worker_lease(result.stage)
+                with self.assertRaises(ExecutionError) as error:
+                    await repository.finish_stage(lease, result)
+                self.assertEqual(error.exception.code, 'MISBOUND_STAGE_RESULT')
+
+                legacy = StageResult(lease.binding, lease.stage, lease.operation_id, result.response)
+                with self.assertRaises(ExecutionError) as error:
+                    await repository.finish_stage(lease, legacy)
+                self.assertEqual(error.exception.code, 'INVALID_LLM_RESULT')
+        pool.acquire.assert_not_called()
 
     async def test_brief_has_no_image_and_post_keeps_entire_brief_engine_and_meta(self):
         brief=await self.brief()
