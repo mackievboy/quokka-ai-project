@@ -1,8 +1,9 @@
 """Backend HTTP models for PR #44; never retain input in representations."""
 
+from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
 
 from app.services.nts import (normalize_business_number, normalize_opening_date,
                               normalize_representative)
@@ -36,6 +37,20 @@ class VerificationInput(BaseModel):
 class VerificationResult(BaseModel):
     matched: bool
     business_state: Literal["active", "suspended", "closed"] | None
+    verification_ref: str | None = Field(default=None, repr=False)
+    expires_at: datetime | None = None
+
+    @model_serializer(mode="plain")
+    def serialize_backward_compatible(self) -> dict[str, object]:
+        """Keep exact 2-key payload unless a server proof reference was explicitly issued."""
+        payload: dict[str, object] = {
+            "matched": self.matched,
+            "business_state": self.business_state,
+        }
+        if self.verification_ref is not None:
+            payload["verification_ref"] = self.verification_ref
+            payload["expires_at"] = self.expires_at.isoformat() if self.expires_at is not None else None
+        return payload
 
 
 class VerificationResponse(BaseModel):

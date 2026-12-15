@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from .api.thumbnails import create_thumbnail_router, NoStoreImages
 from .api.ads import create_owner_router
 from .api.owner_common import OwnerNoStoreMiddleware
+from .api.owner_registration import OwnerRegistrationNoStoreMiddleware, create_owner_registration_router
 from .api.public_read import create_public_read_router
 from .api.verification import VerificationNoStoreMiddleware, create_verification_router
 from .core.config import ConfigurationError, load_database_settings, load_log_level
@@ -55,6 +56,7 @@ def create_app(
     verification_runtime: VerificationRuntime | Callable[[], VerificationRuntime] | None = None,
     thumbnail_runtime=None,
     owner_runtime=None,
+    owner_registration_runtime=None,
     lifespan_handler: Callable[[FastAPI], AbstractAsyncContextManager] = lifespan,
 ) -> FastAPI:
     """Construct an isolated app without reading settings or opening connections."""
@@ -72,6 +74,9 @@ def create_app(
     if owner_runtime is not None:
         application.add_middleware(OwnerNoStoreMiddleware)
         application.include_router(create_owner_router(owner_runtime))
+    if owner_registration_runtime is not None:
+        application.add_middleware(OwnerRegistrationNoStoreMiddleware)
+        application.include_router(create_owner_registration_router(owner_registration_runtime))
     return application
 
 

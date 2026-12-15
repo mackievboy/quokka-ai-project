@@ -1,0 +1,32 @@
+# 점주 등록 신청·사업자 중복 방지 DB/RLS 정책 후보
+
+- 대상 Migration: `supabase/migrations/202612150001_owner_registration_deduplication_candidate.sql`
+- 상태: **검토 후보 (공유/운영 DB 미적용)**
+- 선행 Migration: `202612020001_public_read_candidate.sql`, `202612080001_owner_ad_jobs.sql`
+
+## 1. DB 역할 분리 (최소 권한 · `NOBYPASSRLS`)
+
+| 역할 (`NOLOGIN` / `LOGIN`) | 기본 트랜잭션 | 허용 테이블·컬럼 | 금지 사항 |
+|---|---|---|---|
+| `quokka_verification_api` / `quokka_verification_api_login` | `default_transaction_read_only = on` | `business_verification_proofs` (본인 `user_id = quokka_actor_id()` INSERT/SELECT) | `businesses`, `owner_applications`, `stores`, `store_memberships` 접근 금지 |
+| `quokka_owner_registration_api` / `quokka_owner_registration_api_login` | `default_transaction_read_only = on` | `business_verification_proofs` (본인 비민감 컬럼 SELECT + 소비 컬럼 `consumed_at`, `consumed_by_application_id` UPDATE), `owner_applications` (본인 INSERT/SELECT), `owner_application_events` (본인 신청 SELECT), `store_categories` (SELECT) | `business_number_ciphertext` 컬럼 접근 금지, `businesses` 직접 쓰기 금지, `stores`/`store_memberships` 쓰기 금지 |
+| `quokka_owner_reviewer` / `quokka_owner_reviewer_login` | `default_transaction_read_only = on` | 심사 대상 `owner_applications`·`business_verification_proofs`·`businesses`·`business_number_hmacs`·`stores`·`business_stores`·`business_memberships`·`store_memberships`·`owner_application_events` 최소 필요 컬럼 | `service_role`/`BYPASSRLS` 미사용, `owner_application_events` UPDATE/DELETE 불가(트리거 차단), `stores.is_public`/`is_public_eligible` 임의 활성화 금지 |
+
+- `PUBLIC`, `anon`, `authenticated`, `service_role`에는 모든 신규 테이블 및 함수 권한을 명시적으로 `REVOKE`한다.
+- 모든 신규 테이블에 `ENABLE ROW LEVEL SECURITY` + `FORCE ROW LEVEL SECURITY`를 적용한다.
+- 기존 `quokka_owner_api` 및 `quokka_public_read` 역할에는 사업자번호 암호문·HMAC·신청 증빙 접근 권한을 부여하지 않는다.
+
+## 2. 원자성·불변성 트리거
+
+1. `quokka_guard_owner_application()`:
+   - `DELETE` 차단(이력 보존).
+   - `INSERT` 시 `status = 'submitted'`, `version = 0` 강제.
+   - `UPDATE` 시 불변 신청 입력(`applicant_user_id`, `verification_proof_id`, `idempotency_key`, `request_hash`, `application_type`, `requested_*`) 변경 차단, `version = OLD.version + 1` 강제, 허용 전이(`submitted -> under_review|approved|rejected|withdrawn`, `under_review -> approved|rejected|withdrawn`)만 허용(`rejected -> approved` 및 `approved -> approved` 중복 승인 차단).
+2. `quokka_keep_owner_application_event()`:
+   - `owner_application_events`의 `UPDATE`/`DELETE`를 무조건 차단(append-only 감사 이력).
+3. `quokka_guard_verification_proof()`:
+   - `DELETE` 차단(별도 보관/삭제 정책 확정 전 임의 삭제 방지), 이미 소비된 증빙(`OLD.consumed_at IS NOT NULL`)의 재소비·수정 차단.
+
+## 3. 롤백 및 적용 전 검증 절차
+
+- 공유 DB 적용 전 반드시 격리 PostgreSQL에서 `202612020001` → `202612080001` → `202612150001` 순차 적용, `SELECT 1/0` 실패 주입 롤백, RLS 교차 사용자 격리, 동시 `UNIQUE` 중복 방지, 키 회전 시나리오를 `backend/scripts/test_owner_registration_postgres.py`로 검증한다.
