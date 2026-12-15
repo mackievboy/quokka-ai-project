@@ -6,11 +6,19 @@ from fastapi.testclient import TestClient
 
 from app.main import app, get_structured_client, get_structured_client_factory
 from tests.fakes import FakeStructuredClient, ScriptedStructuredClient
+from tests.helpers import AUTH, SERVICE_TOKEN
+from app.service_auth import SERVICE_TOKEN_ENV
 from tests.post_samples import (
     GOOD_CAPTION, HASHTAGS, LANDING, POST_DATA, SHORT_POST, draft_text, edit_text, extra, judge_text, post_data, score,
 )
 
-api = TestClient(app)
+api = TestClient(app, headers=AUTH)
+
+
+@pytest.fixture(autouse=True)
+def _service_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """생성 경로는 서비스 토큰이 필요하다. 이 파일의 요청은 맞는 토큰(AUTH)을 보낸다."""
+    monkeypatch.setenv(SERVICE_TOKEN_ENV, SERVICE_TOKEN)
 
 
 class _Blocked:

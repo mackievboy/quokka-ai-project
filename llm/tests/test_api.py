@@ -15,10 +15,17 @@ from app.generators.ad_copy import AdGenerationError
 from app import main
 from app.main import app, get_ad_client, get_ad_client_factory
 from tests.fakes import SAMPLE_AD_CONTENT, FakeAdClient
-from tests.helpers import REQUEST_DATA
+from tests.helpers import REQUEST_DATA, AUTH, SERVICE_TOKEN
+from app.service_auth import SERVICE_TOKEN_ENV
 
 FAKE_SECRET = "sk-test-SHOULD-NEVER-APPEAR"
-client = TestClient(app)
+client = TestClient(app, headers=AUTH)
+
+
+@pytest.fixture(autouse=True)
+def _service_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """생성 경로는 서비스 토큰이 필요하다. 이 파일의 요청은 맞는 토큰(AUTH)을 보낸다."""
+    monkeypatch.setenv(SERVICE_TOKEN_ENV, SERVICE_TOKEN)
 
 
 class _Blocked:

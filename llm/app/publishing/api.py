@@ -25,9 +25,7 @@ Meta 클라이언트는 동기 방식이라 경로 함수를 일반 함수(def)�
 감시 타이머가 연결을 닫으면 그 클라이언트는 다시 쓸 수 없으므로 호출마다 새 클라이언트를 만든다.
 """
 
-import hmac
 import logging
-import os
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Annotated, TypeVar
@@ -61,6 +59,7 @@ from app.publishing.api_schemas import (
     ReconcileResponse,
 )
 from app.publishing.checks import check_image_url
+from app.service_auth import SERVICE_TOKEN_ENV, SERVICE_TOKEN_MIN_LENGTH, service_token_status  # noqa: F401 (테스트가 이름을 쓴다)
 from app.publishing.instagram import (
     CarouselImageFailure,
     CarouselPreparationError,
@@ -84,9 +83,7 @@ logger = logging.getLogger(__name__)
 
 _T = TypeVar("_T")
 
-SERVICE_TOKEN_ENV = "LLM_SERVICE_TOKEN"
 PUBLISH_PATH = "/instagram/publish"
-SERVICE_TOKEN_MIN_LENGTH = 32
 
 # code → (HTTP 상태, 안내 문장). 안내 문장에는 요청 값·Meta 원문을 넣지 않는다.
 _ERRORS: dict[str, tuple[int, str]] = {
@@ -156,12 +153,11 @@ class InstagramFailure(Exception):
 
 
 def _check_service_token(authorization: str | None) -> None:
-    expected = os.environ.get(SERVICE_TOKEN_ENV, "").strip()
-    if len(expected) < SERVICE_TOKEN_MIN_LENGTH:
+    status = service_token_status(authorization)
+    if status == "not_configured":
         logger.warning("서비스 토큰이 설정되지 않았거나 짧아 /instagram/*을 막습니다")
         raise InstagramFailure("SERVICE_UNAVAILABLE")
-    scheme, _, given = (authorization or "").partition(" ")
-    if scheme.lower() != "bearer" or not hmac.compare_digest(given.strip().encode(), expected.encode()):
+    if status == "unauthorized":
         raise InstagramFailure("UNAUTHORIZED")
 
 

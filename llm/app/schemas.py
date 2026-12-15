@@ -322,7 +322,7 @@ class GenerateResponse(BaseModel):
 
 
 class ErrorDetail(BaseModel):
-    code: str  # INVALID_REQUEST / INTERNAL_ERROR / SERVICE_UNAVAILABLE / GENERATION_REFUSED
+    code: str  # INVALID_REQUEST / UNAUTHORIZED / INTERNAL_ERROR / SERVICE_UNAVAILABLE / GENERATION_REFUSED
     message: str  # code마다 정해진 안내 문장. API 키·외부 오류 원문·사장님 입력은 넣지 않는다
     fields: list[str]  # 문제가 있는 입력 칸 (예: "today.promotion"). 칸을 특정할 수 없으면 빈 목록
     # 재시도 여부 칸은 두지 않는다. 재시도 가능성은 Frontend·Backend 합의 사항이다 (PR #20).

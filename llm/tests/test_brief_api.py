@@ -11,12 +11,19 @@ from app.generators.prompt import build_brief
 from app.main import app, get_structured_client, get_structured_client_factory
 from app.schemas import BriefDraft, BriefRequest
 from tests.fakes import SAMPLE_BRIEF_DRAFT, FakeStructuredClient
-from tests.helpers import REQUEST_DATA, edited
+from tests.helpers import REQUEST_DATA, edited, AUTH, SERVICE_TOKEN
+from app.service_auth import SERVICE_TOKEN_ENV
 
 REQUEST = BriefRequest.model_validate(REQUEST_DATA)
 DRAFT = BriefDraft.model_validate(SAMPLE_BRIEF_DRAFT)
 
-api = TestClient(app)
+api = TestClient(app, headers=AUTH)
+
+
+@pytest.fixture(autouse=True)
+def _service_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """생성 경로는 서비스 토큰이 필요하다. 이 파일의 요청은 맞는 토큰(AUTH)을 보낸다."""
+    monkeypatch.setenv(SERVICE_TOKEN_ENV, SERVICE_TOKEN)
 
 
 class _Blocked:
