@@ -45,9 +45,9 @@ type NativeMapState = 'idle' | 'initializing' | 'ready' | 'error'
 type CameraTarget = { source: 'location' | 'store' | 'search'; coordinate: { latitude: number; longitude: number } }
 
 const pinPositions = [
-  { top: '27%', left: '21%' },
-  { top: '43%', right: '17%' },
-  { top: '57%', left: '44%' },
+  { top: '36%', left: '21%' },
+  { top: '47%', right: '17%' },
+  { top: '58%', left: '44%' },
 ] as const
 
 export function CustomerMapScreen() {
@@ -404,20 +404,24 @@ export function CustomerMapScreen() {
         ) : null}
 
         <Animated.View style={[styles.bottomPanel, winter && styles.winterBottomPanel, wide && styles.wideSheet, { left: sheetHorizontalInset, right: sheetHorizontalInset, height: sheetHeightAnim }]}>
-          <View {...sheetPanResponder.panHandlers} style={styles.sheetDragArea}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={sheetStage === 'minimized' ? '푸드트럭 시트 펼치기' : sheetStage === 'expanded' ? '푸드트럭 시트 접기' : '푸드트럭 목록 펼치기'}
-              onPress={() => setSheetStage(cycleMapSheetStage)}
-              style={styles.handleTouch}
-            >
-              <View style={styles.handle} />
-            </Pressable>
-            <View style={styles.panelHeader}>
-              <Pressable accessibilityRole="button" accessibilityLabel="푸드트럭 시트 크기 전환" onPress={() => setSheetStage(cycleMapSheetStage)} style={styles.panelHeaderCopy}>
-                <Text style={styles.panelEyebrow}>{winter ? '❄ WINTER · NEAR ' : 'NEAR '}{displayedRegion}</Text>
-                <Text numberOfLines={1} style={[styles.panelTitle, compact && styles.panelTitleCompact]}>{backendMode ? '지도에 표시 가능한 푸드트럭' : '주변 푸드트럭'} {backendMode ? displayedStores.length : visibleMockTrucks.length}곳</Text>
+          <View style={styles.sheetDragArea}>
+            <View {...sheetPanResponder.panHandlers}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={sheetStage === 'minimized' ? '푸드트럭 시트 펼치기' : sheetStage === 'expanded' ? '푸드트럭 시트 접기' : '푸드트럭 목록 펼치기'}
+                onPress={() => setSheetStage(cycleMapSheetStage)}
+                style={styles.handleTouch}
+              >
+                <View style={styles.handle} />
               </Pressable>
+            </View>
+            <View style={styles.panelHeader}>
+              <View {...sheetPanResponder.panHandlers} style={styles.panelHeaderCopy}>
+                <Pressable accessibilityRole="button" accessibilityLabel="푸드트럭 시트 크기 전환" onPress={() => setSheetStage(cycleMapSheetStage)}>
+                  <Text numberOfLines={1} style={styles.panelEyebrow}>{winter ? '❄ WINTER · NEAR ' : 'NEAR '}{displayedRegion}</Text>
+                  <Text numberOfLines={1} style={[styles.panelTitle, compact && styles.panelTitleCompact]}>{backendMode ? '지도에 표시 가능한 푸드트럭' : '주변 푸드트럭'} {backendMode ? displayedStores.length : visibleMockTrucks.length}곳</Text>
+                </Pressable>
+              </View>
               <View style={styles.sheetHeaderRight}>
                 <View style={styles.stageButtons}>
                   <Pressable
@@ -492,10 +496,10 @@ const styles = StyleSheet.create({
   water: { position: 'absolute', left: -30, right: -40, top: '61%', height: 75, transform: [{ rotate: '-8deg' }], backgroundColor: '#D7E6E8' },
   headerSafe: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 6, paddingHorizontal: premiumSpacing.lg },
   winterHeader: { backgroundColor: '#1F4D3A', padding: 10, paddingTop: 19, borderRadius: 18, borderColor: '#D4AD69', borderWidth: 1 },
-  header: { flexDirection: 'row', gap: premiumSpacing.sm },
-  search: { flex: 1, minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: premiumSpacing.sm, paddingHorizontal: premiumSpacing.md, borderWidth: 1, borderColor: premiumColors.borderSoft, borderRadius: premiumRadius.control, backgroundColor: 'rgba(255,255,255,0.96)', ...premiumShadow },
-  input: { flex: 1, color: premiumColors.ink, fontSize: 13, fontWeight: '600' },
-  searchButton: { paddingHorizontal: 10, paddingVertical: 8, borderRadius: premiumRadius.pill, backgroundColor: premiumColors.accent },
+  header: { flexDirection: 'row', alignItems: 'center', gap: premiumSpacing.sm },
+  search: { flex: 1, minWidth: 0, overflow: 'hidden', minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, borderWidth: 1, borderColor: premiumColors.borderSoft, borderRadius: premiumRadius.control, backgroundColor: 'rgba(255,255,255,0.96)', ...premiumShadow },
+  input: { flex: 1, minWidth: 0, color: premiumColors.ink, fontSize: 13, fontWeight: '600' },
+  searchButton: { flexShrink: 0, paddingHorizontal: 10, paddingVertical: 8, borderRadius: premiumRadius.pill, backgroundColor: premiumColors.accent },
   searchButtonText: { color: premiumColors.white, fontSize: 11, fontWeight: '900' },
   searchKindRow: { alignSelf: 'flex-start', flexDirection: 'row', gap: 6, marginTop: 8 },
   searchKind: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: premiumRadius.pill, backgroundColor: premiumColors.paper, borderWidth: 1, borderColor: premiumColors.borderSoft },
@@ -512,7 +516,7 @@ const styles = StyleSheet.create({
   searchResultName: { color: premiumColors.ink, fontSize: 12, fontWeight: '800' },
   searchResultAddress: { color: premiumColors.inkMuted, marginTop: 2, fontSize: 10 },
   searchAction: { color: premiumColors.accentDark, paddingVertical: 8, fontSize: 11, fontWeight: '900' },
-  circleButton: { width: 52, height: 52, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: premiumColors.borderSoft, borderRadius: 26, backgroundColor: 'rgba(255,255,255,0.96)', ...premiumShadow },
+  circleButton: { flexShrink: 0, width: 48, height: 48, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: premiumColors.borderSoft, borderRadius: 24, backgroundColor: 'rgba(255,255,255,0.96)', ...premiumShadow },
   circleButtonActive: { backgroundColor: premiumColors.sageSoft },
   mockBadge: { alignSelf: 'flex-start', marginTop: premiumSpacing.sm, paddingHorizontal: 9, paddingVertical: 5, borderRadius: premiumRadius.pill, backgroundColor: 'rgba(33,31,28,0.76)' },
   mockBadgeText: { color: premiumColors.white, fontSize: 8, fontWeight: '900', letterSpacing: 0.8 },

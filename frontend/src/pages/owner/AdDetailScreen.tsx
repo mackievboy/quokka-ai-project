@@ -1,7 +1,7 @@
 import * as Clipboard from 'expo-clipboard'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { Alert, Image, Modal, Platform, Pressable, Share, StyleSheet, Text, View } from 'react-native'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { AppButton } from '../../components/AppButton'
 import { useMockPhotography } from '../../features/seasonal/christmasMockPhotography'
@@ -23,6 +23,11 @@ export function AdDetailScreen({ navigation, route }: Props) {
   const [imageFailed, setImageFailed] = useState(false)
   const [feedback, setFeedback] = useState('')
   const ad = advertisements.find((item) => item.id === route.params.adId)
+  useEffect(() => {
+    setImageFailed(false)
+    setExpanded(false)
+    setZoom(1)
+  }, [ad?.id, ad?.imageUri])
   if (!ad) return <AppScreen eyebrow="OWNER / AD DETAIL" title="광고 상세"><StatusView tone="error" title="광고를 찾을 수 없어요" description="삭제됐거나 잘못된 광고 ID입니다. 다른 광고로 대체하지 않습니다." actionLabel="광고 목록" onAction={() => navigation.replace('OwnerTabs', { screen: 'OwnerAds' })} /></AppScreen>
   const shareText = `${ad.title}\n${ad.instagramCaption}\n${ad.hashtags.join(' ')}`
   const copyLink = async () => {

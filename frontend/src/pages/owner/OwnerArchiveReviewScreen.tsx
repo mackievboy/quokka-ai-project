@@ -1,3 +1,4 @@
+import * as Clipboard from 'expo-clipboard'
 import { useIsFocused } from '@react-navigation/native'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { useEffect, useState } from 'react'
@@ -28,12 +29,24 @@ export function OwnerArchiveReviewScreen({ navigation }: Props) {
   const [attempt, setAttempt] = useState(0)
   const [zoomUri, setZoomUri] = useState<string | null>(null)
   const [zoom, setZoom] = useState(1)
+  const [copyFeedback, setCopyFeedback] = useState('')
 
-  const retry = () => { setZoomUri(null); setState(null); setAttempt(value => value + 1) }
-  const signIn = () => { setZoomUri(null); navigation.replace('OwnerLogin') }
+  const retry = () => { setZoomUri(null); setCopyFeedback(''); setState(null); setAttempt(value => value + 1) }
+  const signIn = () => { setZoomUri(null); setCopyFeedback(''); navigation.replace('OwnerLogin') }
+
+  const copyField = async (label: string, text: string | null) => {
+    if (!text) return
+    try {
+      await Clipboard.setStringAsync(text)
+      setCopyFeedback(`${label}을(를) 클립보드에 복사했습니다.`)
+    } catch {
+      setCopyFeedback(`${label} 복사에 실패했습니다.`)
+    }
+  }
 
   useEffect(() => {
     setZoomUri(null)
+    setCopyFeedback('')
     setState(null)
     if (!focused || !accountId) return
     const { signal, load, cancel, cancelForImage } = createArchiveReviewRequest()
@@ -57,7 +70,7 @@ export function OwnerArchiveReviewScreen({ navigation }: Props) {
   const view = focused && state?.accountId === accountId && state.attempt === attempt
     && (state.phase === 'error' || !state.signal.aborted) ? state : null
 
-  return <AppScreen title="X-024 비게시 결과" subtitle="검토용으로 등록된 광고 · 리비전 1">
+  return <AppScreen title="X-024 비게시 결과" subtitle="검토용 Archive 저장 결과 · 리비전 1 (일반 광고 결과와 분리)">
     {authPhase === 'restoring' || authPhase === 'signing-in' ? <StatusView tone="loading" title="로그인 확인 중" description="테스트 점주 세션을 확인하고 있어요." />
       : !accountId || (view?.phase === 'error' && view.failure === 'authentication') ? <StatusView tone="locked" title="테스트 점주 로그인이 필요해요" description="이메일과 일회용 코드로 로그인해 주세요." actionLabel="테스트 점주 로그인" onAction={signIn} />
       : !view ? <StatusView tone="loading" title="광고 결과 불러오는 중" description="등록된 문구와 이미지 세 개를 확인하고 있어요." />
@@ -66,12 +79,36 @@ export function OwnerArchiveReviewScreen({ navigation }: Props) {
       : view.phase === 'error' ? <StatusView tone="error" title={view.failure === 'unavailable' ? '결과 조회가 잠시 지연되고 있어요' : '결과를 불러오지 못했어요'} description="다시 시도하면 등록된 결과와 이미지부터 다시 불러와요." actionLabel="다시 시도" onAction={retry} />
       : <>
         <AppCard style={styles.content}>
-          <Text accessibilityRole="header" style={styles.heading}>SNS 캡션</Text>
+          <View style={styles.sectionHeader}>
+            <Text accessibilityRole="header" style={styles.heading}>긴 SNS 게시글 (SNS 캡션)</Text>
+            <AppButton label="긴 게시글 복사" variant="secondary" style={styles.copyBtn} onPress={() => void copyField('긴 SNS 게시글', view.review.caption)} />
+          </View>
           <Text selectable style={styles.text}>{view.review.caption}</Text>
-          <Text accessibilityRole="header" style={styles.heading}>해시태그</Text>
+        </AppCard>
+        <AppCard style={styles.content}>
+          <View style={styles.sectionHeader}>
+            <Text accessibilityRole="header" style={styles.heading}>짧은 SNS 게시글</Text>
+            <AppButton label="짧은 게시글 복사" variant="secondary" disabled={!view.review.shortPost} style={styles.copyBtn} onPress={() => void copyField('짧은 SNS 게시글', view.review.shortPost)} />
+          </View>
+          {view.review.shortPost ? (
+            <Text selectable style={styles.text}>{view.review.shortPost}</Text>
+          ) : (
+            <Text style={styles.unready}>미준비 · X-024 저장 결과에는 짧은 게시글이 포함되지 않았습니다. 긴 게시글로 임의 대체하지 않습니다.</Text>
+          )}
+        </AppCard>
+        <AppCard style={styles.content}>
+          <View style={styles.sectionHeader}>
+            <Text accessibilityRole="header" style={styles.heading}>해시태그</Text>
+            <AppButton label="해시태그 복사" variant="ghost" style={styles.copyBtn} onPress={() => void copyField('해시태그', view.review.hashtags.join(' '))} />
+          </View>
           <Text selectable style={styles.text}>{view.review.hashtags.join(' ')}</Text>
-          <Text accessibilityRole="header" style={styles.heading}>랜딩 소개</Text>
+          <View style={styles.sectionHeader}>
+            <Text accessibilityRole="header" style={styles.heading}>랜딩 소개</Text>
+            <AppButton label="랜딩 소개 복사" variant="ghost" style={styles.copyBtn} onPress={() => void copyField('랜딩 소개', view.review.landingIntro)} />
+          </View>
           <Text selectable style={styles.text}>{view.review.landingIntro}</Text>
+          {copyFeedback ? <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.feedback}>{copyFeedback}</Text> : null}
+          <Text style={styles.meta}>확정 revision {view.review.revision} 기준 문구·이미지 3종 연결 · 비게시 Archive 전용</Text>
         </AppCard>
         {REVIEW_IMAGE_NAMES.map(name => {
           const image = REVIEW_IMAGES[name]
@@ -105,8 +142,13 @@ export function OwnerArchiveReviewScreen({ navigation }: Props) {
 
 const styles = StyleSheet.create({
   content: { gap: spacing.sm },
-  heading: { color: colors.brown, fontSize: 16, fontWeight: '800' },
+  sectionHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: spacing.xs },
+  copyBtn: { minHeight: 34, paddingHorizontal: 10, paddingVertical: 6 },
+  heading: { color: colors.brown, fontSize: 15, fontWeight: '800' },
   text: { color: colors.brown, lineHeight: 22 },
+  unready: { color: colors.brownSoft, fontSize: 12, lineHeight: 19, backgroundColor: colors.surface, padding: spacing.sm, borderRadius: radius.sm },
+  feedback: { color: colors.green, fontSize: 12, fontWeight: '800' },
+  meta: { color: colors.brownSoft, fontSize: 11, lineHeight: 17 },
   imageFrame: { width: '100%', maxWidth: 540, alignSelf: 'center', overflow: 'hidden', borderRadius: radius.md, backgroundColor: colors.surface },
   image: { width: '100%' },
   fullscreen: { flex: 1, justifyContent: 'center', backgroundColor: colors.brown, overflow: 'hidden' },

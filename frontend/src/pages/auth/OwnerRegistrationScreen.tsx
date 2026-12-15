@@ -56,8 +56,9 @@ export function OwnerRegistrationScreen({ navigation }: Props) {
   const submitLockRef = useRef(false)
   const verificationRef = useRef<AbortController | null>(null)
   useEffect(() => {
+    setErrors({})
     if (ownerApiMode === 'backend') {
-      setRepresentativeName(''); setBusinessNumber(''); setOpeningDate(''); setSubmitting(false); setVerificationMessage(null); setVerificationSuccess(false); setVerifiedBusinessKey(null); setStep(0)
+      setRepresentativeName(''); setBusinessNumber(''); setOpeningDate(''); setBusinessName(''); setDescription(''); setSubmitting(false); setVerificationMessage(null); setVerificationSuccess(false); setVerifiedBusinessKey(null); setStep(0)
     }
     return () => { verificationRef.current?.abort(); verificationRef.current = null }
   }, [account?.id, ownerApiMode])

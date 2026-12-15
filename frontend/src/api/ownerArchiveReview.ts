@@ -5,7 +5,9 @@ import {
 } from '../features/ownerApi/archiveReviewTarget.ts'
 
 export interface ArchiveReview {
+  revision: number
   caption: string
+  shortPost: string | null
   landingIntro: string
   hashtags: string[]
 }
@@ -35,15 +37,17 @@ export function parseArchiveReview(response: unknown): ArchiveReview | null {
   if (item.mode !== 'archive' || item.fixture_id !== 'x024-bindae-pair' || item.publish_eligible !== false
     || item.confirmed_revision !== 1 || item.state !== 'stored' || !isRecord(item.confirmed_result)) return invalid()
   const result = item.confirmed_result
-  const { instagram_caption: caption, landing_intro: landingIntro, hashtags, assets } = result
+  const { instagram_caption: caption, short_post: rawShortPost, landing_intro: landingIntro, hashtags, assets } = result
   if (result.revision !== 1 || typeof caption !== 'string' || !caption.trim() || typeof landingIntro !== 'string' || !landingIntro.trim()
     || !Array.isArray(hashtags) || !hashtags.every(tag => typeof tag === 'string') || !isRecord(assets)
     || Object.keys(assets).length !== REVIEW_IMAGE_NAMES.length) return invalid()
+  if (rawShortPost !== undefined && rawShortPost !== null && typeof rawShortPost !== 'string') return invalid()
+  const shortPost = typeof rawShortPost === 'string' && rawShortPost.trim().length > 0 ? rawShortPost : null
   for (const name of REVIEW_IMAGE_NAMES) {
     const image = assets[name]
     if (!isRecord(image) || image.uri !== `${REVIEW_RESULT_PATH}/assets/${name}` || image.content_type !== REVIEW_IMAGES[name].contentType) return invalid()
   }
-  return { caption, landingIntro, hashtags }
+  return { revision: result.revision, caption, shortPost, landingIntro, hashtags }
 }
 
 export async function getArchiveReview(accessToken: string, signal: AbortSignal) {
