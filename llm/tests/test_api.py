@@ -49,7 +49,8 @@ def post(body: dict):
 def test_health():
     response = client.get("/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
+    # contracts_version: 검증 패키지 버전 (#91 10번, Backend가 설치한 버전과 같은지 보는 진단용)
+    assert response.json() == {"status": "ok", "contracts_version": "0.1.0"}
 
 
 def test_정상_생성():

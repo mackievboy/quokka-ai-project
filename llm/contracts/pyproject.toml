@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quokka-llm-contracts"
+dynamic = ["version"]
+description = "LLM /brief·/post 요청·응답 모델과 Backend용 검증 함수 (llm/docs/validation-package-proposal.md)"
+requires-python = ">=3.12,<3.13"
+# 모델 호출·파일·네트워크·환경 변수를 쓰지 않는다. 라이브러리는 이 둘뿐이다 (협의안 2절).
+dependencies = [
+    "pydantic>=2.7,<3",
+    "regex>=2024.11.6",
+]
+
+[tool.setuptools]
+packages = ["quokka_llm_contracts"]
+
+[tool.setuptools.dynamic]
+version = { attr = "quokka_llm_contracts.VERSION" }
