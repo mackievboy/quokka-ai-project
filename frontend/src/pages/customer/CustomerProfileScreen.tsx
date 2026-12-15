@@ -12,6 +12,7 @@ import { TrukuIllustration } from '../../components/TrukuIllustration'
 import { isOwnerApproved } from '../../features/ownerApplication/model'
 import { ownerStatusPresentation } from '../../features/ownerApplication/statusPresentation'
 import { isDevArchiveReviewEnabled } from '../../features/ownerApi/archiveReviewTarget'
+import { isDevRc2ResultReviewEnabled } from '../../features/ownerApi/rc2ResultReviewTarget'
 import { AppButton } from '../../components/AppButton'
 import { useAppState } from '../../hooks/useAppState'
 import type { RootStackParamList } from '../../navigation/types'
@@ -126,6 +127,7 @@ export function CustomerProfileScreen() {
           <Text style={styles.caption}>{account?.provider === 'email' ? '테스트 점주 이메일 계정으로 이용 중' : account ? `${account.provider === 'kakao' ? '카카오' : '네이버'} 계정으로 이용 중` : '로그인 없이 둘러보는 중이에요'}</Text>
         </View>
         {isDevArchiveReviewEnabled() && account?.provider === 'email' ? <AppButton label="X-024 비게시 결과 보기" onPress={() => navigation.navigate('OwnerArchiveReview')} /> : null}
+        {isDevRc2ResultReviewEnabled() ? <AppButton variant="secondary" label="RC2 결과 조회 (읽기 전용)" onPress={() => navigation.navigate('OwnerRc2ResultReview')} /> : null}
 
         <View style={styles.menu}>
           {items.map(([icon, label], index) => (

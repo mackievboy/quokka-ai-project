@@ -10,11 +10,11 @@ import { AuthProviderError, type AuthProvider, type AuthSession, type SocialProv
 import { readSupabasePublicConfiguration } from './supabaseConfiguration'
 import { ensureNativePkceCrypto } from './nativePkceCrypto'
 import { isPendingOAuth, isPkceAuthorizeUrl, parseOAuthCallback } from './oauthCallback'
-import { isDevArchiveReviewEnabled } from '../ownerApi/archiveReviewTarget'
+import { isDevEmailOtpEnabled } from '../ownerApi/rc2ResultReviewTarget'
 
 function toAuthSession(session: Session): AuthSession {
   const provider = session.user.app_metadata.provider
-  if (provider === 'email' && isDevArchiveReviewEnabled()) {
+  if (provider === 'email' && isDevEmailOtpEnabled()) {
     return { id: session.user.id, displayName: '테스트 점주', provider }
   }
   if (provider !== 'kakao') throw new AuthProviderError('failed')
@@ -120,7 +120,7 @@ export function createSupabaseAuthProvider(): AuthProvider {
   }
 
   async function performEmailSignIn(email: string, code: string, signal: AbortSignal): Promise<AuthSession> {
-    if (!web || !isDevArchiveReviewEnabled()) throw new AuthProviderError('configuration')
+    if (!web || !isDevEmailOtpEnabled()) throw new AuthProviderError('configuration')
     if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email) || !/^\d{6,10}$/u.test(code)) {
       throw new AuthProviderError('failed')
     }

@@ -107,6 +107,31 @@ async function requestAuthenticatedData<T>(
 export const requestAuthenticatedJson: AuthenticatedRequester = <T>(path: `/${string}`, options: AuthenticatedRequestOptions) =>
   requestAuthenticatedData<T>(readAuthenticatedApiBaseUrl(), path, options, response => response.json() as Promise<T>)
 
+export async function requestAuthenticatedAsset(
+  path: `/${string}`,
+  expectedContentType: 'image/png' | 'image/jpeg',
+  accessToken: string,
+  signal: AbortSignal,
+): Promise<AuthenticatedResponse<Blob>> {
+  return requestAuthenticatedData<Blob>(
+    readAuthenticatedApiBaseUrl(),
+    path,
+    { method: 'GET', accessToken, signal },
+    async (response) => {
+      const contentType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
+      if (contentType !== expectedContentType) {
+        throw new ApiClientError('결과 이미지 형식을 확인할 수 없습니다.', 'invalid-response')
+      }
+      const blob = await response.blob()
+      if (blob.size <= 0) {
+        throw new ApiClientError('결과 이미지가 비어 있습니다.', 'invalid-response')
+      }
+      return blob
+    },
+    expectedContentType,
+  )
+}
+
 export async function requestArchiveReviewData<T>(
   asset: ReviewImageName | null,
   accessToken: string,

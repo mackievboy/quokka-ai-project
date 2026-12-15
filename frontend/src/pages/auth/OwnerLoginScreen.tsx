@@ -16,6 +16,7 @@ import { AppButton } from '../../components/AppButton'
 import { FormField } from '../../components/FormField'
 import { useAuthState } from '../../features/auth/AuthState'
 import { isDevArchiveReviewEnabled } from '../../features/ownerApi/archiveReviewTarget'
+import { isDevEmailOtpEnabled, isDevRc2ResultReviewEnabled } from '../../features/ownerApi/rc2ResultReviewTarget'
 
 type Props = NativeStackScreenProps<RootStackParamList, 'OwnerLogin'>
 
@@ -23,7 +24,7 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
   const winter = useSeasonalTheme().season === 'christmas'
   const { authError, authPhase, authProviderKind, signIn } = useAppState()
   const { signInWithEmailCode } = useAuthState()
-  const showTestSignIn = isDevArchiveReviewEnabled()
+  const showTestSignIn = isDevEmailOtpEnabled()
   const [email, setEmail] = useState('')
   const [emailCode, setEmailCode] = useState('')
   const intent = route.params?.intent ?? 'profile'
@@ -78,6 +79,7 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
     signal => signIn('kakao', testAccount, signal),
     () => {
       if (intent === 'owner-application') navigation.replace('OwnerRegistration')
+      else if (intent === 'rc2-review' && isDevRc2ResultReviewEnabled()) navigation.replace('OwnerRc2ResultReview')
       else navigation.replace('CustomerTabs', { screen: 'CustomerProfile' })
     },
     authProviderKind === 'mock',
@@ -87,7 +89,12 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
     if (!showTestSignIn || !email.trim() || !/^\d{6,10}$/u.test(emailCode)) return
     const code = emailCode
     setEmailCode('')
-    continueWith(signal => signInWithEmailCode(email.trim(), code, signal), () => navigation.replace('OwnerArchiveReview'))
+    const targetScreen = intent === 'rc2-review' && isDevRc2ResultReviewEnabled()
+      ? 'OwnerRc2ResultReview'
+      : isDevArchiveReviewEnabled()
+        ? 'OwnerArchiveReview'
+        : 'OwnerRc2ResultReview'
+    continueWith(signal => signInWithEmailCode(email.trim(), code, signal), () => navigation.replace(targetScreen))
   }
 
   const continueAsGuest = () => {

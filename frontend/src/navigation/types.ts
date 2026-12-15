@@ -26,7 +26,7 @@ export type RootStackParamList = {
   CustomerInfo: { page: 'notifications' | 'notification-settings' | 'guide' | 'support' | 'app-info' | 'privacy' | 'terms' }
   AccountSettings: undefined
   PublicLanding: { truckId?: string; adId?: string; invalid?: boolean } | undefined
-  OwnerLogin: { intent?: 'profile' | 'owner-application' } | undefined
+  OwnerLogin: { intent?: 'profile' | 'owner-application' | 'rc2-review' } | undefined
   OwnerRegistration: undefined
   OwnerApplicationStatus: undefined
   OwnerTabs: NavigatorScreenParams<OwnerTabParamList> | undefined
@@ -38,6 +38,7 @@ export type RootStackParamList = {
   BackendAdJob: { backendSelection: BackendAdSelection }
   OwnerAdResult: { draft: import('../hooks/useAppState').AdvertisementDraft; failed?: boolean; existingAdId?: string }
   OwnerArchiveReview: undefined
+  OwnerRc2ResultReview: undefined
   OwnerAdDetail: { adId: string }
   OwnerProfileSettings: undefined
   UIStateGallery: undefined

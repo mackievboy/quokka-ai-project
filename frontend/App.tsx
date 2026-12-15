@@ -43,7 +43,9 @@ import { AdResultScreen } from './src/pages/owner/AdResultScreen'
 import { AdReviewScreen } from './src/pages/owner/AdReviewScreen'
 import { BackendAdCreatorScreen, BackendAdReviewScreen, BackendAdJobScreen } from './src/pages/owner/BackendAdFlowScreens'
 import { OwnerArchiveReviewScreen } from './src/pages/owner/OwnerArchiveReviewScreen'
+import { OwnerRc2ResultReviewScreen } from './src/pages/owner/OwnerRc2ResultReviewScreen'
 import { isDevArchiveReviewEnabled } from './src/features/ownerApi/archiveReviewTarget'
+import { isDevRc2ResultReviewEnabled } from './src/features/ownerApi/rc2ResultReviewTarget'
 import { MenuManagementScreen } from './src/pages/owner/MenuManagementScreen'
 import { OwnerAccessRequiredScreen } from './src/pages/owner/OwnerAccessRequiredScreen'
 import { OwnerDashboardScreen } from './src/pages/owner/OwnerDashboardScreen'
@@ -127,7 +129,7 @@ function OwnerTabNavigator() {
   const { season } = useSeasonalTheme()
   if (ownerApiMode === 'backend' && backendOwnerLoading) return <AppScreen eyebrow="OWNER STUDIO" title="점주 스튜디오"><StatusView tone="loading" title="매장 관리 권한을 확인하고 있어요" description="서버에서 관리 가능한 매장 정보를 불러오는 중입니다." /></AppScreen>
   if (!hasOwnerAccess) return <OwnerAccessRequiredScreen />
-  if (ownerApiMode === 'backend') return <AppScreen eyebrow="OWNER STUDIO" title="관리 매장" subtitle="서버에서 확인된 관리 매장을 확인하세요.">{backendOwnerStores.map(store => <AppCard key={store.id}><Text style={{ color: colors.brown, fontSize: 15, fontWeight: '900' }}>{store.name}</Text><Text style={{ color: colors.brownSoft, marginTop: 4, fontSize: 11 }}>매장 권한 확인 완료 · 카테고리 {store.categoryCode}</Text></AppCard>)}<StatusView tone="info" title="메뉴·영업 회차 선택 API 연동 대기 중" description="실제 매장·메뉴 수정 및 선택형 광고 접수는 Backend 선택 목록 API 확정 후 활성화됩니다." /><AppButton label="광고 작업 접수 안내" onPress={() => navigation.navigate('OwnerAdCreator')} /><AppButton variant="secondary" label="관리 매장 새로고침" onPress={refreshBackendOwnerStores} /><AppButton variant="ghost" label="계정 설정" onPress={() => navigation.navigate('AccountSettings')} /><AppButton variant="ghost" label="소비자 화면으로 돌아가기" onPress={() => navigation.navigate('CustomerTabs')} /></AppScreen>
+  if (ownerApiMode === 'backend') return <AppScreen eyebrow="OWNER STUDIO" title="관리 매장" subtitle="서버에서 확인된 관리 매장을 확인하세요.">{backendOwnerStores.map(store => <AppCard key={store.id}><Text style={{ color: colors.brown, fontSize: 15, fontWeight: '900' }}>{store.name}</Text><Text style={{ color: colors.brownSoft, marginTop: 4, fontSize: 11 }}>매장 권한 확인 완료 · 카테고리 {store.categoryCode}</Text></AppCard>)}<StatusView tone="info" title="메뉴·영업 회차 선택 API 연동 대기 중" description="실제 매장·메뉴 수정 및 선택형 광고 접수는 Backend 선택 목록 API 확정 후 활성화됩니다." />{isDevRc2ResultReviewEnabled() ? <AppButton variant="secondary" label="RC2 결과 조회 (읽기 전용)" onPress={() => navigation.navigate('OwnerRc2ResultReview')} /> : null}<AppButton label="광고 작업 접수 안내" onPress={() => navigation.navigate('OwnerAdCreator')} /><AppButton variant="secondary" label="관리 매장 새로고침" onPress={refreshBackendOwnerStores} /><AppButton variant="ghost" label="계정 설정" onPress={() => navigation.navigate('AccountSettings')} /><AppButton variant="ghost" label="소비자 화면으로 돌아가기" onPress={() => navigation.navigate('CustomerTabs')} /></AppScreen>
   return (
     <OwnerTabs.Navigator screenOptions={ownerTabScreenOptions(season === 'christmas', bottom)}>
       <OwnerTabs.Screen name="OwnerDashboard" component={OwnerDashboardScreen} options={{ title: '홈' }} />
@@ -161,7 +163,7 @@ function AdminAdReviewDetailRoute(props: ComponentProps<typeof AdminAdReviewDeta
 
 const linking = {
   prefixes: [Linking.createURL('/'), 'quokkafoodtruck://'],
-  config: { screens: { PublicLanding: 'share/truck/:truckId', TruckDetail: 'trucks/:truckId', OwnerAdDetail: 'ads/:adId', ...(isDevArchiveReviewEnabled() ? { OwnerArchiveReview: 'dev/owner/archive-review' } : {}), ...(__DEV__ ? { TrukuGallery: 'dev/truku-gallery', TrukuHomeConcept: 'dev/truku-home-concept', ChristmasAssetGallery: 'dev/christmas-assets' } : {}) } },
+  config: { screens: { PublicLanding: 'share/truck/:truckId', TruckDetail: 'trucks/:truckId', OwnerAdDetail: 'ads/:adId', ...(isDevArchiveReviewEnabled() ? { OwnerArchiveReview: 'dev/owner/archive-review' } : {}), ...(isDevRc2ResultReviewEnabled() ? { OwnerRc2ResultReview: 'dev/owner/rc2-result-review' } : {}), ...(__DEV__ ? { TrukuGallery: 'dev/truku-gallery', TrukuHomeConcept: 'dev/truku-home-concept', ChristmasAssetGallery: 'dev/christmas-assets' } : {}) } },
 }
 
 const navigationTheme = {
@@ -199,6 +201,7 @@ export default function App() {
             <RootStack.Screen name="BackendAdJob" component={ApprovedBackendAdJob} options={{ title: '' }} />
             <RootStack.Screen name="OwnerAdResult" component={ApprovedAdResult} options={{ title: '' }} />
             {isDevArchiveReviewEnabled() ? <RootStack.Screen name="OwnerArchiveReview" component={OwnerArchiveReviewScreen} options={{ title: 'X-024 비게시 결과' }} /> : null}
+            {isDevRc2ResultReviewEnabled() ? <RootStack.Screen name="OwnerRc2ResultReview" component={OwnerRc2ResultReviewScreen} options={{ title: 'RC2 결과 조회 (읽기 전용)' }} /> : null}
             <RootStack.Screen name="OwnerAdDetail" component={ApprovedAdDetail} options={{ title: '' }} />
             <RootStack.Screen name="OwnerProfileSettings" component={ApprovedOwnerProfile} options={{ title: '' }} />
             <RootStack.Screen name="UIStateGallery" component={UIStateGalleryScreen} options={{ title: '' }} />
