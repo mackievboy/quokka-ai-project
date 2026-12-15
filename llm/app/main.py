@@ -2,7 +2,8 @@
 
 POST /generate: 입력 검사 → 광고 생성 → 규칙 검사 → 결과와 문제 목록을 돌려준다.
 요청·응답 모양은 LLM 쪽 초안이며 Backend와 shared/contracts/에서 합의한 뒤 맞춘다.
-/instagram/*: 인스타 게시 API (app/publishing/api.py, 서비스 토큰 필요). 오류 처리는 그 경로 묶음 안에서 한다.
+/instagram/*: 인스타 게시 API (app/publishing/api.py). 오류 처리는 그 경로 묶음 안에서 한다.
+서비스 토큰: /brief·/post·/generate·/instagram/*은 `Authorization: Bearer <LLM_SERVICE_TOKEN>`이 맞아야 한다 (/health는 열어 둔다).
 
 실행 (llm/에서): .venv\\Scripts\\python -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --env-file .env
 """
@@ -30,6 +31,7 @@ from app.generators.ad_copy import (
 from app.generators.post import generate_post
 from app.generators.prompt import build_brief, generate_brief
 from app.publishing.api import router as instagram_router
+from app.service_auth import service_token_status
 from app.schemas import (
     AdRequest,
     BriefDraft,
@@ -69,6 +71,7 @@ _MESSAGES: dict[str, str] = {
     "INTERNAL_ERROR": "서버 오류로 광고를 생성할 수 없습니다",
     "SERVICE_UNAVAILABLE": "광고 생성이 일시적으로 실패했습니다. 잠시 후 다시 시도해 주세요",
     "GENERATION_REFUSED": "이 입력으로는 광고를 생성할 수 없습니다. 입력 내용을 확인해 주세요",
+    "UNAUTHORIZED": "서비스 인증이 필요합니다",
 }
 
 
@@ -182,7 +185,44 @@ class _UnexpectedErrorMiddleware:
             await _error(500, "INTERNAL_ERROR")(scope, receive, send)
 
 
+# 서비스 토큰이 필요한 생성 경로. 모델을 불러 비용이 드는 경로라 Backend만 부르게 한다.
+_TOKEN_PATHS = frozenset({"/brief", "/post", "/generate"})
+
+
+class _ServiceTokenMiddleware:
+    """생성 경로(/brief·/post·/generate)에서 요청 본문을 읽기 전에 서비스 토큰을 확인한다.
+
+    - 토큰이 없거나 틀리면 401 UNAUTHORIZED. 본문 검사·모델 호출을 하지 않는다.
+    - 서버에 토큰이 설정되지 않았거나 짧으면 500 INTERNAL_ERROR. OpenAI 키가 없을 때(config_error)와 같은
+      서버 설정 오류로 본다. 이때도 경로를 열어 두지 않는다.
+    - 토큰 값은 응답·로그에 넣지 않는다. /instagram/*은 그 경로 묶음(app/publishing/api.py)이 따로 확인한다.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["path"] not in _TOKEN_PATHS:
+            await self.app(scope, receive, send)
+            return
+        authorization = next(
+            (value.decode("latin-1") for name, value in scope["headers"] if name == b"authorization"), None
+        )
+        status = service_token_status(authorization)
+        if status == "ok":
+            await self.app(scope, receive, send)
+            return
+        if status == "not_configured":
+            logger.warning("서비스 토큰이 설정되지 않았거나 짧아 %s을 막습니다", scope["path"])
+            response = _error(500, "INTERNAL_ERROR")
+        else:
+            response = _error(401, "UNAUTHORIZED")
+            response.headers["WWW-Authenticate"] = "Bearer"
+        await response(scope, receive, send)
+
+
 app.add_middleware(_UnexpectedErrorMiddleware)
+app.add_middleware(_ServiceTokenMiddleware)  # 나중에 더한 것이 바깥이라, 토큰을 가장 먼저 확인한다
 app.include_router(instagram_router)
 
 
@@ -197,6 +237,7 @@ def health() -> dict[str, str]:
     response_model=GenerateResponse,
     responses={
         400: {"model": ErrorResponse},
+        401: {"model": ErrorResponse},
         # FastAPI가 422를 자동으로 명세에 넣어 지울 수 없다. 실제로는 나오지 않는다고 설명만 바꾼다.
         422: {"description": "사용하지 않음: 입력 오류는 400 INVALID_REQUEST로 돌려준다"},
         500: {"model": ErrorResponse},
@@ -233,6 +274,7 @@ def generate(
     response_model=BriefResponse,
     responses={
         400: {"model": ErrorResponse},
+        401: {"model": ErrorResponse},
         422: {"description": "사용하지 않음: 입력 오류는 400 INVALID_REQUEST로 돌려준다"},
         500: {"model": ErrorResponse},
         503: {"model": ErrorResponse},
@@ -267,6 +309,7 @@ def brief(
     response_model=PostResponse,
     responses={
         400: {"model": ErrorResponse},
+        401: {"model": ErrorResponse},
         422: {"description": "사용하지 않음: 입력 오류는 400 INVALID_REQUEST로 돌려준다"},
         500: {"model": ErrorResponse},
         503: {"model": ErrorResponse},
