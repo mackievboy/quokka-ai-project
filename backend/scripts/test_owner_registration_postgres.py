@@ -108,7 +108,7 @@ async def run(port: int, password: str, certificate):
                 await owner_ad_checks.denied(conn, "SELECT id FROM public.businesses")
                 await owner_ad_checks.denied(conn, "SELECT business_id FROM public.business_number_hmacs")
                 await owner_ad_checks.denied(conn, "SELECT store_id FROM public.store_memberships")
-                await owner_ad_checks.denied(conn, "DELETE FROM public.owner_applications")
+            await denied_rw(conn, "DELETE FROM public.owner_applications", error_type=asyncpg.InsufficientPrivilegeError)
         async with verif_pool.acquire() as conn:
             async with conn.transaction(readonly=True):
                 await owner_ad_checks.denied(conn, "SELECT id FROM public.businesses")
