@@ -244,4 +244,3 @@ docker run --rm --name quokka-pg-isolated \
 # 2) test_owner_registration_postgres.py의 run() 시나리오를 127.0.0.1:55432 대상으로 실행
 docker stop quokka-pg-isolated
 ```
-
