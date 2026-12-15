@@ -3,7 +3,7 @@
 Operates strictly through dedicated least-privilege roles with transaction-local `quokka.user_id`
 and FORCE RLS:
 - quokka_verification_api_login: persists verification proofs only
-- quokka_owner_registration_api_login: consumes own proof & manages own applications (NO ciphertext access)
+- quokka_owner_registration_api_login: consumes own proof & manages own applications (NO ciphertext/HMAC access)
 - quokka_owner_reviewer_login: atomic business deduplication, store creation, membership grant/revocation
 """
 
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime
 import math
 from typing import Any
 from uuid import UUID, uuid4
@@ -63,14 +63,17 @@ class ScopedRoleDatabase:
                         if write:
                             await connection.execute("SET TRANSACTION READ WRITE")
                         role_row = await connection.fetchrow(
-                            "SELECT current_user AS usr, rolsuper, rolbypassrls "
+                            "SELECT current_user AS usr, rolsuper, rolbypassrls, "
+                            "current_setting('transaction_read_only') AS tx_ro "
                             "FROM pg_roles WHERE rolname = current_user"
                         )
+                        expected_ro = "off" if write else "on"
                         if (
                             role_row is None
                             or role_row["usr"] != self.expected_role
                             or role_row["rolsuper"]
                             or role_row["rolbypassrls"]
+                            or role_row.get("tx_ro", expected_ro) != expected_ro
                         ):
                             raise OwnerRegistrationError("SERVICE_UNAVAILABLE")
                         await connection.fetchval(
@@ -139,39 +142,46 @@ class SQLVerificationProofStore:
         sec_digest = lookup_set.secondary.digest if lookup_set.secondary else None
         sec_version = lookup_set.secondary.key_version if lookup_set.secondary else None
         async with self.database.transaction(user_id, write=True) as conn:
-            await conn.execute(
-                """
-                INSERT INTO public.business_verification_proofs (
-                    id, ref_hash, user_id, purpose, idempotency_key, request_hash,
-                    business_number_ciphertext, enc_key_version,
-                    business_number_hmac, hmac_key_version,
-                    secondary_business_number_hmac, secondary_hmac_key_version,
-                    masked_business_number, verified_state, verified_at, expires_at
+            try:
+                await conn.execute(
+                    """
+                    INSERT INTO public.business_verification_proofs (
+                        id, ref_hash, user_id, purpose, idempotency_key, request_hash,
+                        business_number_ciphertext, enc_key_version,
+                        business_number_hmac, hmac_key_version,
+                        secondary_business_number_hmac, secondary_hmac_key_version,
+                        masked_business_number, verified_state, verified_at, expires_at
+                    )
+                    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+                    """,
+                    proof_id,
+                    ref_hash,
+                    user_id,
+                    purpose,
+                    idempotency_key,
+                    request_hash,
+                    sealed.ciphertext,
+                    sealed.key_version,
+                    lookup_set.primary.digest,
+                    lookup_set.primary.key_version,
+                    sec_digest,
+                    sec_version,
+                    masked_business_number,
+                    verified_state,
+                    verified_at,
+                    expires_at,
                 )
-                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
-                """,
-                proof_id,
-                ref_hash,
-                user_id,
-                purpose,
-                idempotency_key,
-                request_hash,
-                sealed.ciphertext,
-                sealed.key_version,
-                lookup_set.primary.digest,
-                lookup_set.primary.key_version,
-                sec_digest,
-                sec_version,
-                masked_business_number,
-                verified_state,
-                verified_at,
-                expires_at,
-            )
+            except asyncpg.UniqueViolationError:
+                raise OwnerRegistrationError("IDEMPOTENCY_CONFLICT") from None
         return proof_id
 
 
 class SQLOwnerRegistrationRepository:
-    """Applicant-scoped registration repository using quokka_owner_registration_api_login (no ciphertext grants)."""
+    """Applicant-scoped registration repository using quokka_owner_registration_api_login.
+
+    Operates with ZERO access to business_number_ciphertext, business_number_hmac,
+    public.businesses, or public.business_number_hmacs.
+    """
 
     def __init__(self, database: ScopedRoleDatabase):
         self.database = database
@@ -194,6 +204,7 @@ class SQLOwnerRegistrationRepository:
         target_store_id = validate_uuid(payload.target_store_id) if payload.target_store_id else None
 
         async with self.database.transaction(actor, write=True) as conn:
+            # 1. Check idempotency FIRST (before proof expiry/consumption) for lost-response recovery.
             existing = await conn.fetchrow(
                 f"SELECT {APP_COLUMNS}, request_hash FROM public.owner_applications "
                 "WHERE applicant_user_id = $1 AND idempotency_key = $2",
@@ -211,14 +222,13 @@ class SQLOwnerRegistrationRepository:
             ):
                 raise OwnerRegistrationError("VALIDATION_ERROR", ("category_code",))
 
+            # 2. Plain SELECT (not FOR UPDATE) so consumed rows are still visible via SELECT RLS
+            #    and accurately yield VERIFICATION_REF_USED rather than being filtered by UPDATE RLS.
             proof = await conn.fetchrow(
                 """
-                SELECT id, purpose, business_number_hmac, hmac_key_version,
-                       secondary_business_number_hmac, secondary_hmac_key_version,
-                       masked_business_number, verified_state, expires_at, consumed_at
+                SELECT id, purpose, masked_business_number, verified_state, expires_at, consumed_at
                 FROM public.business_verification_proofs
                 WHERE ref_hash = $1 AND user_id = $2
-                FOR UPDATE
                 """,
                 ref_hash,
                 actor,
@@ -231,30 +241,17 @@ class SQLOwnerRegistrationRepository:
             if proof["expires_at"] <= now:
                 raise OwnerRegistrationError("VERIFICATION_REF_EXPIRED")
 
-            matched_biz = await conn.fetchval(
-                """
-                SELECT business_id FROM public.business_number_hmacs
-                WHERE (hmac_key_version = $1 AND hmac_digest = $2)
-                   OR ($3::varchar IS NOT NULL AND hmac_key_version = $3 AND hmac_digest = $4)
-                LIMIT 1
-                """,
-                proof["hmac_key_version"],
-                proof["business_number_hmac"],
-                proof["secondary_hmac_key_version"],
-                proof["secondary_business_number_hmac"],
-            )
-
+            # 3. Atomically insert application, consume proof (row-locked UPDATE), and record initial event.
             app_id = uuid4()
             try:
                 inserted = await conn.fetchrow(
                     f"""
                     INSERT INTO public.owner_applications (
                         id, applicant_user_id, verification_proof_id, idempotency_key, request_hash,
-                        application_type, target_store_id, business_id, duplicate_business_detected,
-                        requested_store_name, requested_category_code, requested_operating_area,
-                        requested_description, masked_business_number
+                        application_type, target_store_id, requested_store_name, requested_category_code,
+                        requested_operating_area, requested_description, masked_business_number
                     )
-                    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+                    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
                     ON CONFLICT (applicant_user_id, idempotency_key) DO NOTHING
                     RETURNING {APP_COLUMNS}
                     """,
@@ -265,8 +262,6 @@ class SQLOwnerRegistrationRepository:
                     fingerprint,
                     payload.application_type,
                     target_store_id,
-                    matched_biz,
-                    matched_biz is not None,
                     payload.store_name,
                     payload.category_code,
                     payload.operating_area,
@@ -275,6 +270,8 @@ class SQLOwnerRegistrationRepository:
                 )
             except asyncpg.UniqueViolationError:
                 raise OwnerRegistrationError("VERIFICATION_REF_USED") from None
+            except asyncpg.ForeignKeyViolationError:
+                raise OwnerRegistrationError("VALIDATION_ERROR", ("target_store_id",)) from None
 
             if inserted is None:
                 replay = await conn.fetchrow(
@@ -301,6 +298,7 @@ class SQLOwnerRegistrationRepository:
                 actor,
             )
             if consumed is None:
+                # Rolls back the entire transaction including the inserted owner_applications row.
                 raise OwnerRegistrationError("VERIFICATION_REF_USED")
 
             await conn.execute(
@@ -373,7 +371,7 @@ class SQLOwnerRegistrationRepository:
 
 
 class SQLOwnerReviewRepository:
-    """Atomic review/approval/revocation repository using quokka_owner_reviewer_login."""
+    """Atomic review/approval/rejection/revocation repository using quokka_owner_reviewer_login."""
 
     def __init__(self, database: ScopedRoleDatabase):
         self.database = database
@@ -390,7 +388,7 @@ class SQLOwnerReviewRepository:
         async with self.database.transaction(reviewer_id, write=True) as conn:
             app = await conn.fetchrow(
                 f"SELECT {APP_COLUMNS}, applicant_user_id, verification_proof_id, target_store_id, "
-                "business_id, duplicate_business_detected, review_idempotency_key "
+                "business_id, duplicate_business_detected, reviewed_by, review_idempotency_key "
                 "FROM public.owner_applications WHERE id = $1 FOR UPDATE",
                 application_id,
             )
@@ -399,7 +397,11 @@ class SQLOwnerReviewRepository:
             if app["applicant_user_id"] == reviewer_id:
                 raise OwnerRegistrationError("REVIEWER_FORBIDDEN")
 
-            if app["review_idempotency_key"] == decision.decision_idempotency_key and app["status"] == "approved":
+            if (
+                app["review_idempotency_key"] == decision.decision_idempotency_key
+                and app["reviewed_by"] == reviewer_id
+                and app["status"] == "approved"
+            ):
                 return OwnerReviewDecisionResult(
                     application=_row_to_app_view(app),
                     business_id=str(app["business_id"]) if app["business_id"] else None,
@@ -425,13 +427,21 @@ class SQLOwnerReviewRepository:
             if proof is None:
                 raise OwnerRegistrationError("SERVICE_UNAVAILABLE")
 
-            # Deterministic lock order across HMAC key versions prevents duplicates during key rotation.
+            # Deterministic sorted lock order across HMAC versions prevents deadlocks & orphan businesses
+            # during concurrent approvals AND during HMAC key rotation (v1 vs v1+v2).
             digests = [(proof["hmac_key_version"], proof["business_number_hmac"])]
             if proof["secondary_hmac_key_version"] is not None:
                 digests.append((proof["secondary_hmac_key_version"], proof["secondary_business_number_hmac"]))
             digests.sort(key=lambda item: item[0])
 
-            business_id = None
+            for key_ver, digest in digests:
+                await conn.fetchval(
+                    "SELECT pg_advisory_xact_lock(hashtextextended($1 || ':' || encode($2, 'hex'), 0))",
+                    key_ver,
+                    digest,
+                )
+
+            matched_ids: set[UUID] = set()
             for key_ver, digest in digests:
                 found = await conn.fetchval(
                     "SELECT business_id FROM public.business_number_hmacs "
@@ -440,62 +450,91 @@ class SQLOwnerReviewRepository:
                     digest,
                 )
                 if found is not None:
-                    business_id = found
-                    break
+                    matched_ids.add(found)
 
-            duplicate_detected = business_id is not None
-            if business_id is None:
-                candidate_biz_id = uuid4()
+            if len(matched_ids) > 1:
+                raise OwnerRegistrationError("BUSINESS_DUPLICATE_CONFLICT")
+
+            duplicate_detected = len(matched_ids) == 1
+            if duplicate_detected:
+                business_id = next(iter(matched_ids))
                 await conn.execute(
                     """
-                    INSERT INTO public.businesses (
-                        id, business_number_ciphertext, enc_key_version,
-                        masked_business_number, verified_state, verified_at
-                    )
-                    VALUES ($1,$2,$3,$4,$5,$6)
+                    UPDATE public.businesses
+                    SET verified_state = $1,
+                        verified_at = GREATEST(verified_at, $2),
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = $3
                     """,
-                    candidate_biz_id,
-                    proof["business_number_ciphertext"],
-                    proof["enc_key_version"],
-                    proof["masked_business_number"],
                     proof["verified_state"],
                     proof["verified_at"],
-                )
-                first_ver, first_digest = digests[0]
-                inserted_biz = await conn.fetchval(
-                    """
-                    INSERT INTO public.business_number_hmacs (hmac_key_version, hmac_digest, business_id)
-                    VALUES ($1, $2, $3)
-                    ON CONFLICT (hmac_key_version, hmac_digest) DO NOTHING
-                    RETURNING business_id
-                    """,
-                    first_ver,
-                    first_digest,
-                    candidate_biz_id,
-                )
-                if inserted_biz is None:
-                    # Another concurrent transaction created the canonical business first; adopt winner.
-                    business_id = await conn.fetchval(
-                        "SELECT business_id FROM public.business_number_hmacs "
-                        "WHERE hmac_key_version = $1 AND hmac_digest = $2",
-                        first_ver,
-                        first_digest,
-                    )
-                    duplicate_detected = True
-                else:
-                    business_id = inserted_biz
-
-            for key_ver, digest in digests:
-                await conn.execute(
-                    """
-                    INSERT INTO public.business_number_hmacs (hmac_key_version, hmac_digest, business_id)
-                    VALUES ($1, $2, $3)
-                    ON CONFLICT (hmac_key_version, hmac_digest) DO NOTHING
-                    """,
-                    key_ver,
-                    digest,
                     business_id,
                 )
+            else:
+                # SAVEPOINT ensures zero orphan public.businesses rows even if an external writer races
+                # without acquiring the advisory lock and triggers PRIMARY KEY (hmac_key_version, hmac_digest).
+                candidate_biz_id = uuid4()
+                try:
+                    async with conn.transaction():
+                        await conn.execute(
+                            """
+                            INSERT INTO public.businesses (
+                                id, business_number_ciphertext, enc_key_version,
+                                masked_business_number, verified_state, verified_at
+                            )
+                            VALUES ($1,$2,$3,$4,$5,$6)
+                            """,
+                            candidate_biz_id,
+                            proof["business_number_ciphertext"],
+                            proof["enc_key_version"],
+                            proof["masked_business_number"],
+                            proof["verified_state"],
+                            proof["verified_at"],
+                        )
+                        for key_ver, digest in digests:
+                            await conn.execute(
+                                "INSERT INTO public.business_number_hmacs (hmac_key_version, hmac_digest, business_id) "
+                                "VALUES ($1, $2, $3)",
+                                key_ver,
+                                digest,
+                                candidate_biz_id,
+                            )
+                    business_id = candidate_biz_id
+                except asyncpg.UniqueViolationError:
+                    # Savepoint rolled back candidate_biz_id cleanly; resolve winning business_id.
+                    winner = None
+                    for key_ver, digest in digests:
+                        winner = await conn.fetchval(
+                            "SELECT business_id FROM public.business_number_hmacs "
+                            "WHERE hmac_key_version = $1 AND hmac_digest = $2",
+                            key_ver,
+                            digest,
+                        )
+                        if winner is not None:
+                            break
+                    if winner is None:
+                        raise OwnerRegistrationError("BUSINESS_DUPLICATE_CONFLICT") from None
+                    business_id = winner
+                    duplicate_detected = True
+
+            # Ensure all HMAC versions (e.g. newly rotated v2) are linked to the single canonical business_id.
+            for key_ver, digest in digests:
+                existing_owner = await conn.fetchval(
+                    "SELECT business_id FROM public.business_number_hmacs "
+                    "WHERE hmac_key_version = $1 AND hmac_digest = $2",
+                    key_ver,
+                    digest,
+                )
+                if existing_owner is not None and existing_owner != business_id:
+                    raise OwnerRegistrationError("BUSINESS_DUPLICATE_CONFLICT")
+                if existing_owner is None:
+                    await conn.execute(
+                        "INSERT INTO public.business_number_hmacs (hmac_key_version, hmac_digest, business_id) "
+                        "VALUES ($1, $2, $3) ON CONFLICT (hmac_key_version, hmac_digest) DO NOTHING",
+                        key_ver,
+                        digest,
+                        business_id,
+                    )
 
             if app["application_type"] == "existing_store_access":
                 store_id = app["target_store_id"]
@@ -552,16 +591,18 @@ class SQLOwnerReviewRepository:
                 SET status = 'approved',
                     version = $1,
                     business_id = $2,
-                    safe_reason_code = $3,
-                    approved_store_id = $4,
-                    reviewed_by = $5,
+                    duplicate_business_detected = $3,
+                    safe_reason_code = $4,
+                    approved_store_id = $5,
+                    reviewed_by = $6,
                     reviewed_at = CURRENT_TIMESTAMP,
-                    review_idempotency_key = $6
-                WHERE id = $7 AND version = $8
+                    review_idempotency_key = $7
+                WHERE id = $8 AND version = $9
                 RETURNING {APP_COLUMNS}
                 """,
                 next_version,
                 business_id,
+                duplicate_detected,
                 decision.safe_reason_code,
                 store_id,
                 reviewer_id,
@@ -597,6 +638,89 @@ class SQLOwnerReviewRepository:
                 duplicate_business_detected=duplicate_detected,
             )
 
+    async def reject_application(
+        self,
+        reviewer_id: UUID,
+        application_id: UUID,
+        decision: OwnerReviewDecisionInput,
+    ) -> OwnerReviewDecisionResult:
+        async with self.database.transaction(reviewer_id, write=True) as conn:
+            app = await conn.fetchrow(
+                f"SELECT {APP_COLUMNS}, applicant_user_id, business_id, duplicate_business_detected, "
+                "reviewed_by, review_idempotency_key "
+                "FROM public.owner_applications WHERE id = $1 FOR UPDATE",
+                application_id,
+            )
+            if app is None:
+                raise OwnerRegistrationError("APPLICATION_NOT_FOUND")
+            if app["applicant_user_id"] == reviewer_id:
+                raise OwnerRegistrationError("REVIEWER_FORBIDDEN")
+
+            if (
+                app["review_idempotency_key"] == decision.decision_idempotency_key
+                and app["reviewed_by"] == reviewer_id
+                and app["status"] == "rejected"
+            ):
+                return OwnerReviewDecisionResult(
+                    application=_row_to_app_view(app),
+                    business_id=str(app["business_id"]) if app["business_id"] else None,
+                    store_id=None,
+                    membership_granted=False,
+                    replayed=True,
+                    duplicate_business_detected=bool(app["duplicate_business_detected"]),
+                )
+
+            if app["status"] not in {"submitted", "under_review"}:
+                raise OwnerRegistrationError("INVALID_STATE_TRANSITION")
+
+            reason_code = decision.safe_reason_code or "REVIEW_REJECTED"
+            next_version = app["version"] + 1
+            updated = await conn.fetchrow(
+                f"""
+                UPDATE public.owner_applications
+                SET status = 'rejected',
+                    version = $1,
+                    safe_reason_code = $2,
+                    reviewed_by = $3,
+                    reviewed_at = CURRENT_TIMESTAMP,
+                    review_idempotency_key = $4
+                WHERE id = $5 AND version = $6
+                RETURNING {APP_COLUMNS}
+                """,
+                next_version,
+                reason_code,
+                reviewer_id,
+                decision.decision_idempotency_key,
+                application_id,
+                app["version"],
+            )
+            if updated is None:
+                raise OwnerRegistrationError("INVALID_STATE_TRANSITION")
+
+            await conn.execute(
+                """
+                INSERT INTO public.owner_application_events (
+                    application_id, version, previous_status, status,
+                    actor_type, actor_id, action, safe_reason_code, request_id
+                )
+                VALUES ($1, $2, $3, 'rejected', 'reviewer', $4, 'rejected', $5, $6)
+                """,
+                application_id,
+                next_version,
+                app["status"],
+                reviewer_id,
+                reason_code,
+                decision.request_id,
+            )
+            return OwnerReviewDecisionResult(
+                application=_row_to_app_view(updated),
+                business_id=str(app["business_id"]) if app["business_id"] else None,
+                store_id=None,
+                membership_granted=False,
+                replayed=False,
+                duplicate_business_detected=bool(app["duplicate_business_detected"]),
+            )
+
     async def revoke_store_membership(
         self,
         reviewer_id: UUID,
@@ -617,4 +741,32 @@ class SQLOwnerReviewRepository:
                 store_id,
                 target_user_id,
             )
-            return revoked is not None
+            if revoked is None:
+                return False
+            app_rows = await conn.fetch(
+                "SELECT id, status FROM public.owner_applications "
+                "WHERE approved_store_id = $1 AND applicant_user_id = $2",
+                store_id,
+                target_user_id,
+            )
+            for app_row in app_rows:
+                next_ver = await conn.fetchval(
+                    "SELECT COALESCE(MAX(version), -1) + 1 FROM public.owner_application_events WHERE application_id = $1",
+                    app_row["id"],
+                )
+                await conn.execute(
+                    """
+                    INSERT INTO public.owner_application_events (
+                        application_id, version, previous_status, status,
+                        actor_type, actor_id, action, safe_reason_code, request_id
+                    )
+                    VALUES ($1, $2, $3, $3, 'reviewer', $4, 'membership_revoked', $5, $6)
+                    """,
+                    app_row["id"],
+                    next_ver,
+                    app_row["status"],
+                    reviewer_id,
+                    safe_reason_code,
+                    request_id,
+                )
+            return True

@@ -210,3 +210,38 @@ export interface OwnerApplicationItem {
 | 참조 TTL 및 허용 상태 | `verification_ref` 유효기간(현재 후보 15분), 휴업/폐업 사업자 처리 정책 | Backend · Frontend · 운영 |
 | 반려 후 재신청·권한 이전/회수 | 반려 후 재신청 횟수/쿨다운, 공동대표·사업주 변경·권한 회수 시 전파 범위 | 운영 책임자 · Backend · Frontend |
 | 공통 계약 및 공유 DB 적용 | `docs/API_SPEC.md`, `docs/ERD.md`, `docs/SECURITY.md`, `shared/contracts/` 반영 및 Migration `202612150001` 공유 DB 적용 승인 | 전체 팀 합의 |
+
+---
+
+## 8. Frontend `exactKeys` 호환 전환 전략
+
+현재 Frontend [businessVerification.ts](../../frontend/src/api/businessVerification.ts)는 `exactKeys(value.item, ['matched', 'business_state'])`로 2개 키만 허용한다.
+
+1. **1단계 (현재 — 무중단 하위 호환)**: Backend는 `VerificationRuntime(proof_issuer=None)`이 기본값이며, `VerificationResult` 직렬화기가 `verification_ref is None`일 때 정확히 `{"matched": ..., "business_state": ...}` 2개 키만 반환하므로 기존 앱/APK가 100% 그대로 동작한다.
+2. **2단계 (Frontend 파서 선배포)**: 후속 PR에서 Frontend 파서가 `verification_ref?: string | null`, `expires_at?: string | null` 선택 필드를 허용하되 미포함 시 `null`로 처리하도록 먼저 업데이트한다.
+3. **3단계 (Backend `proof_issuer` 및 신청 라우터 활성화)**: 모든 대상 클라이언트가 선택 필드를 수용한 뒤 개발/운영 환경에 `proof_issuer`와 `/owner/applications`를 Opt-in으로 활성화한다. (또는 구버전 APK 공존 기간에는 클라이언트가 `X-Verification-Proof: v1` 등 명시적 Opt-in 헤더를 보낼 때만 `verification_ref`를 발급하는 방안으로 병행 운영 가능)
+
+---
+
+## 9. Backend·Infra 재현용 격리 PostgreSQL 실행 절차
+
+공유 DB·운영 DB를 사용하지 않고 로컬 임시 TLS PostgreSQL 클러스터에서 전체 Migration(`202612020001` → `202612070001` → `202612080001` → `202612150001`), `FORCE RLS`, 컬럼 권한, 키 회전 동시 중복 방지, 연결 풀 재사용 격리, 권한 회수를 재현할 수 있다.
+
+### 방법 A — 휴대용/로컬 PostgreSQL 바이너리 (`initdb`, `pg_ctl`, `postgres` 설치 환경)
+```bash
+cd backend
+PYTHONPATH=.:tests uv run --python 3.12 --with-requirements requirements-dev.txt \
+  python scripts/test_owner_registration_postgres.py --pg-bin /path/to/postgres/bin
+```
+
+### 방법 B — 격리 Docker PostgreSQL 컨테이너 (임시 루프백 전용, 공유 DB 금지)
+```bash
+docker run --rm --name quokka-pg-isolated \
+  -e POSTGRES_PASSWORD=isolated-local-test-pw \
+  -p 127.0.0.1:55432:5432 -d postgres:16-alpine
+
+# 1) auth.users 임시 스키마 + 기존/신규 Migration 순차 적용 및 롤백 확인
+# 2) test_owner_registration_postgres.py의 run() 시나리오를 127.0.0.1:55432 대상으로 실행
+docker stop quokka-pg-isolated
+```
+

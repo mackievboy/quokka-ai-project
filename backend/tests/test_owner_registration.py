@@ -520,12 +520,102 @@ class OwnerRegistrationEndToEndTests(unittest.IsolatedAsyncioTestCase):
         for forbidden in (SYNTHETIC_BN, SYNTHETIC_REP, SYNTHETIC_OPEN, ref):
             self.assertNotIn(forbidden, events_dump)
 
-    async def test_scoped_role_database_rejects_superuser_bypassrls_and_wrong_role(self):
+        # Rejected application cannot later transition to approved.
+        self.clock.advance(seconds=61)
+        ref_reject = await self._issue_ref(USER_A, SYNTHETIC_BN_OTHER)
+        app_rej = UUID(
+            (
+                await self.client.post(
+                    "/owner/applications",
+                    headers={**self._auth_header(USER_A), "idempotency-key": "reject-then-app-01"},
+                    json={
+                        "verification_ref": ref_reject,
+                        "store_name": "반려 테스트 트럭",
+                        "category_code": "snack",
+                        "operating_area": "홍대",
+                    },
+                )
+            ).json()["item"]["id"]
+        )
+        rejected = await self.review_enabled.reject(
+            ReviewerPrincipal(REVIEWER_1),
+            app_rej,
+            OwnerReviewDecisionInput(
+                decision_idempotency_key="reject-decision-01",
+                owner_identity_verified=False,
+                safe_reason_code="OWNER_MISMATCH",
+            ),
+        )
+        self.assertEqual(rejected.application.status, "rejected")
+        self.assertFalse(rejected.membership_granted)
+        with self.assertRaises(OwnerRegistrationError) as after_rej:
+            await self.review_enabled.approve(
+                ReviewerPrincipal(REVIEWER_1),
+                app_rej,
+                OwnerReviewDecisionInput(decision_idempotency_key="approve-after-rej1", owner_identity_verified=True),
+            )
+        self.assertEqual(after_rej.exception.code, "INVALID_STATE_TRANSITION")
+
+    async def test_logs_and_errors_never_leak_pii_tokens_refs_or_keys_and_proof_failure_is_503(self):
+        secret_jwt = token(claims={"sub": str(USER_A)})
+        ref = await self._issue_ref(USER_A, SYNTHETIC_BN)
+
+        # 1. Unexpected exception carrying PII/secrets MUST NOT leak into logs or HTTP 500 body.
+        class ExplodingRepo:
+            async def submit_application(self, *args, **kwargs):
+                raise RuntimeError(f"boom {SYNTHETIC_BN} {ref} {ENC_V1.hex()} {HMAC_V1.hex()} {secret_jwt}")
+
+        exploding_app = create_app(
+            owner_registration_runtime=OwnerRegistrationRuntime(self.verifier, ExplodingRepo())
+        )
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=exploding_app), base_url="https://leak.invalid") as c:
+            with self.assertLogs("app.api.owner_registration", level="ERROR") as captured:
+                res = await c.post(
+                    "/owner/applications",
+                    headers={"authorization": "Bearer " + secret_jwt, "idempotency-key": "leak-check-000001"},
+                    json={
+                        "verification_ref": ref,
+                        "store_name": "로그 테스트 트럭",
+                        "category_code": "snack",
+                        "operating_area": "서울",
+                    },
+                )
+            self.assertEqual(res.status_code, 500)
+            self.assertEqual(res.headers["cache-control"], "no-store")
+            combined = res.text + "\n" + "\n".join(captured.output)
+            for secret in (SYNTHETIC_BN, ref, ENC_V1.hex(), HMAC_V1.hex(), secret_jwt):
+                self.assertNotIn(secret, combined)
+
+        # 2. Proof persistence failure inside /verification/business/validate returns 503 and never issues ref.
+        async def failing_issuer(*args, **kwargs):
+            raise OwnerRegistrationError("SERVICE_UNAVAILABLE")
+
+        fail_verif_app = create_app(
+            verification_runtime=VerificationRuntime(
+                self.verifier,
+                self.nts,
+                limiter=VerificationLimiter(clock=lambda: self.clock().timestamp()),
+                proof_issuer=failing_issuer,
+            )
+        )
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=fail_verif_app), base_url="https://failv.invalid") as c:
+            res = await c.post(
+                "/verification/business/validate",
+                headers={"authorization": "Bearer " + secret_jwt},
+                json={"business_number": SYNTHETIC_BN, "opening_date": SYNTHETIC_OPEN, "representative_name": SYNTHETIC_REP},
+            )
+            self.assertEqual(res.status_code, 503)
+            self.assertEqual(res.json()["error"]["code"], "VERIFICATION_UNAVAILABLE")
+            self.assertNotIn("verification_ref", res.text)
+            self.assertNotIn(SYNTHETIC_BN, res.text)
+
+    async def test_scoped_role_database_rejects_superuser_bypassrls_wrong_role_and_isolates_pooled_reuse(self):
         for bad_row in (
-            {"usr": "postgres", "rolsuper": True, "rolbypassrls": False},
-            {"usr": "quokka_owner_registration_api_login", "rolsuper": False, "rolbypassrls": True},
-            {"usr": "service_role", "rolsuper": False, "rolbypassrls": True},
-            {"usr": "quokka_owner_api_login", "rolsuper": False, "rolbypassrls": False},
+            {"usr": "postgres", "rolsuper": True, "rolbypassrls": False, "tx_ro": "on"},
+            {"usr": "quokka_owner_registration_api_login", "rolsuper": False, "rolbypassrls": True, "tx_ro": "on"},
+            {"usr": "service_role", "rolsuper": False, "rolbypassrls": True, "tx_ro": "on"},
+            {"usr": "quokka_owner_api_login", "rolsuper": False, "rolbypassrls": False, "tx_ro": "on"},
+            {"usr": "quokka_owner_registration_api_login", "rolsuper": False, "rolbypassrls": False, "tx_ro": "off"},
         ):
             conn = AsyncMock()
             tx = AsyncMock()
@@ -541,9 +631,40 @@ class OwnerRegistrationEndToEndTests(unittest.IsolatedAsyncioTestCase):
 
             db = ScopedRoleDatabase(pool, "quokka_owner_registration_api_login", timeout=1.0)
             with self.assertRaises(OwnerRegistrationError) as err:
-                async with db.transaction(USER_A):
-                    self.fail("Forbidden role must be rejected before SQL execution.")
+                async with db.transaction(USER_A, write=False):
+                    self.fail("Forbidden role or tx mode must be rejected before SQL execution.")
             self.assertEqual(err.exception.code, "SERVICE_UNAVAILABLE")
+
+        # Verify pooled connection reuse sets transaction-local quokka.user_id per actor cleanly.
+        reused_conn = AsyncMock()
+        tx = AsyncMock()
+        tx.__aenter__.return_value = tx
+        tx.__aexit__.return_value = None
+        reused_conn.transaction = lambda **kw: tx
+        reused_conn.fetchrow.return_value = {
+            "usr": "quokka_owner_registration_api_login",
+            "rolsuper": False,
+            "rolbypassrls": False,
+            "tx_ro": "on",
+        }
+        lease = AsyncMock()
+        lease.__aenter__.return_value = reused_conn
+        lease.__aexit__.return_value = None
+        pool = AsyncMock()
+        pool.acquire = lambda **kw: lease
+        db = ScopedRoleDatabase(pool, "quokka_owner_registration_api_login", timeout=1.0)
+        async with db.transaction(USER_A, write=False):
+            pass
+        async with db.transaction(USER_B, write=False):
+            pass
+        set_calls = [call.args for call in reused_conn.fetchval.await_args_list]
+        self.assertEqual(
+            set_calls,
+            [
+                ("SELECT set_config('quokka.user_id', $1, true)", str(USER_A)),
+                ("SELECT set_config('quokka.user_id', $1, true)", str(USER_B)),
+            ],
+        )
 
     def test_migration_sql_enforces_force_rls_least_privilege_and_zero_service_role_grants(self):
         sql = (ROOT / "supabase/migrations/202612150001_owner_registration_deduplication_candidate.sql").read_text("utf-8")
@@ -561,9 +682,22 @@ class OwnerRegistrationEndToEndTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY;", sql)
         sql_no_comments = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
         self.assertNotIn("BYPASSRLS", sql_no_comments.replace("NOBYPASSRLS", ""))
+        self.assertNotIn("SECURITY DEFINER", sql_no_comments)
         self.assertNotIn("GRANT ALL", sql_no_comments)
         self.assertIsNone(re.search(r"GRANT\b[^\n;]*\bTO\b[^\n;]*\bservice_role\b", sql_no_comments))
-        # Registration API must NEVER be granted SELECT on business_number_ciphertext.
-        reg_grants = re.findall(r"GRANT\s+SELECT\s*\(([^)]+)\)\s+ON\s+public\.business_verification_proofs\s+TO\s+quokka_owner_registration_api", sql, re.S)
+        # Ensure no combined multi-privilege column-list GRANT syntax bugs exist.
+        self.assertIsNone(re.search(r"GRANT\s+SELECT\s*,\s*(INSERT|UPDATE)\s*\(", sql_no_comments))
+        # Registration API must NEVER be granted ciphertext, HMAC, businesses, or business_number_hmacs!
+        self.assertNotIn("ON public.businesses TO quokka_owner_registration_api", sql_no_comments)
+        self.assertNotIn("ON public.business_number_hmacs TO quokka_owner_registration_api", sql_no_comments)
+        self.assertNotIn("ON public.store_memberships TO quokka_owner_registration_api", sql_no_comments)
+        reg_grants = re.findall(
+            r"GRANT\s+SELECT\s*\(([^)]+)\)\s+ON\s+public\.business_verification_proofs\s+TO\s+quokka_owner_registration_api",
+            sql_no_comments,
+            re.S,
+        )
         self.assertEqual(len(reg_grants), 1)
         self.assertNotIn("business_number_ciphertext", reg_grants[0])
+        self.assertNotIn("business_number_hmac", reg_grants[0])
+        # DB trigger must block self-approval directly.
+        self.assertIn("NEW.reviewed_by = OLD.applicant_user_id", sql_no_comments)

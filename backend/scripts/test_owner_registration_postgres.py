@@ -74,11 +74,13 @@ async def run(port: int, password: str, certificate):
             pools.append(await asyncpg.create_pool(user=role, min_size=0, max_size=3, **options))
         verif_pool, reg_pool, rev_pool = pools
 
-        # 3. Verify registration role CANNOT read business_number_ciphertext or businesses directly.
+        # 3. Verify registration role CANNOT read ciphertext, HMAC, businesses, or business_number_hmacs.
         async with reg_pool.acquire() as conn:
             async with conn.transaction(readonly=True):
                 await owner_ad_checks.denied(conn, "SELECT business_number_ciphertext FROM public.business_verification_proofs")
+                await owner_ad_checks.denied(conn, "SELECT business_number_hmac FROM public.business_verification_proofs")
                 await owner_ad_checks.denied(conn, "SELECT id FROM public.businesses")
+                await owner_ad_checks.denied(conn, "SELECT business_id FROM public.business_number_hmacs")
                 await owner_ad_checks.denied(conn, "DELETE FROM public.owner_applications")
 
         # 4. Issue proof (v1) + submit application + idempotent replay + cross-user RLS isolation.
@@ -140,7 +142,7 @@ async def run(port: int, password: str, certificate):
         assert await admin.fetchval("SELECT count(*) FROM public.businesses") == 1
         assert await admin.fetchval("SELECT count(*) FROM public.business_stores WHERE business_id=$1", UUID(r1.business_id)) == 2
 
-        # 6. Append-only audit events cannot be mutated even by reviewer.
+        # 6. Append-only audit events & anti-self-approval DB trigger cannot be bypassed by reviewer.
         async with rev_pool.acquire() as conn:
             async with conn.transaction():
                 await conn.execute("SET TRANSACTION READ WRITE")
@@ -148,15 +150,31 @@ async def run(port: int, password: str, certificate):
                     conn, "UPDATE public.owner_application_events SET action='rejected'", error_type=asyncpg.PostgresError
                 )
 
-        # 7. Revoke membership and confirm store_memberships.revoked_at is set.
+        # 7. Verify existing owner API pool sees granted store, and loses access immediately after revocation.
+        owner_pool = await asyncpg.create_pool(user="quokka_owner_api_login", min_size=0, max_size=1, **options)
+        pools.append(owner_pool)
+        owner_repo = owner_ad_checks.OwnerRepository(owner_ad_checks.OwnerDatabase(owner_pool))
+        stores_before, _ = await owner_repo.list_stores(USER_A)
+        assert r1.store_id in {s.id for s in stores_before}
+
         assert await rev_repo.revoke_store_membership(REVIEWER, UUID(r1.store_id), USER_A)
+        stores_after, _ = await owner_repo.list_stores(USER_A)
+        assert r1.store_id not in {s.id for s in stores_after}
         revoked_at = await admin.fetchval(
             "SELECT revoked_at FROM public.store_memberships WHERE store_id=$1 AND user_id=$2",
             UUID(r1.store_id),
             USER_A,
         )
         assert revoked_at is not None
-        print("PASS: isolated PostgreSQL owner registration migration, RLS, key-rotation deduplication, multi-store, and revocation")
+
+        # 8. Verify pooled connection reuse isolates USER_A and USER_B under FORCE RLS.
+        single_reg_pool = await asyncpg.create_pool(user="quokka_owner_registration_api_login", min_size=1, max_size=1, **options)
+        pools.append(single_reg_pool)
+        single_reg_repo = SQLOwnerRegistrationRepository(ScopedRoleDatabase(single_reg_pool, "quokka_owner_registration_api_login"))
+        list_a, _ = await single_reg_repo.list_applications(USER_A)
+        list_b, _ = await single_reg_repo.list_applications(USER_B)
+        assert len(list_a) == 2 and list_b == []
+        print("PASS: isolated PostgreSQL owner registration migration, RLS, key-rotation deduplication, multi-store, pooled isolation, and revocation")
     finally:
         for pool in pools:
             await pool.close()

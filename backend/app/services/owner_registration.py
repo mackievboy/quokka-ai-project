@@ -280,6 +280,7 @@ class InMemoryOwnerRegistrationStore:
         self.business_hmacs: dict[tuple[str, bytes], UUID] = {}
         self.proofs_by_id: dict[UUID, VerificationProofRecord] = {}
         self.proof_id_by_ref_hash: dict[bytes, UUID] = {}
+        self.proof_id_by_user_idem: dict[tuple[UUID, str], UUID] = {}
         self.stores: dict[UUID, StoreRecord] = {}
         # Mirrors UNIQUE(store_id) WHERE unlinked_at IS NULL on public.business_stores
         self.store_to_business: dict[UUID, UUID] = {}
@@ -298,6 +299,7 @@ class InMemoryOwnerRegistrationStore:
                 "business_hmacs": self.business_hmacs,
                 "proofs_by_id": self.proofs_by_id,
                 "proof_id_by_ref_hash": self.proof_id_by_ref_hash,
+                "proof_id_by_user_idem": self.proof_id_by_user_idem,
                 "stores": self.stores,
                 "store_to_business": self.store_to_business,
                 "business_memberships": self.business_memberships,
@@ -313,6 +315,7 @@ class InMemoryOwnerRegistrationStore:
         self.business_hmacs = snap["business_hmacs"]
         self.proofs_by_id = snap["proofs_by_id"]
         self.proof_id_by_ref_hash = snap["proof_id_by_ref_hash"]
+        self.proof_id_by_user_idem = snap["proof_id_by_user_idem"]
         self.stores = snap["stores"]
         self.store_to_business = snap["store_to_business"]
         self.business_memberships = snap["business_memberships"]
@@ -338,6 +341,8 @@ class InMemoryOwnerRegistrationStore:
         expires_at: datetime,
     ) -> UUID:
         async with self._lock:
+            if idempotency_key is not None and (user_id, idempotency_key) in self.proof_id_by_user_idem:
+                raise OwnerRegistrationError("IDEMPOTENCY_CONFLICT")
             record = VerificationProofRecord(
                 id=proof_id,
                 ref_hash=ref_hash,
@@ -356,6 +361,8 @@ class InMemoryOwnerRegistrationStore:
             )
             self.proofs_by_id[proof_id] = record
             self.proof_id_by_ref_hash[ref_hash] = proof_id
+            if idempotency_key is not None:
+                self.proof_id_by_user_idem[(user_id, idempotency_key)] = proof_id
             return proof_id
 
     def _find_existing_business_id(self, proof: VerificationProofRecord) -> UUID | None:
@@ -414,11 +421,8 @@ class InMemoryOwnerRegistrationStore:
                 if proof.expires_at <= now:
                     raise OwnerRegistrationError("VERIFICATION_REF_EXPIRED")
 
-                # 3. Check whether business already exists internally (NEVER auto-grant permission or leak details).
-                matched_business_id = self._find_existing_business_id(proof)
-                duplicate_detected = matched_business_id is not None
-
-                # 4. Atomically consume proof + create application + append initial event.
+                # 3. Registration runtime does NOT query businesses/HMACs; duplicate detection
+                #    happens exclusively inside the isolated reviewer role during review/approval.
                 app_id = uuid4()
                 proof.consumed_at = now
                 proof.consumed_by_application_id = app_id
@@ -431,8 +435,8 @@ class InMemoryOwnerRegistrationStore:
                     request_hash=fingerprint,
                     application_type=payload.application_type,
                     target_store_id=target_store_id,
-                    business_id=matched_business_id,
-                    duplicate_business_detected=duplicate_detected,
+                    business_id=None,
+                    duplicate_business_detected=False,
                     requested_store_name=payload.store_name,
                     requested_category_code=payload.category_code,
                     requested_operating_area=payload.operating_area,
@@ -524,8 +528,12 @@ class InMemoryOwnerRegistrationStore:
                 if app.applicant_user_id == reviewer_id:
                     raise OwnerRegistrationError("REVIEWER_FORBIDDEN")
 
-                # Idempotent replay check for lost reviewer response.
-                if app.review_idempotency_key == decision.decision_idempotency_key and app.status == "approved":
+                # Idempotent replay check for lost reviewer response (same reviewer only).
+                if (
+                    app.review_idempotency_key == decision.decision_idempotency_key
+                    and app.reviewed_by == reviewer_id
+                    and app.status == "approved"
+                ):
                     return OwnerReviewDecisionResult(
                         application=to_application_view(app),
                         business_id=str(app.business_id) if app.business_id else None,
@@ -680,7 +688,11 @@ class InMemoryOwnerRegistrationStore:
                     raise OwnerRegistrationError("APPLICATION_NOT_FOUND")
                 if app.applicant_user_id == reviewer_id:
                     raise OwnerRegistrationError("REVIEWER_FORBIDDEN")
-                if app.review_idempotency_key == decision.decision_idempotency_key and app.status == "rejected":
+                if (
+                    app.review_idempotency_key == decision.decision_idempotency_key
+                    and app.reviewed_by == reviewer_id
+                    and app.status == "rejected"
+                ):
                     return OwnerReviewDecisionResult(
                         application=to_application_view(app),
                         business_id=str(app.business_id) if app.business_id else None,

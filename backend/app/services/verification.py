@@ -64,9 +64,18 @@ class VerificationRuntime:
                     and state is not None and state in self.allowed_proof_states):
                 # Runs strictly inside the shared overall 12s deadline.
                 # Never passes representative_name, opening_date, or raw NTS payload.
-                verification_ref, expires_at = await self.proof_issuer(
-                    user.user_id, values.business_number, state, idempotency_key,
-                )
+                # Persistence must succeed before returning verification_ref; transient storage
+                # errors surface as 503 VERIFICATION_UNAVAILABLE instead of 500.
+                try:
+                    verification_ref, expires_at = await self.proof_issuer(
+                        user.user_id, values.business_number, state, idempotency_key,
+                    )
+                except TimeoutError:
+                    raise
+                except Exception as exc:
+                    if getattr(exc, "code", None) in {"SERVICE_UNAVAILABLE", "IDEMPOTENCY_CONFLICT"}:
+                        raise NtsServiceError("NTS_UNAVAILABLE") from None
+                    raise
             return VerificationResponse(item=VerificationResult(
                 matched=result.matched,
                 business_state=state,

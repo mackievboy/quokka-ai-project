@@ -177,7 +177,7 @@ CREATE POLICY verification_proofs_select ON public.business_verification_proofs
     FOR SELECT TO quokka_verification_api
     USING (user_id = public.quokka_actor_id());
 
--- RLS Policies: Registration API runtime (applicant-scoped only; no access to businesses ciphertext or store_memberships).
+-- RLS Policies: Registration API runtime (applicant-scoped only; ZERO access to businesses, HMACs, ciphertext, or store_memberships).
 CREATE POLICY registration_proofs_select ON public.business_verification_proofs
     FOR SELECT TO quokka_owner_registration_api
     USING (user_id = public.quokka_actor_id());
@@ -190,7 +190,13 @@ CREATE POLICY registration_applications_select ON public.owner_applications
     USING (applicant_user_id = public.quokka_actor_id());
 CREATE POLICY registration_applications_insert ON public.owner_applications
     FOR INSERT TO quokka_owner_registration_api
-    WITH CHECK (applicant_user_id = public.quokka_actor_id());
+    WITH CHECK (
+        applicant_user_id = public.quokka_actor_id()
+        AND business_id IS NULL
+        AND duplicate_business_detected = false
+        AND approved_store_id IS NULL
+        AND reviewed_by IS NULL
+    );
 CREATE POLICY registration_events_select ON public.owner_application_events
     FOR SELECT TO quokka_owner_registration_api
     USING (EXISTS (
@@ -212,20 +218,30 @@ CREATE POLICY registration_events_insert ON public.owner_application_events
     );
 CREATE POLICY registration_categories_select ON public.store_categories
     FOR SELECT TO quokka_owner_registration_api USING (is_active);
-CREATE POLICY registration_hmac_lookup ON public.business_number_hmacs
-    FOR SELECT TO quokka_owner_registration_api USING (true);
 
--- RLS Policies: Dedicated reviewer role (explicitly isolated; no BYPASSRLS).
-CREATE POLICY reviewer_businesses_all ON public.businesses
-    FOR ALL TO quokka_owner_reviewer USING (true) WITH CHECK (true);
-CREATE POLICY reviewer_hmacs_all ON public.business_number_hmacs
-    FOR ALL TO quokka_owner_reviewer USING (true) WITH CHECK (true);
+-- RLS Policies: Dedicated reviewer role (explicitly isolated; no BYPASSRLS; cannot publish stores).
+CREATE POLICY reviewer_businesses_select ON public.businesses
+    FOR SELECT TO quokka_owner_reviewer USING (true);
+CREATE POLICY reviewer_businesses_insert ON public.businesses
+    FOR INSERT TO quokka_owner_reviewer WITH CHECK (true);
+CREATE POLICY reviewer_businesses_update ON public.businesses
+    FOR UPDATE TO quokka_owner_reviewer USING (true) WITH CHECK (true);
+CREATE POLICY reviewer_hmacs_select ON public.business_number_hmacs
+    FOR SELECT TO quokka_owner_reviewer USING (true);
+CREATE POLICY reviewer_hmacs_insert ON public.business_number_hmacs
+    FOR INSERT TO quokka_owner_reviewer WITH CHECK (true);
 CREATE POLICY reviewer_proofs_select ON public.business_verification_proofs
     FOR SELECT TO quokka_owner_reviewer USING (true);
-CREATE POLICY reviewer_business_stores_all ON public.business_stores
-    FOR ALL TO quokka_owner_reviewer USING (true) WITH CHECK (true);
-CREATE POLICY reviewer_business_memberships_all ON public.business_memberships
-    FOR ALL TO quokka_owner_reviewer USING (true) WITH CHECK (true);
+CREATE POLICY reviewer_business_stores_select ON public.business_stores
+    FOR SELECT TO quokka_owner_reviewer USING (true);
+CREATE POLICY reviewer_business_stores_insert ON public.business_stores
+    FOR INSERT TO quokka_owner_reviewer WITH CHECK (unlinked_at IS NULL);
+CREATE POLICY reviewer_business_memberships_select ON public.business_memberships
+    FOR SELECT TO quokka_owner_reviewer USING (true);
+CREATE POLICY reviewer_business_memberships_insert ON public.business_memberships
+    FOR INSERT TO quokka_owner_reviewer WITH CHECK (revoked_at IS NULL);
+CREATE POLICY reviewer_business_memberships_update ON public.business_memberships
+    FOR UPDATE TO quokka_owner_reviewer USING (true) WITH CHECK (true);
 CREATE POLICY reviewer_applications_select ON public.owner_applications
     FOR SELECT TO quokka_owner_reviewer USING (true);
 CREATE POLICY reviewer_applications_update ON public.owner_applications
@@ -247,7 +263,7 @@ CREATE POLICY reviewer_store_memberships_insert ON public.store_memberships
 CREATE POLICY reviewer_store_memberships_update ON public.store_memberships
     FOR UPDATE TO quokka_owner_reviewer USING (true) WITH CHECK (true);
 
--- Column-level least-privilege grants.
+-- Explicit standalone column-level least-privilege grants (never combine privilege types with one column list).
 GRANT INSERT (id, ref_hash, user_id, purpose, idempotency_key, request_hash,
               business_number_ciphertext, enc_key_version, business_number_hmac, hmac_key_version,
               secondary_business_number_hmac, secondary_hmac_key_version, masked_business_number,
@@ -256,15 +272,12 @@ GRANT INSERT (id, ref_hash, user_id, purpose, idempotency_key, request_hash,
 GRANT SELECT (id, user_id, purpose, idempotency_key, request_hash, verified_state, verified_at, expires_at, consumed_at)
     ON public.business_verification_proofs TO quokka_verification_api;
 
--- Registration API CANNOT read business_number_ciphertext!
-GRANT SELECT (id, ref_hash, user_id, purpose, business_number_hmac, hmac_key_version,
-              secondary_business_number_hmac, secondary_hmac_key_version,
-              masked_business_number, verified_state, verified_at, expires_at, consumed_at, consumed_by_application_id)
+-- Registration API CANNOT read business_number_ciphertext, business_number_hmac, businesses, or business_number_hmacs!
+GRANT SELECT (id, ref_hash, user_id, purpose, masked_business_number, verified_state, verified_at, expires_at,
+              consumed_at, consumed_by_application_id)
     ON public.business_verification_proofs TO quokka_owner_registration_api;
 GRANT UPDATE (consumed_at, consumed_by_application_id)
     ON public.business_verification_proofs TO quokka_owner_registration_api;
-GRANT SELECT (hmac_key_version, hmac_digest, business_id)
-    ON public.business_number_hmacs TO quokka_owner_registration_api;
 GRANT SELECT (code, name, is_active) ON public.store_categories TO quokka_owner_registration_api;
 GRANT SELECT (id, applicant_user_id, verification_proof_id, idempotency_key, request_hash, application_type,
               target_store_id, requested_store_name, requested_category_code, requested_operating_area,
@@ -272,40 +285,65 @@ GRANT SELECT (id, applicant_user_id, verification_proof_id, idempotency_key, req
               approved_store_id, created_at, updated_at)
     ON public.owner_applications TO quokka_owner_registration_api;
 GRANT INSERT (id, applicant_user_id, verification_proof_id, idempotency_key, request_hash, application_type,
-              target_store_id, business_id, duplicate_business_detected, requested_store_name,
-              requested_category_code, requested_operating_area, requested_description, masked_business_number)
+              target_store_id, requested_store_name, requested_category_code, requested_operating_area,
+              requested_description, masked_business_number)
     ON public.owner_applications TO quokka_owner_registration_api;
 GRANT SELECT (application_id, version, previous_status, status, actor_type, action, safe_reason_code, happened_at)
     ON public.owner_application_events TO quokka_owner_registration_api;
 GRANT INSERT (application_id, version, previous_status, status, actor_type, actor_id, action, safe_reason_code, request_id)
     ON public.owner_application_events TO quokka_owner_registration_api;
 
--- Reviewer grants (no DELETE anywhere, cannot publish stores automatically).
-GRANT SELECT, INSERT (id, business_number_ciphertext, enc_key_version, masked_business_number, verified_state, verified_at)
+-- Reviewer grants (strictly separated SELECT/INSERT/UPDATE column grants; no DELETE; cannot publish stores).
+GRANT SELECT (id, business_number_ciphertext, enc_key_version, masked_business_number, verified_state, verified_at, created_at, updated_at)
     ON public.businesses TO quokka_owner_reviewer;
-GRANT UPDATE (verified_state, verified_at, updated_at) ON public.businesses TO quokka_owner_reviewer;
-GRANT SELECT, INSERT (hmac_key_version, hmac_digest, business_id)
+GRANT INSERT (id, business_number_ciphertext, enc_key_version, masked_business_number, verified_state, verified_at)
+    ON public.businesses TO quokka_owner_reviewer;
+GRANT UPDATE (verified_state, verified_at, updated_at)
+    ON public.businesses TO quokka_owner_reviewer;
+GRANT SELECT (hmac_key_version, hmac_digest, business_id, created_at)
+    ON public.business_number_hmacs TO quokka_owner_reviewer;
+GRANT INSERT (hmac_key_version, hmac_digest, business_id)
     ON public.business_number_hmacs TO quokka_owner_reviewer;
 GRANT SELECT (id, user_id, purpose, business_number_ciphertext, enc_key_version,
               business_number_hmac, hmac_key_version, secondary_business_number_hmac, secondary_hmac_key_version,
               masked_business_number, verified_state, verified_at, expires_at, consumed_at, consumed_by_application_id)
     ON public.business_verification_proofs TO quokka_owner_reviewer;
-GRANT SELECT, INSERT (business_id, store_id) ON public.business_stores TO quokka_owner_reviewer;
-GRANT SELECT, INSERT (business_id, user_id, role), UPDATE (revoked_at)
+GRANT SELECT (business_id, store_id, linked_at, unlinked_at)
+    ON public.business_stores TO quokka_owner_reviewer;
+GRANT INSERT (business_id, store_id)
+    ON public.business_stores TO quokka_owner_reviewer;
+GRANT SELECT (business_id, user_id, role, granted_at, revoked_at)
+    ON public.business_memberships TO quokka_owner_reviewer;
+GRANT INSERT (business_id, user_id, role)
+    ON public.business_memberships TO quokka_owner_reviewer;
+GRANT UPDATE (revoked_at)
     ON public.business_memberships TO quokka_owner_reviewer;
 GRANT SELECT (id, name, category_code, is_public, is_public_eligible, deleted_at)
     ON public.stores TO quokka_owner_reviewer;
 GRANT INSERT (id, name, description, category_code, is_public, is_public_eligible)
     ON public.stores TO quokka_owner_reviewer;
-GRANT SELECT (code, is_active) ON public.store_categories TO quokka_owner_reviewer;
-GRANT SELECT, INSERT (store_id, user_id), UPDATE (revoked_at)
+GRANT SELECT (code, is_active)
+    ON public.store_categories TO quokka_owner_reviewer;
+GRANT SELECT (store_id, user_id, granted_at, revoked_at)
     ON public.store_memberships TO quokka_owner_reviewer;
-GRANT SELECT, UPDATE (status, version, business_id, safe_reason_code, approved_store_id, reviewed_by, reviewed_at, review_idempotency_key, updated_at)
+GRANT INSERT (store_id, user_id)
+    ON public.store_memberships TO quokka_owner_reviewer;
+GRANT UPDATE (revoked_at)
+    ON public.store_memberships TO quokka_owner_reviewer;
+GRANT SELECT (id, applicant_user_id, verification_proof_id, idempotency_key, request_hash, application_type,
+              target_store_id, business_id, duplicate_business_detected, requested_store_name, requested_category_code,
+              requested_operating_area, requested_description, masked_business_number, status, version, safe_reason_code,
+              approved_store_id, reviewed_by, reviewed_at, review_idempotency_key, created_at, updated_at)
     ON public.owner_applications TO quokka_owner_reviewer;
-GRANT SELECT, INSERT (application_id, version, previous_status, status, actor_type, actor_id, action, safe_reason_code, request_id)
+GRANT UPDATE (status, version, business_id, duplicate_business_detected, safe_reason_code, approved_store_id,
+              reviewed_by, reviewed_at, review_idempotency_key, updated_at)
+    ON public.owner_applications TO quokka_owner_reviewer;
+GRANT SELECT (application_id, version, previous_status, status, actor_type, actor_id, action, safe_reason_code, request_id, happened_at)
+    ON public.owner_application_events TO quokka_owner_reviewer;
+GRANT INSERT (application_id, version, previous_status, status, actor_type, actor_id, action, safe_reason_code, request_id)
     ON public.owner_application_events TO quokka_owner_reviewer;
 
--- Immutability & state transition triggers.
+-- Immutability, anti-self-approval, and append-only triggers (all SECURITY INVOKER + fixed search_path).
 CREATE FUNCTION public.quokka_guard_verification_proof() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
@@ -356,6 +394,17 @@ BEGIN
         OR (OLD.status = 'under_review' AND NEW.status IN ('approved', 'rejected', 'withdrawn'))
     ) THEN
         RAISE EXCEPTION 'Invalid application status transition';
+    END IF;
+    IF NEW.status IN ('approved', 'rejected') THEN
+        IF NEW.reviewed_by IS NULL OR NEW.reviewed_by = OLD.applicant_user_id OR NEW.reviewed_at IS NULL THEN
+            RAISE EXCEPTION 'Distinct reviewer and timestamp are required for decision';
+        END IF;
+    END IF;
+    IF NEW.status = 'approved' AND (NEW.business_id IS NULL OR NEW.approved_store_id IS NULL) THEN
+        RAISE EXCEPTION 'Approved application requires business and store links';
+    END IF;
+    IF NEW.status = 'rejected' AND NEW.approved_store_id IS NOT NULL THEN
+        RAISE EXCEPTION 'Rejected application cannot link an approved store';
     END IF;
     NEW.updated_at := CURRENT_TIMESTAMP;
     RETURN NEW;
