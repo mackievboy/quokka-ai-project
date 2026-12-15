@@ -262,7 +262,7 @@ CREATE POLICY reviewer_applications_select ON public.owner_applications
     FOR SELECT TO quokka_owner_reviewer USING (true);
 CREATE POLICY reviewer_applications_update ON public.owner_applications
     FOR UPDATE TO quokka_owner_reviewer
-    USING (status IN ('submitted', 'under_review'))
+    USING (true)
     WITH CHECK (
         (status = 'under_review' AND reviewed_by IS NULL)
         OR (
