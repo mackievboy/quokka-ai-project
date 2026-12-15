@@ -99,12 +99,8 @@
 - 자동 재전송을 끈다는 것은, `/prepare`·`/publish`에서 연결 끊김·timeout·5xx·프록시 오류 등 어떤 경우에도 프록시와 Backend HTTP 클라이언트가 같은 요청을 다시 보내지 않는다는 뜻이다.
 - 다시 부를지는 Backend가 정한다.
   - `/prepare`: 6절의 "자동 1번 다시 준비"에 해당할 때만 새 `prepare_call_id`로 부른다.
-  - `/publish`: 다시 부르지 않는다. Backend 쪽 timeout이나 해석할 수 없는 응답은 `unknown`으로 두고 `/reconcile`로 확인한다.
-  - `/publish` 예외 (3.4 제안, **Backend 상태 이동이 구현되기 전에는 적용하지 않는다**): 아래를 모두 만족할 때만 Backend가 **새 `send_id`로 명시적인 새 호출**을 할 수 있다. 같은 요청을 다시 보내는 자동 재전송은 이때도 금지다.
-    1. 이전 호출이 3.4의 "이번 호출 미전송"으로 확인됐고, 그 결과를 영속 기록했다.
-    2. 그 계획에 앞선 `sending`·`unknown` 기록이 없다(이전에 보냈을 가능성이 없다).
-    3. 미전송 code가 `PUBLISH_IN_PROGRESS`가 아니다.
-    4. 승인·계정·계획을 다시 확인했고, 새 `send_id`의 `sending`을 먼저 커밋했다.
+  - `/publish`: v1에서는 같은 게시 요청에 대해 **다시 부르지 않는다.** 새 `send_id`를 발급하거나 `CONTAINER_EXPIRED` 뒤 컨테이너를 다시 준비한 경우에도 마찬가지다. Backend 쪽 timeout이나 해석할 수 없는 응답은 `unknown`으로 두고 `/reconcile`로 확인한다.
+  - 미전송 응답(3.4)은 기록과 원인 확인에 쓴다. 다시 올릴지는 Backend가 정하며 자동 재게시는 하지 않는다. 새 `send_id`로 다시 부르는 예외는 다음 버전 후보다(8절).
 - 1,020초·180초는 초기 검증값이며 실측한 뒤 조정한다.
 - Infra 격리 시험 (2026-12-14, 개발 VM과 같은 NGINX 1.30.8 + #73 Backend 어댑터, 실제 Meta 호출 없음. [결과](https://github.com/mackievboy/quokka-ai-project/pull/76#issuecomment-7687578427))
   - 프록시 timeout을 위 "격리 시험값"으로 두고 `nginx -t`가 통과했다. `/reconcile`·`/limit`은 격리 HTTPS에서 200을 받았다.
@@ -241,13 +237,18 @@ code별 뜻은 6절 표를 본다.
 1. HTTP 상태가 6절 표에서 그 code의 상태와 같다.
 2. 본문이 1.3의 LLM 오류 모양 JSON이다. 프록시가 만든 HTML·빈 본문·다른 모양은 결과 불명이다.
 3. `media_publish_sent`가 아래 표의 값과 같다.
-4. 식별자 4개(`account_id`, `container_id`, `plan_hash`, `send_id`)가 요청 값과 같다. 1.4 표에서 식별자가 "없음"이고 `media_publish_sent: false`만 있는 경우(요청 해석 실패 400, 401, 토큰 미설정 503)는 식별자가 없어야 맞다.
+4. 식별자 4개(`account_id`, `container_id`, `plan_hash`, `send_id`)가 **모두 있고** 요청 값과 같다.
+
+**식별자가 없는 응답은 믿지 않는다.** 1.4 표에서 식별자 없이 `media_publish_sent: false`만 있는 응답(요청 해석 실패 400, 401, 토큰 미설정 503)은 어느 요청의 응답인지 본문으로 증명할 수 없다. 또 요청 한 건이 아니라 설정 문제다.
+
+- Backend는 이 응답을 결과 불명(`unknown`)으로 두고 "설정·인증 오류"로 진단 표시한다.
+- `/reconcile`도 같은 서비스 인증(1.2)을 거친다. 그래서 대조는 **인증 설정을 복구한 뒤**, 영속 기록에 있는 `account_id`·`container_id`로 한다.
 
 **이번 호출 미전송 (`media_publish_sent: false`)**
 
 | 묶음 | HTTP·code | 왜 보내지 않았다고 확신하나 |
 |---|---|---|
-| 요청·인증·설정 | 400 `INVALID_REQUEST`, 401 `UNAUTHORIZED`, 503 `SERVICE_UNAVAILABLE` | 요청 해석·서비스 토큰·게시 설정 확인에서 멈춘다. Meta 클라이언트를 만들기 전이다 |
+| 게시 설정 | 503 `SERVICE_UNAVAILABLE` (Meta 설정 `IG_*` 없음, 식별자 있음) | 게시 설정 확인에서 멈춘다. Meta 클라이언트를 만들기 전이다 |
 | 계정 | 409 `ACCOUNT_MISMATCH` | 게시 계정이 다르면 Meta를 부르지 않는다 |
 | 같은 프로세스 잠금 | 409 `PUBLISH_IN_PROGRESS` | 같은 컨테이너를 게시 중인 다른 호출이 있어 이번 호출은 멈췄다. **다른 호출은 보냈을 수 있다** |
 | 보내기 전 상태 확인 | 409 `CONTAINER_EXPIRED`, 409 `CONTAINER_NOT_READY` | 컨테이너 상태가 `EXPIRED`·`ERROR` 또는 `FINISHED`가 아니어서 게시 요청 전에 멈췄다 |
@@ -267,7 +268,8 @@ code별 뜻은 6절 표를 본다.
 
 | 지금 상태 | 이번 응답 | 다음 상태 (제안) | 다음 행동 |
 |---|---|---|---|
-| `sending` (이 `send_id`로 처음 보냄) | 미전송 (`PUBLISH_IN_PROGRESS` 제외) | `not_sent` | 1.5의 `/publish` 예외 조건을 모두 만족할 때만 새 `send_id`로 다시 보낸다. `CONTAINER_EXPIRED`면 새로 준비한다. 이 이동이 구현되기 전에는 지금처럼 `unknown`으로 둔다 |
+| `sending` (이 `send_id`로 처음 보냄) | 미전송 (`PUBLISH_IN_PROGRESS` 제외) | `not_sent` | `/publish`를 다시 부르지 않는다(1.5). 새 `send_id`를 발급하거나 `CONTAINER_EXPIRED` 뒤 다시 준비해도 같다. 기록·원인 확인 후 다시 올릴지는 Backend가 정한다(자동 재게시 없음). 이 이동이 구현되기 전에는 지금처럼 `unknown`으로 둔다 |
+| `sending` | 식별자 없는 400·401·503 | `unknown` | "설정·인증 오류"로 표시한다. 인증 설정을 복구한 뒤 영속 기록의 `account_id`·`container_id`로 `/reconcile` |
 | `sending` | 미전송 `PUBLISH_IN_PROGRESS` | `sending` 유지 | 진행 중인 호출의 결과를 기다린다. 결과가 없으면 `unknown`으로 보고 `/reconcile` |
 | `unknown` (앞서 보냈을 수 있음) | 미전송 | `unknown` 유지 | 앞선 호출이 보냈을 수 있으므로 미전송으로 바꾸지 않는다. `/reconcile` |
 | `sending` | 게시 거절 | `rejected` (끝) | 자동으로 다시 게시하지 않는다. `PUBLISH_LIMIT_REACHED`면 한도를 확인한 뒤 새 요청으로 |
@@ -308,11 +310,11 @@ code별 뜻은 6절 표를 본다.
 | HTTP | code | 나는 경로 | 언제 | Backend 다음 행동 (#74 제안) |
 |---|---|---|---|---|
 | 400 | `INVALID_REQUEST` | 모두 | 요청 모양·값이 틀림. `fields`에 칸 이름 | 고쳐서 다시 |
-| 401 | `UNAUTHORIZED` | 모두 | 서비스 토큰이 없거나 틀림 | 설정 확인 |
+| 401 | `UNAUTHORIZED` | 모두 | 서비스 토큰이 없거나 틀림 | 설정 확인. publish: 결과 불명, 인증 복구 뒤 `/reconcile` (3.4) |
 | 409 | `DEADLINE_TOO_CLOSE` | prepare | 받았을 때 새 Meta 요청 마감(`deadline_at` 60초 전)이 지남. Meta를 부르지 않음 | 새 마감으로 다시 준비 (자동 1번) |
 | 409 | `IMAGE_URL_EXPIRING` | prepare | 시작 때 사진 주소가 20분 미만 남았거나 도중에 만료 | 같은 승인 JPEG에 새 주소로 다시 준비 (자동 1번) |
 | 409 | `ACCOUNT_MISMATCH` | publish, reconcile | `account_id`가 LLM 게시 계정과 다름 | 설정 확인 |
-| 409 | `CONTAINER_EXPIRED` | publish | 보내기 전 확인에서 컨테이너가 EXPIRED·ERROR | 새로 준비 |
+| 409 | `CONTAINER_EXPIRED` | publish | 보내기 전 확인에서 컨테이너가 EXPIRED·ERROR | 미전송으로 기록. v1에서는 다시 준비해도 같은 게시 요청에 `/publish`를 다시 부르지 않는다 (1.5) |
 | 409 | `CONTAINER_NOT_READY` | prepare, publish | prepare: 정해진 시간 안에 준비되지 않음(늦은 사진 `indexes`). publish: 보내기 전 확인에서 FINISHED가 아님 | prepare: 자동 1번 다시 준비, 그다음 수동 확인 |
 | 409 | `PUBLISH_IN_PROGRESS` | publish | 같은 프로세스에서 같은 컨테이너를 게시 중 | 진행 중인 호출 결과를 기다림 |
 | 422 | `CAPTION_INVALID` | prepare | 조립한 글이 2,200자·해시태그 5개·@태그 20개를 넘음, 또는 Meta가 글을 거절 | 글을 고친 뒤 다시 준비 |
@@ -324,7 +326,7 @@ code별 뜻은 6절 표를 본다.
 | 424 | `PUBLISH_REJECTED` | publish | 보냈고, 3.3의 거절 code로 거절됨 | 게시 거절. 자동 재게시 없음 |
 | 424 | `PUBLISH_LIMIT_REACHED` | publish | 보냈고, 하루 게시 한도 초과로 거절됨 | 게시 거절. 자동 재게시 없음 |
 | 500 | `INTERNAL_ERROR` | 모두 | 예상 밖 서버 오류 | publish: 결과 불명. 그 밖: 수동 확인 |
-| 503 | `SERVICE_UNAVAILABLE` | 모두 | LLM 서버에 게시 설정(토큰·계정)이 없음 | 운영 확인 |
+| 503 | `SERVICE_UNAVAILABLE` | 모두 | LLM 서버에 게시 설정(토큰·계정)이 없음 | 운영 확인. publish에서 식별자가 없으면(토큰 미설정) 결과 불명, 인증 복구 뒤 `/reconcile` (3.4) |
 
 - 모르는 code나 이 모양이 아닌 응답(프록시 HTML 등)은 `/publish`에서 결과 불명으로 본다.
 - #74 문서와 달라진 점: `UNAUTHORIZED`(401)를 새로 넣었고, `/publish`에 `CONTAINER_NOT_READY`·`PUBLISH_IN_PROGRESS`가 생겼다(둘 다 `media_publish_sent: false`).
@@ -344,6 +346,7 @@ code별 뜻은 6절 표를 본다.
 | ② | 3.3의 `media_publish_sent: false` 4xx를 "이번 호출 미전송"으로 받을 code 목록, 미전송·거절 상태 이름과 전이. **LLM 초안: 3.4** | Backend |
 | ③ | 계약 버전 표기(제안: v1)와 바꿀 때의 하위 호환 규칙. **LLM 초안: 9절** | Backend |
 | ④ | 1.5의 프록시 timeout·자동 재전송 설정 실측, 두 서버 시계 편차 | Infra |
+| 다음 버전 후보 | 3.4의 "이번 호출 미전송"이 확인된 경우 Backend가 새 `send_id`로 `/publish`를 다시 부르는 예외. 켤 때는 9절의 "1.5를 바꿀 때"를 따른다 | Backend·Infra |
 
 ④ 지금 상태 (2026-12-14, Infra [격리 시험](https://github.com/mackievboy/quokka-ai-project/pull/76#issuecomment-7687578427)·[시계 점검](https://github.com/mackievboy/quokka-ai-project/pull/76#issuecomment-7687706851))
 
