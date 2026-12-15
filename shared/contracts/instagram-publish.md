@@ -226,7 +226,7 @@ code별 뜻은 6절 표를 본다.
   | `PUBLISH_LIMIT_REACHED` | (9, 2207042) 하루 게시 한도 초과 |
   | `PUBLISH_REJECTED` | (4, 2207051) 스팸 판단, (25, 2207050) 계정 제한, (9007, 2207027) 게시할 수 있는 상태 아님, (-2, 2207020) 컨테이너 만료 |
 
-- `media_publish_sent: false`인 4xx를 Backend가 "이번 호출 미전송"으로 받을지, 어느 code부터 받을지는 Backend가 정한다. 기준은 3.4다(#88 합의). Backend가 3.4를 구현하기 전까지는 200이 아닌 `/publish` 응답을 모두 결과 불명으로 본다.
+- `media_publish_sent: false`인 응답 가운데 Backend가 "이번 호출 미전송"으로 믿는 것은 **3.4에 열거된 응답**뿐이다(409·424와 Meta 설정 누락 503). 미전송 판정 기준과 code 목록은 #88에서 합의했고, 상태 이름·전이는 Backend가 정한다. Backend가 3.4를 구현하기 전까지는 200이 아닌 `/publish` 응답을 모두 결과 불명으로 본다.
 
 ### 3.4 Backend가 믿어도 되는 경우
 
@@ -309,7 +309,7 @@ code별 뜻은 6절 표를 본다.
 
 | HTTP | code | 나는 경로 | 언제 | Backend 다음 행동 (#74 제안) |
 |---|---|---|---|---|
-| 400 | `INVALID_REQUEST` | 모두 | 요청 모양·값이 틀림. `fields`에 칸 이름 | 고쳐서 다시 |
+| 400 | `INVALID_REQUEST` | 모두 | 요청 모양·값이 틀림. `fields`에 칸 이름 | prepare·reconcile: 고쳐서 다시. publish: 식별자가 없으므로 결과 불명(`unknown`)으로 기록하고, 저장된 `account_id`·`container_id`로 `/reconcile` (3.4). `/publish`는 다시 부르지 않음 (1.5) |
 | 401 | `UNAUTHORIZED` | 모두 | 서비스 토큰이 없거나 틀림 | 설정 확인. publish: 결과 불명, 인증 복구 뒤 `/reconcile` (3.4) |
 | 409 | `DEADLINE_TOO_CLOSE` | prepare | 받았을 때 새 Meta 요청 마감(`deadline_at` 60초 전)이 지남. Meta를 부르지 않음 | 새 마감으로 다시 준비 (자동 1번) |
 | 409 | `IMAGE_URL_EXPIRING` | prepare | 시작 때 사진 주소가 20분 미만 남았거나 도중에 만료 | 같은 승인 JPEG에 새 주소로 다시 준비 (자동 1번) |
@@ -343,7 +343,7 @@ code별 뜻은 6절 표를 본다.
 | # | 내용 | 누구와 |
 |---|---|---|
 | ① | 2.4의 시계 오차 허용 폭과 서버 시계 맞춤 | Backend·Infra |
-| ② | 3.3의 `media_publish_sent: false` 4xx를 "이번 호출 미전송"으로 받을 code 목록, 미전송·거절 상태 이름과 전이. **끝남: 3.4 (#88 합의, 상태 이름·전이는 Backend 구현에서 정함)** | Backend |
+| ② | 3.4에 열거된 "이번 호출 미전송" 응답의 판정 기준과 code 목록, 미전송·거절 상태 이름과 전이. **끝남: 판정 기준·code 목록은 3.4 (#88 합의). 상태 이름·전이는 Backend가 정함** | Backend |
 | ③ | 계약 버전 표기(제안: v1)와 바꿀 때의 하위 호환 규칙. **끝남: v1, 9절 (#88 합의)** | Backend |
 | ④ | 1.5의 프록시 timeout·자동 재전송 설정 실측, 두 서버 시계 편차 | Infra |
 | 다음 버전 후보 | 3.4의 "이번 호출 미전송"이 확인된 경우 Backend가 새 `send_id`로 `/publish`를 다시 부르는 예외. 켤 때는 9절의 "1.5를 바꿀 때"를 따른다 | Backend·Infra |
