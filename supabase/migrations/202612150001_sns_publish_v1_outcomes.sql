@@ -20,6 +20,7 @@ BEGIN
  IF NOT ((OLD.state='prepared' AND NEW.state IN ('sending','blocked'))
    OR (OLD.state IN ('sending','unknown') AND NEW.state IN ('unknown','published','published_id_unknown'))
    OR (OLD.state='sending' AND NEW.state IN ('not_sent','rejected'))
+   OR (OLD.state IN ('not_sent','rejected') AND NEW.state IN ('unknown','published_id_unknown'))
    OR (OLD.state='published_id_unknown' AND NEW.state='published')) THEN
   RAISE EXCEPTION 'SNS_TRANSITION_REJECTED';
  END IF;
@@ -36,6 +37,16 @@ BEGIN
       AND r.payload->>'error_code'='PUBLISH_IN_PROGRESS') THEN
    RAISE EXCEPTION 'SNS_TRANSITION_REJECTED';
   END IF;
+ END IF;
+ -- A PUBLISHED lookup is recorded by the transition to published_id_unknown.
+ IF OLD.state IN ('not_sent','rejected') AND NEW.state='unknown' AND NOT EXISTS (
+     SELECT 1 FROM sns_publish.results r WHERE r.request_id=OLD.id
+     AND r.send_id=OLD.send_token AND r.plan_hash=OLD.plan_hash
+     AND (r.outcome IN ('published','already_published','uncertain')
+          OR (jsonb_typeof(r.payload->'http_status')='number'
+              AND (r.outcome<>OLD.state OR r.payload->>'error_code'='PUBLISH_IN_PROGRESS')))
+ ) THEN
+  RAISE EXCEPTION 'SNS_TRANSITION_REJECTED';
  END IF;
  NEW.updated_at=clock_timestamp();
  RETURN NEW;

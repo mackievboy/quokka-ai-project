@@ -361,6 +361,28 @@ async def run(port, password, certificate):
                 assert fake.lookups[old_lookups:] == [(target.account_id, target.container_id)]
             else:
                 assert reconciled['state'] == expected and len(fake.lookups) == old_lookups
+                claim = call.await_args.args[0]
+                try:
+                    async with pool.acquire() as connection:
+                        async with connection.transaction():
+                            await connection.execute('SET TRANSACTION READ WRITE')
+                            await connection.execute("UPDATE sns_publish.requests SET state='unknown' WHERE id=$1",
+                                                     target.request_id)
+                except asyncpg.RaiseError as error:
+                    assert error.message == 'SNS_TRANSITION_REJECTED'
+                else:
+                    raise AssertionError('Terminal state reopened without conflicting evidence')
+                await repo.record_result(claim, v1_error(claim, 409, 'PUBLISH_IN_PROGRESS'))
+                assert (await repo.get(target.request_id))['state'] == 'unknown'
+                assert await repo.claim(target.request_id) is None
+                success = PublishReceipt('11223344', target.account_id, target.container_id, claim.token, target.sha256)
+                await repo.record_result(claim, success)
+                await repo.record_result(claim, v1_error(claim, 409, 'PUBLISH_IN_PROGRESS'))
+                finished = await repo.get(target.request_id)
+                assert (finished['state'], finished['media_id']) == ('published', '11223344')
+                assert await admin.fetchval('SELECT count(*) FROM sns_publish.results WHERE request_id=$1',
+                                            target.request_id) == 3
+                assert await repo.claim(target.request_id) is None
 
         for prior in ('unknown', 'in_progress'):
             target = await prepared(1)
@@ -384,6 +406,78 @@ async def run(port, password, certificate):
             assert (await repo.get(target.request_id))['state'] == 'unknown'
             assert await repo.claim(target.request_id) is None
         print('PASS: v1 upgrade/rollback, durable terminal evidence, in-progress and unknown never re-send', flush=True)
+
+        late = await prepared(1)
+        await repo.save(late)
+        late_claim = await repo.claim(late.request_id)
+        await repo.record_result(late_claim, v1_error(late_claim, 409, 'CONTAINER_NOT_READY'))
+        await repo.record_result(late_claim, v1_error(late_claim, 409, 'PUBLISH_IN_PROGRESS'))
+        lookup_started, finish_lookup = asyncio.Event(), asyncio.Event()
+
+        async def delayed_lookup(plan):
+            assert (plan.account_id, plan.container_id) == (late.account_id, late.container_id)
+            lookup_started.set()
+            await finish_lookup.wait()
+            return RemotePublication('FINISHED', plan.account_id, plan.container_id)
+
+        with patch.object(fake, 'lookup', AsyncMock(side_effect=delayed_lookup)):
+            lookup_task = asyncio.create_task(service.reconcile(late.request_id))
+            try:
+                await asyncio.wait_for(lookup_started.wait(), timeout=1)
+                await repo.record_result(late_claim, PublishReceipt('33445566', late.account_id,
+                    late.container_id, late_claim.token, late.sha256))
+            finally:
+                finish_lookup.set()
+            raced = await lookup_task
+        assert (raced['state'], raced['media_id']) == ('published', '33445566')
+        assert await repo.claim(late.request_id) is None
+
+        # A PUBLISHED lookup can beat a negative receipt that arrived while it was in flight.
+        observed = await prepared(1)
+        await repo.save(observed)
+        observed_claim = await repo.claim(observed.request_id)
+        lookup_started.clear()
+        finish_lookup.clear()
+
+        async def published_lookup(plan):
+            assert (plan.account_id, plan.container_id) == (observed.account_id, observed.container_id)
+            lookup_started.set()
+            await finish_lookup.wait()
+            return RemotePublication('PUBLISHED', plan.account_id, plan.container_id)
+
+        with patch.object(fake, 'lookup', AsyncMock(side_effect=published_lookup)):
+            lookup_task = asyncio.create_task(service.reconcile(observed.request_id))
+            try:
+                await asyncio.wait_for(lookup_started.wait(), timeout=1)
+                failure = v1_error(observed_claim, 424, 'PUBLISH_REJECTED',
+                                   meta={'http_status': 400, 'code': -2, 'subcode': 2207020})
+                await repo.record_result(observed_claim, failure)
+                assert (await repo.get(observed.request_id))['state'] == 'rejected'
+            finally:
+                finish_lookup.set()
+            reconciled = await lookup_task
+        assert (reconciled['state'], reconciled['media_id']) == ('published_id_unknown', None)
+        await repo.record_result(observed_claim, PublishReceipt('44556677', observed.account_id,
+            observed.container_id, observed_claim.token, observed.sha256))
+        finished = await repo.get(observed.request_id)
+        assert (finished['state'], finished['media_id']) == ('published', '44556677')
+        assert await repo.claim(observed.request_id) is None
+
+        # Recover a split terminal row written before contradictory evidence reopened the request.
+        split = await prepared(1)
+        await repo.save(split)
+        split_claim = await repo.claim(split.request_id)
+        await repo.record_result(split_claim, v1_error(split_claim, 409, 'CONTAINER_NOT_READY'))
+        late_success = PublishReceipt('55667788', split.account_id, split.container_id, split_claim.token, split.sha256)
+        body = late_success.data()
+        await admin.execute('INSERT INTO sns_publish.results(id,request_id,send_id,plan_hash,outcome,media_publish_sent,result_hash,payload) '
+            "VALUES($1,$2,$3,$4,'published',true,$5,$6::jsonb)", uuid4(), split.request_id, split_claim.token,
+            split.sha256, fingerprint(body), json.dumps(body))
+        old_lookups = len(fake.lookups)
+        recovered_split = await service.reconcile(split.request_id)
+        assert (recovered_split['state'], recovered_split['media_id']) == ('published', '55667788')
+        assert len(fake.lookups) == old_lookups and await repo.claim(split.request_id) is None
+        print('PASS: reverse-order terminal receipts, reconcile race, split success recovery and no new send', flush=True)
 
         # New request, same remote container, different approved source: still rejected.
         collision = replace(await prepared(1), container_id=plan.container_id)

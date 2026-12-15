@@ -10,7 +10,8 @@ import asyncpg
 from app.schemas.ad_jobs import InputSnapshot
 from app.security.store_access import CONTEXT_SQL, METADATA_SQL
 from app.services.sns_publication import (
-    PreparedPublication, PublicationError, PublishReceipt, SendClaim, fingerprint, identifier, require,
+    TERMINAL_PUBLICATION_ERRORS, PreparedPublication, PublicationError, PublishReceipt,
+    SendClaim, fingerprint, identifier, require,
 )
 
 APPROVAL_COLUMNS = {'id', 'account_id', 'store_id', 'job_id', 'revision', 'sns_attempt',
@@ -287,6 +288,7 @@ class PublicationRepository:
                 'media_publish_sent,result_hash,payload) VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb) '
                 'ON CONFLICT(send_id,result_hash) DO NOTHING',uuid4(),claim.plan.request_id,claim.token,
                 claim.plan.sha256,receipt.outcome,receipt.media_publish_sent,fingerprint(body),json.dumps(body))
+            await self._reopen_conflicting_terminal(c, row)
             if receipt.outcome=='published':
                 # Evidence and known media ID commit together. A failure or crash
                 # before COMMIT rolls both back; a lost COMMIT reply is recoverable.
@@ -305,10 +307,28 @@ class PublicationRepository:
                     state = receipt.outcome
                 await c.execute('UPDATE sns_publish.requests SET state=$2 WHERE id=$1', claim.plan.request_id, state)
 
+    async def _reopen_conflicting_terminal(self, c, row):
+        """Under the request lock, reopen a terminal error with conflicting evidence."""
+        if row['state'] not in TERMINAL_PUBLICATION_ERRORS:
+            return
+        state = await c.fetchval("""
+            UPDATE sns_publish.requests q SET state='unknown' WHERE q.id=$1
+            AND EXISTS (
+                SELECT 1 FROM sns_publish.results r WHERE r.request_id=q.id
+                AND r.send_id=q.send_token AND r.plan_hash=q.plan_hash
+                AND (r.outcome IN ('published','already_published','uncertain')
+                     OR (jsonb_typeof(r.payload->'http_status')='number'
+                         AND (r.outcome<>q.state OR r.payload->>'error_code'='PUBLISH_IN_PROGRESS')))
+            ) RETURNING q.state
+            """, row['id'])
+        if state is not None:
+            row['state'] = state
+
     async def _recover_locked(self,c,row):
         """Recover legacy committed success evidence without external lookup/send."""
         if row['state']=='published':
             return True
+        await self._reopen_conflicting_terminal(c, row)
         if row['state'] not in ('sending','unknown','published_id_unknown'):
             return False
         evidence=await c.fetch('SELECT payload,result_hash FROM sns_publish.results '
@@ -347,9 +367,13 @@ class PublicationRepository:
             require(row['plan_hash'] == plan_hash, 'PUBLICATION_CLAIM_CONFLICT')
             if await self._recover_locked(c,row):
                 return
-            if row['state'] not in ('sending', 'unknown'):
+            # A lookup may have started before a negative publish receipt committed.
+            observed_published = status == 'PUBLISHED'
+            if row['state'] not in ('sending', 'unknown') and not (
+                observed_published and row['state'] in TERMINAL_PUBLICATION_ERRORS
+            ):
                 return
-            state = 'published_id_unknown' if status == 'PUBLISHED' else 'unknown'
+            state = 'published_id_unknown' if observed_published else 'unknown'
             await c.execute('UPDATE sns_publish.requests SET state=$2 WHERE id=$1', request_id, state)
 
 

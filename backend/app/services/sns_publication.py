@@ -189,6 +189,7 @@ V1_META_REJECTIONS = {
     'PUBLISH_REJECTED': {(4, 2207051), (25, 2207050), (9007, 2207027), (-2, 2207020)},
 }
 PUBLISH_CONFIGURATION_ERROR = 'SNS_PUBLISH_CONFIGURATION_ERROR'
+TERMINAL_PUBLICATION_ERRORS = ('not_sent', 'rejected')
 
 
 @dataclass(frozen=True, repr=False)
@@ -341,9 +342,13 @@ class PublicationService:
 
     async def reconcile(self, request_id):
         saved = await self.repository.get(request_id)
-        if saved['state'] in ('sending','unknown','published_id_unknown'):
+        state = saved['state']
+        if state in ('sending', 'unknown', 'published_id_unknown', *TERMINAL_PUBLICATION_ERRORS):
             if await self.repository.recover(request_id):
                 return await self.repository.get(request_id)
+            if state in TERMINAL_PUBLICATION_ERRORS:
+                # Recovery may have found conflicting evidence committed by an earlier writer.
+                saved = await self.repository.get(request_id)
         if saved['state'] not in ('sending', 'unknown'):
             return saved
         plan = PreparedPublication.from_data(saved['plan'])
