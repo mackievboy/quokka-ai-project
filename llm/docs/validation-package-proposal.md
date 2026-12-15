@@ -1,9 +1,9 @@
 # LLM 검증 패키지 협의안 (Backend가 LLM 결과를 확인하는 함수 3개)
 
-작성일: 2026-12-14. 작성: LLM(HyeongyeongKim). 상태: 협의 중이며 확정된 계약이 아니다. 같은 날 Backend·Infra 리뷰 답을 반영했다(0절 '답 현황').
+작성일: 2026-12-14. 작성: LLM(HyeongyeongKim). 상태: **합의됨 (#91, 2026-12-15 병합)**, 구현은 #96(`quokka-llm-contracts` 0.1.0). 같은 날 Backend·Infra 리뷰 답을 반영했다(0절 '답 현황').
 
 - 출발점: #84 찬혁님 답글. Backend는 LLM 서버 코드(`llm/app`)를 runtime에 import하지 않는다. 그러니 LLM이 검증만 따로 떼어 고정 버전으로 공급하고, 그 초안을 LLM이 먼저 쓰기로 했다.
-- 이 문서는 제안이다. 합의 전에는 구현하지 않는다. 합의한 계약은 Backend와 함께 `shared/contracts/`로 옮긴다.
+- 이 문서는 #91에서 합의한 제안이다. 구현은 `llm/contracts/`(#96)에 있고, 이 문서에 세부가 없어 구현에서 정한 것(응답의 모르는 칸 거절, explain code 목록 등)은 #96 본문과 `llm/contracts/README.md`에 적었다. 합의한 계약은 Backend와 함께 `shared/contracts/`로 옮긴다.
 - 이 문서는 `llm/`만 다룬다. Backend 코드, `shared/`, 배포 설정은 바꾸지 않는다.
 - 근거 코드: main `3a1ff68`의 `llm/app/schemas.py`, `llm/app/validators/post.py`, `llm/app/generators/prompt.py`(`build_brief`), `llm/app/main.py`.
 
