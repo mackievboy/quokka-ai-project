@@ -17,6 +17,7 @@ from uuid import UUID, uuid5
 from app.schemas.ad_jobs import InputSnapshot
 from app.services.ad_execution import (Artifact, Binding, ExecutionError, IMAGE_NAMES,
     Observation, StageLease, StageResult, image_artifacts, prepare_input, snapshot_hash,validated_brief_meta)
+from app.services.image_candidate import ImageTrialApproval, image_json_sha256
 from app.services.image_client import ImageClient
 from app.services.llm_stages import LLMStages
 from app.services.service_http import ServiceHTTPError, budget, json_bytes
@@ -160,8 +161,7 @@ class ExecutionProducer:
             if (dispatch.backend_store_id, dispatch.backend_job_id, dispatch.photo_asset_id,
                     dispatch.source_sha256, dispatch.image_job_id, dispatch.image_revision) != expected:
                 raise ValueError()
-            expected_owner = hashlib.sha256(json.dumps(submission['job'], ensure_ascii=False,
-                sort_keys=True, allow_nan=False).encode('utf-8')).hexdigest()
+            expected_owner = image_json_sha256(submission['job'])
             if dispatch.owner_sha256 != expected_owner:
                 raise ValueError()
             if (dispatch.image_parent_job_id != (str(c.image_parent_job_id) if c.image_parent_job_id else None)
@@ -237,7 +237,46 @@ class ExecutionProducer:
                                          c.photo_asset['content_type'], left())
             return self._llm_result(value, result)
 
-    async def submit_image(self, value, remaining):
+    def _trial_candidate(self, approval, binding):
+        if type(approval) is not ImageTrialApproval or self.image.candidate(binding) != approval.candidate:
+            raise ExecutionError('IMAGE_TRIAL_CANDIDATE_MISMATCH')
+
+    async def bind_image_trial(self, approval):
+        self._generating()
+        if type(approval) is not ImageTrialApproval:
+            raise ExecutionError('INVALID_IMAGE_TRIAL')
+        self._trial_candidate(approval, approval.candidate.binding)
+        await self.image.candidate_pins.ensure(approval.candidate)
+
+    def _trial_inputs(self, value, resolved, approval, frozen_brief, *, submitting):
+        self._trial_candidate(approval, value.binding)
+        if submitting and self.clock() >= approval.expires_at:
+            raise ExecutionError('IMAGE_TRIAL_APPROVAL_EXPIRED')
+        approval.verify_brief(frozen_brief)
+        dispatch = self._dispatch(value.binding, resolved, brief=frozen_brief)
+        if dispatch.owner_sha256 != approval.owner_sha256:
+            raise ExecutionError('IMAGE_TRIAL_OWNER_MISMATCH')
+
+    async def frozen_trial_brief(self, value, approval, frozen_brief, remaining):
+        self._stage(value, 'brief')
+        async with window(remaining) as left:
+            resolved = await self._load(value.binding, left(), generate=True)
+            if value.prepared_input != prepare_input(resolved.record['input_snapshot']):
+                raise ExecutionError('SOURCE_BINDING_REJECTED')
+            result = StageResult(value.binding, 'brief', value.operation_id, deepcopy(frozen_brief))
+            saved, held = result.validated_response()
+            try:
+                verified = self.llm.contracts.validate_response('brief', deepcopy(saved))
+                if inspect.iscoroutine(verified):
+                    verified.close()
+                if held or saved != frozen_brief or verified != saved:
+                    raise ValueError()
+            except Exception:
+                raise ExecutionError('IMAGE_TRIAL_BRIEF_MISMATCH') from None
+            self._trial_inputs(value, resolved, approval, saved, submitting=True)
+            return result
+
+    async def submit_image(self, value, remaining, *, trial=None):
         self._stage(value, 'image')
         async with window(remaining) as left:
             if type(value.brief_response) is not dict:
@@ -245,11 +284,17 @@ class ExecutionProducer:
             c = await self._load(value.binding, left(), generate=True)
             if c.image_parent_job_id != value.image_parent_job_id:
                 raise ExecutionError('IMAGE_SUBMISSION_BINDING_REJECTED')
-            self._dispatch(value.binding, c, brief=value.brief_response)
+            if trial is None:
+                self._dispatch(value.binding, c, brief=value.brief_response)
+            else:
+                self._trial_inputs(value, c, trial, value.brief_response, submitting=True)
             self._submission(value,c)  # reject incomplete/changed Brief before even readyz
             await self.image.ready(value.binding, left(),require_admission=True)
             c = await self._refresh(value.binding, c, left())
-            self._dispatch(value.binding, c, brief=value.brief_response)
+            if trial is None:
+                self._dispatch(value.binding, c, brief=value.brief_response)
+            else:
+                self._trial_inputs(value, c, trial, value.brief_response, submitting=True)
             reply = await self.image.submit(value.binding, self._submission(value,c), left())
             if 'job_id' in reply and reply['job_id'] != str(value.binding.image_job_id):
                 raise ExecutionError('IMAGE_RESULT_BINDING_REJECTED')
@@ -258,7 +303,7 @@ class ExecutionProducer:
             self._receipt(value.binding, c, status)
             return StageResult(value.binding, value.stage, value.operation_id, {'accepted': True})
 
-    async def lookup_image(self, value, remaining):
+    async def lookup_image(self, value, remaining, *, trial=None):
         if type(value) is not StageLease or value.stage != 'image':
             raise ExecutionError('INVALID_STAGE')
         async with window(remaining) as left:
@@ -267,7 +312,10 @@ class ExecutionProducer:
             c = await self._load(value.binding, left())
             if c.image_parent_job_id != value.image_parent_job_id:
                 raise ExecutionError('IMAGE_SUBMISSION_BINDING_REJECTED')
-            self._dispatch(value.binding, c, brief=value.brief_response)
+            if trial is None:
+                self._dispatch(value.binding, c, brief=value.brief_response)
+            else:
+                self._trial_inputs(value, c, trial, value.brief_response, submitting=False)
             await self.image.ready(value.binding, left())
             status = await self.image.status(value.binding, left())
             self._receipt(value.binding, c, status)

@@ -3,12 +3,13 @@
 No engine/schema approval is inferred from an HTTP response or an owner input.
 """
 from dataclasses import asdict,dataclass
+from datetime import datetime
 import hashlib
 import json
 import re
 from uuid import UUID
 
-from app.services.ad_execution import ExecutionError,RevisionBinding
+from app.services.ad_execution import ExecutionError,RevisionBinding,digest
 from app.services.service_http import json_bytes,ServiceHTTPSettings
 
 
@@ -49,6 +50,38 @@ class ImageCandidate:
     @property
     def headers(self):
         return {'x-image-runtime-revision':self.runtime_revision,'x-image-runtime-sha256':self.runtime_sha256}
+
+
+def image_json_sha256(value):
+    # Preserve the approved Image host's sorted, non-compact JSON serialization.
+    text = json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+@dataclass(frozen=True, repr=False)
+class ImageTrialApproval:
+    """Operator-supplied approval for one fixed Image generation."""
+
+    candidate: ImageCandidate
+    owner_sha256: str
+    brief_sha256: str
+    expires_at: datetime
+
+    def __post_init__(self):
+        if (type(self.candidate) is not ImageCandidate or not isinstance(self.expires_at, datetime)
+                or self.expires_at.utcoffset() is None):
+            raise ExecutionError('INVALID_IMAGE_TRIAL')
+        self.candidate.__post_init__()
+        digest(self.owner_sha256)
+        digest(self.brief_sha256)
+
+    def verify_brief(self, response):
+        try:
+            if (type(response) is not dict or set(response) != {'content', 'issues', 'meta'}
+                    or response['issues'] != [] or image_json_sha256(response) != self.brief_sha256):
+                raise ValueError()
+        except (TypeError, ValueError, OverflowError):
+            raise ExecutionError('IMAGE_TRIAL_BRIEF_MISMATCH') from None
 
 
 class ImageCandidatePins:

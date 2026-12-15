@@ -85,6 +85,37 @@ async def run(port,password,certificate):
         await execution.rejects(registry.ensure(approval),'EXECUTOR_UNAVAILABLE')
         await admin.execute('REVOKE UPDATE(pin) ON ad_execution.image_runtime_pins FROM quokka_ad_executor')
         await registry.ensure(approval)
+        other, _ = await OwnerRepository(OwnerDatabase(op)).submit(owner.A, store, 'unrelated-' + str(uuid4()),
+            JobCreate(menu_ids=[str(menu)], featured_menu_id=str(menu), session_id=str(session)))
+        other_job = UUID(other.id)
+        await restarted.enqueue(store, other_job, uuid4(), execution.SHA, execution.BUDGET, uuid4(), plan=execution.PLAN)
+        await execution.rejects(
+            restarted.claim_stage(trial_binding=replace(approval.binding, source_sha256='d' * 64)),
+            'IMAGE_CANDIDATE_BINDING_REJECTED',
+        )
+        assert (await restarted.workflow_status(job, 1))['state'] == 'queued'
+        trial_stage = await restarted.claim_stage(trial_binding=approval.binding)
+        assert trial_stage.binding == approval.binding and trial_stage.stage == 'image'
+        await restarted.finish_stage(trial_stage, StageResult(
+            trial_stage.binding, 'image', trial_stage.operation_id, {'accepted': True},
+        ))
+        assert await restarted.claim_stage(trial_binding=approval.binding) is None
+        channel = await restarted.claim(trial_binding=approval.binding)
+        assert channel.binding.revision_binding() == approval.binding and channel.binding.attempt == 1
+        await restarted.uncertain(channel)
+        other_dispatch = await admin.fetchval(
+            "SELECT dispatch_id FROM ad_execution.attempts WHERE job_id=$1 AND channel='sns'", other_job,
+        )
+        await execution.rejects(
+            restarted.reconcile_claim(other_dispatch, trial_binding=approval.binding),
+            'RECONCILIATION_CONFLICT',
+        )
+        recovered = await restarted.reconcile_claim(channel.binding.dispatch_id, trial_binding=approval.binding)
+        assert recovered.binding == channel.binding
+        assert (await restarted.workflow_status(other_job, 1))['state'] == 'queued'
+        assert await admin.fetchval("SELECT count(*) FROM ad_execution.attempts WHERE job_id=$1 AND state='queued'",
+                                    other_job) == 2
+        print('PASS: scoped Image trial lease and recovery preserve the unrelated job', flush=True)
         print('PASS: candidate migration rollback, actual executor audit/RLS, original Brief meta persistence, restart pin equality/conflict, immutable history, owner/worker isolation and privilege drift',flush=True)
     finally:
         for value in pools:await value.close()

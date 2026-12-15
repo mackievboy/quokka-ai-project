@@ -151,6 +151,35 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ExecutionError):
             await self.llm.call('post',prepare_input(SNAPSHOT),FINAL,'image/png',4,brief=changed)
         self.assertEqual(self.llm_requests,[])
+
+    async def test_generation_401_recognizes_only_the_llm_error_envelope(self):
+        requests = []
+        replies = [
+            {'error': {'code': 'UNAUTHORIZED', 'message': 'private message', 'fields': []}},
+            {'error': {'code': 'UNAUTHORIZED', 'message': 'private message', 'fields': []}},
+            {'detail': 'gateway unauthorized'},
+        ]
+
+        def handler(request):
+            requests.append(request)
+            return httpx.Response(401, json=replies.pop(0))
+
+        async with ServiceHTTP(settings('https://llm.example.invalid'),
+                               transport=httpx.MockTransport(handler)) as http:
+            client = LLMStages(http, self.contracts, credentials=AsyncMock(return_value=credential()))
+            for stage in ('brief', 'post'):
+                with self.subTest(stage=stage), self.assertRaises(ExecutionError) as caught:
+                    await client.call(stage, prepare_input(SNAPSHOT), FINAL, 'image/png', 4, brief=BRIEF)
+                self.assertEqual(caught.exception.code, 'LLM_AUTH_REJECTED')
+                self.assertNotIn('private message', str(caught.exception))
+            with self.assertRaises(ServiceHTTPError) as caught:
+                await client.call('brief', prepare_input(SNAPSHOT), FINAL, 'image/png', 4)
+            self.assertEqual(caught.exception.code, 'SERVICE_HTTP_REJECTED')
+            self.assertEqual(caught.exception.status, 401)
+            self.assertEqual(caught.exception.request_state, 'response_received')
+        self.assertEqual([request.url.path for request in requests], ['/brief', '/post', '/brief'])
+        self.assertTrue(all(request.headers['authorization'] == 'Bearer ' + TOKEN for request in requests))
+
     async def asyncSetUp(self):
         self.requests, self.llm_requests, self.validated_requests = [], [], []
         self.source = context()

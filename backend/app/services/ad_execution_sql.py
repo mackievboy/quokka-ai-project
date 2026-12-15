@@ -111,6 +111,21 @@ def revision_binding(row):
         'source_sha256','image_job_id','image_revision')),EnginePin(row['engine_version'],row['engine_package_sha256']))
 
 
+def _job_filter(trial_binding, alias, *, start=1):
+    if trial_binding is None:
+        return '', ()
+    if type(trial_binding) is not RevisionBinding or trial_binding.revision != 1:
+        raise ExecutionError('INVALID_IMAGE_TRIAL')
+    return f' AND {alias}.job_id=${start} AND {alias}.revision=${start + 1}', (
+        trial_binding.job_id, trial_binding.revision,
+    )
+
+
+def _check_trial_binding(row, trial_binding):
+    if trial_binding is not None and revision_binding(row) != trial_binding:
+        raise ExecutionError('IMAGE_CANDIDATE_BINDING_REJECTED')
+
+
 def lease(row):
     return Lease(binding(row), row['lease_token'], row['lease_until'], row['storage_seconds'],
         row['generation_seconds'], row['execution_deadline'],
@@ -204,20 +219,24 @@ class ExecutionRepository:
                 plan.engine.version,plan.engine.package_sha256,plan.brief_seconds,plan.image_submit_seconds,plan.post_seconds,json.dumps(prepared),uuid4())
             return revision
 
-    async def _sweep(self,c):
-        await c.execute("UPDATE ad_execution.attempts SET state='unknown',lease_token=NULL,updated_at=clock_timestamp() "
-            "WHERE state='running' AND lease_until<=clock_timestamp()")
-        await c.execute("UPDATE ad_execution.workflows SET state='unknown',lease_token=NULL,updated_at=clock_timestamp() "
-            "WHERE state='running' AND lease_until<=clock_timestamp()")
+    async def _sweep(self, c, trial_binding=None):
+        attempt_filter, args = _job_filter(trial_binding, 'a')
+        workflow_filter, _ = _job_filter(trial_binding, 'w')
+        await c.execute("UPDATE ad_execution.attempts a SET state='unknown',lease_token=NULL,updated_at=clock_timestamp() "
+            "WHERE a.state='running' AND a.lease_until<=clock_timestamp()" + attempt_filter, *args)
+        await c.execute("UPDATE ad_execution.workflows w SET state='unknown',lease_token=NULL,updated_at=clock_timestamp() "
+            "WHERE w.state='running' AND w.lease_until<=clock_timestamp()" + workflow_filter, *args)
         await c.execute("UPDATE ad_execution.workflows w SET state='held',updated_at=clock_timestamp() "
             'FROM ad_execution.runs r,ad_execution.heads h WHERE r.job_id=w.job_id AND r.revision=w.revision '
             "AND h.job_id=w.job_id AND w.state='queued' AND (w.revision<>h.current_revision OR r.cancel_requested "
             'OR (r.deadline IS NOT NULL AND r.deadline<=clock_timestamp()) '
             'OR NOT EXISTS(SELECT 1 FROM public.ad_jobs j JOIN public.store_memberships m ON m.store_id=j.store_id AND m.user_id=j.created_by '
             'JOIN public.stores s ON s.id=j.store_id WHERE j.id=w.job_id AND m.revoked_at IS NULL AND s.deleted_at IS NULL) '
-            'OR NOT EXISTS(SELECT 1 FROM ad_execution.engines e WHERE e.version=w.engine_version AND e.package_sha256=w.engine_package_sha256 AND e.approved))')
+            'OR NOT EXISTS(SELECT 1 FROM ad_execution.engines e WHERE e.version=w.engine_version AND e.package_sha256=w.engine_package_sha256 AND e.approved))'
+            + workflow_filter, *args)
         await c.execute("UPDATE ad_execution.attempts a SET state='held',updated_at=clock_timestamp() FROM ad_execution.workflows w "
-            "WHERE a.job_id=w.job_id AND a.revision=w.revision AND a.state='queued' AND w.state='held'")
+            "WHERE a.job_id=w.job_id AND a.revision=w.revision AND a.state='queued' AND w.state='held'"
+            + attempt_filter, *args)
 
     async def _active(self,c):
         return await c.fetchval("SELECT (SELECT count(*) FROM ad_execution.attempts WHERE state IN ('running','unknown'))+"
@@ -234,10 +253,13 @@ class ExecutionRepository:
             json.loads(row['prepared_input']),json.loads(row['brief_response']) if row['brief_response'] else None,
             post_image,row['image_parent_job_id'])
 
-    async def claim_stage(self):
+    async def claim_stage(self, *, trial_binding=None):
+        trial_filter, args = _job_filter(trial_binding, 'w')
+        if trial_binding is not None:
+            trial_filter += " AND w.stage IN ('brief','image')"
         async with self.transaction() as c:
             control=await self._control(c)
-            await self._sweep(c)
+            await self._sweep(c, trial_binding)
             if await self._active(c)>=control['max_active']: return None
             # No new paid call for an expired/cancelled/superseded workflow or revoked engine.
             row=await c.fetchrow(WORKFLOW_CONTEXT+" WHERE w.state='queued' AND w.revision=h.current_revision "
@@ -246,8 +268,10 @@ class ExecutionRepository:
                 'JOIN public.stores s ON s.id=j.store_id WHERE j.id=w.job_id AND m.revoked_at IS NULL AND s.deleted_at IS NULL) '
                 'AND EXISTS(SELECT 1 FROM ad_execution.engines e WHERE e.version=w.engine_version AND e.package_sha256=w.engine_package_sha256 AND e.approved) '
                 "AND (w.stage<>'post' OR EXISTS(SELECT 1 FROM ad_execution.attempts a WHERE a.job_id=w.job_id AND a.revision=w.revision "
-                "AND a.channel='sns' AND a.state='stored')) ORDER BY w.updated_at,w.job_id LIMIT 1 FOR UPDATE OF w SKIP LOCKED")
+                "AND a.channel='sns' AND a.state='stored'))" + trial_filter
+                + " ORDER BY w.updated_at,w.job_id LIMIT 1 FOR UPDATE OF w SKIP LOCKED", *args)
             if row is None: return None
+            _check_trial_binding(row, trial_binding)
             await c.execute('UPDATE ad_execution.runs SET deadline=COALESCE(deadline,clock_timestamp()+total_seconds*interval \'1 second\') WHERE job_id=$1 AND revision=$2',row['job_id'],row['revision'])
             seconds=row[{'brief':'brief_seconds','image':'image_submit_seconds','post':'post_seconds'}[row['stage']]]
             if row['stage']=='post':
@@ -275,7 +299,7 @@ class ExecutionRepository:
             await c.execute("UPDATE ad_execution.workflows SET state='unknown',lease_token=NULL,updated_at=clock_timestamp() WHERE job_id=$1 AND revision=$2",value.binding.job_id,value.binding.revision)
 
     async def hold_stage(self,value,reason):
-        if reason not in STAGE_HOLD_REASONS:
+        if reason is not None and reason not in STAGE_HOLD_REASONS:
             raise ExecutionError('INVALID_HOLD_REASON')
         async with self.transaction() as c:
             await self._locked_stage(c,value)
@@ -317,23 +341,28 @@ class ExecutionRepository:
                 ' WHERE job_id=$1 AND revision=$2',*args)
             await self._promote(c,value.binding.job_id,value.binding.revision)
 
-    async def reconcile_image_stage(self,job_id,revision):
+    async def reconcile_image_stage(self, job_id, revision, *, trial_binding=None):
         """Only Image has remote lookup. Unknown LLM stages cannot be re-claimed."""
+        if trial_binding is not None and (job_id, revision) != (trial_binding.job_id, trial_binding.revision):
+            raise ExecutionError('IMAGE_CANDIDATE_BINDING_REJECTED')
         async with self.transaction() as c:
-            await self._control(c); await self._sweep(c)
+            await self._control(c); await self._sweep(c, trial_binding)
             row=await c.fetchrow(WORKFLOW_CONTEXT+" WHERE w.job_id=$1 AND w.revision=$2 AND w.stage='image' AND w.state='unknown' FOR UPDATE OF w",job_id,revision)
             if row is None: raise ExecutionError('STAGE_NOT_RECONCILABLE')
+            _check_trial_binding(row, trial_binding)
             await c.execute("UPDATE ad_execution.workflows SET state='running',lease_token=$3,lease_until=clock_timestamp()+image_submit_seconds*interval '1 second' WHERE job_id=$1 AND revision=$2",job_id,revision,uuid4())
             return await self._stage_lease(c,await c.fetchrow(WORKFLOW_CONTEXT+' WHERE w.job_id=$1 AND w.revision=$2',job_id,revision))
 
-    async def claim(self):
+    async def claim(self, *, trial_binding=None):
+        trial_filter, args = _job_filter(trial_binding, 'a')
         async with self.transaction() as c:
             control = await self._control(c)
             # Unknown remote work still occupies capacity; expiry is not proof of shutdown.
-            await self._sweep(c)
+            await self._sweep(c, trial_binding)
             await c.execute("UPDATE ad_execution.attempts a SET state='held',updated_at=clock_timestamp() FROM ad_execution.runs r "
                 "WHERE a.job_id=r.job_id AND a.revision=r.revision AND a.state='queued' AND "
-                "((r.deadline IS NOT NULL AND r.deadline<=clock_timestamp()) OR NOT "+AUTHORIZED+')')
+                "((r.deadline IS NOT NULL AND r.deadline<=clock_timestamp()) OR NOT "+AUTHORIZED+')'
+                + trial_filter, *args)
             active = await self._active(c)
             if active>=control['max_active']:
                 return None
@@ -341,9 +370,11 @@ class ExecutionRepository:
                 " AND a.state='queued' AND NOT r.cancel_requested AND w.image_submitted AND w.state<>'held' "
                 "AND r.deadline-CASE WHEN w.post_response IS NULL THEN w.post_seconds ELSE 0 END*interval '1 second'>clock_timestamp() "
                 'AND (a.attempt=1 OR EXISTS(SELECT 1 FROM ad_execution.engines e WHERE e.version=w.engine_version AND e.package_sha256=w.engine_package_sha256 AND e.approved)) '
-                'ORDER BY a.created_at,a.dispatch_id LIMIT 1 FOR UPDATE OF a SKIP LOCKED')
+                + trial_filter + (' AND a.attempt=1' if trial_binding is not None else '')
+                + ' ORDER BY a.created_at,a.dispatch_id LIMIT 1 FOR UPDATE OF a SKIP LOCKED', *args)
             if row is None:
                 return None
+            _check_trial_binding(row, trial_binding)
             await c.execute('UPDATE ad_execution.runs SET deadline=COALESCE(deadline,clock_timestamp()+total_seconds*interval \'1 second\') '
                 'WHERE job_id=$1 AND revision=$2',row['job_id'],row['revision'])
             await c.execute("UPDATE ad_execution.attempts a SET state='running',lease_token=$2,lease_until="
@@ -353,14 +384,19 @@ class ExecutionRepository:
                 'WHERE a.dispatch_id=$1 AND r.job_id=a.job_id AND r.revision=a.revision',row['dispatch_id'],uuid4())
             return lease(await c.fetchrow(CONTEXT+' WHERE a.dispatch_id=$1',row['dispatch_id']))
 
-    async def reconcile_claim(self, dispatch_id):
+    async def reconcile_claim(self, dispatch_id, *, trial_binding=None):
+        trial_filter, args = _job_filter(trial_binding, 'a', start=2)
+        if trial_binding is not None:
+            trial_filter += ' AND a.attempt=1'
         async with self.transaction() as c:
             await self._control(c)
-            await c.execute("UPDATE ad_execution.attempts SET state='unknown',lease_token=NULL WHERE dispatch_id=$1 "
-                "AND state='running' AND lease_until<=clock_timestamp()",dispatch_id)
-            row = await c.fetchrow(CONTEXT+" WHERE a.dispatch_id=$1 AND a.state='unknown' FOR UPDATE OF a",dispatch_id)
+            await c.execute("UPDATE ad_execution.attempts a SET state='unknown',lease_token=NULL WHERE a.dispatch_id=$1 "
+                "AND a.state='running' AND a.lease_until<=clock_timestamp()" + trial_filter, dispatch_id, *args)
+            row = await c.fetchrow(CONTEXT+" WHERE a.dispatch_id=$1 AND a.state='unknown'" + trial_filter
+                + " FOR UPDATE OF a", dispatch_id, *args)
             if row is None:
                 raise ExecutionError('RECONCILIATION_CONFLICT')
+            _check_trial_binding(row, trial_binding)
             # Read-only provider lookup/GET has an explicit separate bounded allowance.
             await c.execute("UPDATE ad_execution.attempts SET state='running',lease_token=$2,lease_until="
                 "clock_timestamp()+$3*interval '1 second',updated_at=clock_timestamp() WHERE dispatch_id=$1",
