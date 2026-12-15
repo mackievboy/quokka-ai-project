@@ -370,6 +370,7 @@ function renderBackendAdJobWithSyntheticResult(syntheticResult) {
     '../../api/ownerAdResults': ownerAdResultsMod,
     '../../hooks/useAppState': {
       useAppState: () => ({
+        account: { id: 'synthetic-owner' },
         authPhase: 'authenticated',
         getAccessToken: async () => 'token',
         backendOwnerStores: [{ id: storeId, name: '시험 트럭', categoryCode: 'snack' }],

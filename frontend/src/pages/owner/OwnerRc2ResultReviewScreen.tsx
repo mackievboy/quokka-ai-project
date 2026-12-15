@@ -112,18 +112,23 @@ export function OwnerRc2ResultReviewScreen({ navigation }: Props) {
   // 권한 확인된 매장 목록과 선택 상태 동기화 (허용되지 않은 매장 선택 방지)
   useEffect(() => {
     if (backendOwnerStores.length === 0) {
+      clearActiveResult()
       setSelectedStoreId('')
       return
     }
     if (backendOwnerStores.length === 1) {
       const onlyStore = backendOwnerStores[0]
-      if (onlyStore) setSelectedStoreId(onlyStore.id)
+      if (onlyStore) {
+        if (selectedStoreId && selectedStoreId !== onlyStore.id) clearActiveResult()
+        setSelectedStoreId(onlyStore.id)
+      }
       return
     }
     if (selectedStoreId && !backendOwnerStores.some(store => store.id === selectedStoreId)) {
+      clearActiveResult()
       setSelectedStoreId('')
     }
-  }, [backendOwnerStores, selectedStoreId])
+  }, [backendOwnerStores, clearActiveResult, selectedStoreId])
 
   const signIn = () => {
     clearActiveResult()
@@ -131,7 +136,8 @@ export function OwnerRc2ResultReviewScreen({ navigation }: Props) {
   }
 
   const copyField = async (label: string, text: string | null) => {
-    if (!text) return
+    if (!text || !accountId || viewState?.phase !== 'loaded' || viewState.outcome.status !== 'ready'
+      || viewState.signal !== activeRequestRef.current?.signal || viewState.signal.aborted) return
     try {
       await Clipboard.setStringAsync(text)
       setCopyFeedback(`${label}을(를) 클립보드에 복사했습니다.`)
@@ -321,7 +327,7 @@ export function OwnerRc2ResultReviewScreen({ navigation }: Props) {
                     key={store.id}
                     accessibilityRole="button"
                     accessibilityState={{ selected }}
-                    onPress={() => { setSelectedStoreId(store.id); setFormError('') }}
+                    onPress={() => { if (selectedStoreId !== store.id) clearActiveResult(); setSelectedStoreId(store.id); setFormError('') }}
                     style={[styles.storeOption, selected && styles.storeOptionSelected]}
                   >
                     <View style={styles.rowBetween}>
@@ -343,7 +349,7 @@ export function OwnerRc2ResultReviewScreen({ navigation }: Props) {
               autoCorrect={false}
               maxLength={36}
               editable={!isLoading}
-              onChangeText={(text) => { setJobIdInput(text); setFormError('') }}
+              onChangeText={(text) => { clearActiveResult(); setJobIdInput(text); setFormError('') }}
               helper="Backend 담당자가 비공개로 전달한 단일 RC2 작업 UUID를 입력합니다."
             />
             <FormField
@@ -353,7 +359,7 @@ export function OwnerRc2ResultReviewScreen({ navigation }: Props) {
               keyboardType="number-pad"
               maxLength={6}
               editable={!isLoading}
-              onChangeText={(text) => { setExpectedRevisionInput(text.replace(/[^0-9]/gu, '')); setFormError('') }}
+              onChangeText={(text) => { clearActiveResult(); setExpectedRevisionInput(text.replace(/[^0-9]/gu, '')); setFormError('') }}
               helper="실제 confirmed_revision이 이 값과 다르면 이전 결과를 성공으로 표시하지 않습니다."
             />
             {formError ? <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.errorText}>{formError}</Text> : null}

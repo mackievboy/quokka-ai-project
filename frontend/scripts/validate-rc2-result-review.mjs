@@ -159,6 +159,10 @@ try {
     assert.equal(url.origin, TEST_GATEWAY)
     assert.equal(init.redirect, 'error')
     assert.equal(init.headers?.['Cache-Control'], 'no-store')
+    assert.ok([`Bearer ${TOKEN}`, `Bearer ${OTHER_TOKEN}`].includes(init.headers?.Authorization))
+    assert.equal(url.search, '')
+    assert.equal(url.hash, '')
+    assert.ok(!url.href.includes(TOKEN) && !url.href.includes(OTHER_TOKEN))
 
     if (url.pathname === RESULT_PATH) {
       if (nextResultHandler) return nextResultHandler(url, init)
@@ -295,6 +299,13 @@ try {
     [404, 'missing'],
     [503, 'unavailable'],
   ]) {
+    nextResultHandler = null
+    const prior = createRc2ResultReviewRequest()
+    const priorOutcome = await prior.load(STORE_ID, JOB_ID, 2, TOKEN)
+    assert.equal(priorOutcome.status, 'ready')
+    assert.equal(activeBlobUrls.size, 3)
+    prior.cancel() // same cleanup performed before a screen refresh
+    assert.equal(activeBlobUrls.size, 0)
     nextResultHandler = () => Response.json({ error: { code: `HTTP_${status}`, fields: [] } }, { status })
     await assert.rejects(
       createRc2ResultReviewRequest().load(STORE_ID, JOB_ID, 2, TOKEN),
@@ -356,17 +367,19 @@ try {
   partialImgReq.cancel()
   assert.equal(activeBlobUrls.size, 0)
 
-  // 401 during asset fetch MUST abort immediately and revoke all previously created blob URLs!
-  nextAssetHandler = (assetName) => {
-    if (assetName === 'app_thumbnail') return Response.json({}, { status: 401 })
-    return new Response(new Uint8Array(128), { status: 200, headers: { 'Content-Type': RC2_RESULT_ASSETS[assetName].contentType } })
+  // Any authorization denial during image GET discards the whole result and prior blob URLs.
+  for (const status of [401, 403, 404]) {
+    nextAssetHandler = (assetName) => {
+      if (assetName === 'app_thumbnail') return Response.json({}, { status })
+      return new Response(new Uint8Array(128), { status: 200, headers: { 'Content-Type': RC2_RESULT_ASSETS[assetName].contentType } })
+    }
+    const deniedAssetReq = createRc2ResultReviewRequest()
+    await assert.rejects(
+      deniedAssetReq.load(STORE_ID, JOB_ID, 2, TOKEN),
+      error => error instanceof ApiClientError && error.status === status,
+    )
+    assert.equal(activeBlobUrls.size, 0)
   }
-  const expiredAssetReq = createRc2ResultReviewRequest()
-  await assert.rejects(
-    expiredAssetReq.load(STORE_ID, JOB_ID, 2, TOKEN),
-    error => error instanceof ApiClientError && error.status === 401 && rc2ReviewFailure(error) === 'authentication',
-  )
-  assert.equal(activeBlobUrls.size, 0)
   nextAssetHandler = null
 
   // 11. Image decode failure (cancelForImage) + delayed error from old load must NOT affect new load

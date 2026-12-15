@@ -211,7 +211,7 @@ export function createRc2ResultReviewRequest(deps: Rc2ResultReviewDeps = {}) {
             }
           } catch (error) {
             if (signal.aborted || isAbortError(error)) throw error
-            if (error instanceof ApiClientError && error.status === 401) throw error
+            if (error instanceof ApiClientError && [401, 403, 404].includes(error.status ?? 0)) throw error
             failedAssetCount += 1
             const failure = rc2ReviewFailure(error)
             assets[name] = {

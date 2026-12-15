@@ -1,5 +1,5 @@
 import { ApiClientError } from './client.ts'
-import { requestAuthenticatedJson, readAuthenticatedApiBaseUrl, type AuthenticatedRequester } from './authenticatedClient.ts'
+import { requestAuthenticatedAsset, requestAuthenticatedJson, readAuthenticatedApiBaseUrl, type AuthenticatedRequester } from './authenticatedClient.ts'
 
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u
 const ASSETS = ['sns_final', 'app_thumbnail', 'landing_image'] as const
@@ -228,6 +228,48 @@ export async function getOwnerAdResult(storeId: string, jobId: string, accessTok
 
 export function ownerResultImageSource(asset: OwnerResultAsset, accessToken: string) {
   const base = readAuthenticatedApiBaseUrl()
-  if (!base || !asset.uri.startsWith('/owner/stores/') || asset.uri.includes('..') || /[?#]/u.test(asset.uri) || !accessToken) throw new ApiClientError('결과 이미지 설정이 올바르지 않습니다.', 'configuration')
+  const match = /^\/owner\/stores\/([^/]+)\/ad-jobs\/([^/]+)\/result\/assets\/(sns_final|app_thumbnail|landing_image)$/u.exec(asset.uri)
+  if (!base || !match?.[1] || !match[2] || !UUID.test(match[1]) || !UUID.test(match[2])
+    || asset.contentType !== (match[3] === 'app_thumbnail' ? 'image/jpeg' : 'image/png') || !accessToken) {
+    throw new ApiClientError('결과 이미지 설정이 올바르지 않습니다.', 'configuration')
+  }
   return { uri: `${base}${asset.uri}`, headers: { Authorization: `Bearer ${accessToken}` } }
+}
+
+/** The same authenticated asset GET used by RC2; native keeps its image-header path. */
+export async function loadOwnerResultImageSources(
+  result: OwnerAdResult,
+  accessToken: string,
+  signal: AbortSignal,
+  platform: 'web' | 'native',
+) {
+  const urls: string[] = []
+  const revoke = () => { for (const url of urls.splice(0)) URL.revokeObjectURL(url) }
+  signal.addEventListener('abort', revoke, { once: true })
+  const dispose = () => {
+    signal.removeEventListener('abort', revoke)
+    revoke()
+  }
+  const sources: Partial<Record<OwnerResultAssetName, { uri: string; headers?: { Authorization: string } }>> = {}
+  try {
+    for (const name of ASSETS) {
+      signal.throwIfAborted()
+      const asset = result.confirmedResult?.assets[name]
+      if (!asset) continue
+      if (platform === 'native') {
+        sources[name] = ownerResultImageSource(asset, accessToken)
+      } else {
+        const response = await requestAuthenticatedAsset(asset.uri as `/${string}`, asset.contentType, accessToken, signal)
+        signal.throwIfAborted()
+        const uri = URL.createObjectURL(response.data)
+        urls.push(uri)
+        sources[name] = { uri }
+      }
+    }
+    signal.throwIfAborted()
+    return { sources, dispose }
+  } catch (error) {
+    dispose()
+    throw error
+  }
 }

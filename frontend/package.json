@@ -18,6 +18,8 @@
     "test:premium-consumer-ui": "node scripts/validate-premium-consumer-ui.cjs",
     "test:owner-api-integration": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/validate-owner-api-integration.cjs",
     "test:owner-ad-flow": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/validate-owner-ad-flow.cjs",
+    "test:rc2-result-review": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/validate-rc2-result-review.mjs",
+    "test:owner-result-images": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/validate-owner-result-images.mjs",
     "test:owner-registration-backend": "node scripts/validate-owner-registration-backend.cjs",
     "test:map-runtime": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/validate-map-runtime.cjs",
     "test:location-search": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/validate-location-search.cjs",

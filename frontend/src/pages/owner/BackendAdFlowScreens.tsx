@@ -16,7 +16,7 @@ import { StatusView } from '../../components/StatusView'
 import { createOwnerAdFlow, ownerAdFailure, ownerAdStateLabel, validatedAdSelection } from '../../features/ownerApi/adFlow'
 import { resolveAdLifecycleView, type AdLifecycleTone } from '../../features/ownerApi/adLifecycle'
 import type { OwnerAdJob, OwnerAdJobEvent } from '../../api/ownerAdJobs'
-import { getOwnerAdResult, ownerResultImageSource, type OwnerAdResult, type OwnerResultAssetName } from '../../api/ownerAdResults'
+import { getOwnerAdResult, loadOwnerResultImageSources, type OwnerAdResult, type OwnerResultAssetName } from '../../api/ownerAdResults'
 import { useAppState } from '../../hooks/useAppState'
 import type { RootStackParamList } from '../../navigation/types'
 import { colors, radius, spacing } from '../../styles/theme'
@@ -105,10 +105,14 @@ export function BackendAdReviewScreen({ navigation, route }: ReviewProps) {
 
 export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
   const selection = route.params.backendSelection
-  const { authPhase, getAccessToken, backendOwnerStores, hasOwnerAccess } = useAppState()
+  const { account, authPhase, getAccessToken, backendOwnerStores, hasOwnerAccess } = useAppState()
   const focused = useIsFocused()
   const flowRef = useRef<{ key: string; value: ReturnType<typeof createOwnerAdFlow> } | null>(null)
   const resultAbortRef = useRef<AbortController | null>(null)
+  const disposeImagesRef = useRef<(() => void) | null>(null)
+  const boundAccountRef = useRef<string | null>(null)
+  if (authPhase === 'authenticated' && account && boundAccountRef.current === null) boundAccountRef.current = account.id
+  const accountMatches = authPhase === 'authenticated' && account?.id === boundAccountRef.current
   const [currentJob, setCurrentJob] = useState<OwnerAdJob | null>(null)
   const [events, setEvents] = useState<OwnerAdJobEvent[]>([])
   const [moreEvents, setMoreEvents] = useState(false)
@@ -117,7 +121,7 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
   const [resultError, setResultError] = useState('')
   const [resultFailureKind, setResultFailureKind] = useState<'none' | 'auth' | 'missing' | 'delayed' | 'error'>('none')
   const [selectedAsset, setSelectedAsset] = useState<OwnerResultAssetName>('app_thumbnail')
-  const [imageSources, setImageSources] = useState<Partial<Record<OwnerResultAssetName, ReturnType<typeof ownerResultImageSource>>>>({})
+  const [imageSources, setImageSources] = useState<Partial<Record<OwnerResultAssetName, { uri: string; headers?: { Authorization: string } }>>>({})
   const [imageRevision, setImageRevision] = useState<number | null>(null)
   const [imageFailed, setImageFailed] = useState(false)
   const [expanded, setExpanded] = useState(false)
@@ -131,13 +135,38 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
   const alive = useRef(false)
   const epoch = useRef(0)
 
+  const clearProtectedResult = () => {
+    resultAbortRef.current?.abort()
+    resultAbortRef.current = null
+    disposeImagesRef.current?.()
+    disposeImagesRef.current = null
+    setResult(null)
+    setImageSources({})
+    setImageRevision(null)
+    setImageFailed(false)
+    setExpanded(false)
+    setZoom(1)
+    setActionFeedback('')
+  }
+
+  useEffect(() => {
+    if (accountMatches && hasOwnerAccess) return
+    epoch.current += 1
+    resultBusyRef.current = false
+    busyRef.current = false
+    flowRef.current?.value.cancel()
+    clearProtectedResult()
+  }, [accountMatches, hasOwnerAccess])
+
   useEffect(() => {
     alive.current = focused
-    if (focused && selection) {
+    if (focused && selection && accountMatches && hasOwnerAccess) {
       flowRef.current = { key: selection.key, value: createOwnerAdFlow(selection.storeId, selection.input, selection.key) }
       setCurrentJob(null)
       setEvents([])
       setMoreEvents(false)
+      disposeImagesRef.current?.()
+      disposeImagesRef.current = null
       setResult(null)
       setResultLoading(false)
       setResultError('')
@@ -159,13 +188,15 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
       resultBusyRef.current = false
       resultAbortRef.current?.abort()
       resultAbortRef.current = null
+      disposeImagesRef.current?.()
+      disposeImagesRef.current = null
       flowRef.current?.value.cancel()
       flowRef.current = null
     }
-  }, [focused, selection?.key])
+  }, [focused, selection?.key, accountMatches, hasOwnerAccess])
 
   const run = async (refresh: boolean) => {
-    if (!selection || !hasOwnerAccess || !backendOwnerStores.some(store => store.id === selection.storeId) || busyRef.current || !focused) return
+    if (!selection || !accountMatches || !hasOwnerAccess || !backendOwnerStores.some(store => store.id === selection.storeId) || busyRef.current || !focused) return
     const currentEpoch = epoch.current
     busyRef.current = true; setBusy(true); setError(''); setSessionExpired(false)
     const flow = flowRef.current?.value
@@ -173,6 +204,7 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
       const token = await getAccessToken()
       if (!alive.current || currentEpoch !== epoch.current || !flow || !token || authPhase !== 'authenticated') {
         if (alive.current && currentEpoch === epoch.current) {
+          clearProtectedResult()
           setSessionExpired(true)
           setError('세션이 만료되었습니다. 다시 로그인해 주세요.')
         }
@@ -185,7 +217,10 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
       if ('events' in response) { setEvents(response.events); setMoreEvents(response.nextAfterVersion !== null) }
     } catch (caught) {
       if (alive.current && currentEpoch === epoch.current) {
-        if (caught instanceof ApiClientError && caught.status === 401) setSessionExpired(true)
+        if (caught instanceof ApiClientError && [401, 403, 404].includes(caught.status ?? 0)) {
+          clearProtectedResult()
+          if (caught.status === 401) setSessionExpired(true)
+        }
         setError(ownerAdFailure(caught))
       }
     }
@@ -194,9 +229,9 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
 
   const readResult = async () => {
     const jobId = flowRef.current?.value.job?.id
-    if (!selection || !jobId || resultBusyRef.current || !focused || !hasOwnerAccess) return
+    if (!selection || !jobId || resultBusyRef.current || !focused || !accountMatches || !hasOwnerAccess) return
     const currentEpoch = epoch.current
-    resultAbortRef.current?.abort()
+    clearProtectedResult()
     const controller = new AbortController()
     resultAbortRef.current = controller
     resultBusyRef.current = true
@@ -211,13 +246,12 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
       if (!token || authPhase !== 'authenticated') throw new ApiClientError('세션이 만료되었습니다.', 'http', 401)
       const found = await getOwnerAdResult(selection.storeId, jobId, token, undefined, controller.signal)
       if (!alive.current || currentEpoch !== epoch.current || controller.signal.aborted) return
-      const nextSources: Partial<Record<OwnerResultAssetName, ReturnType<typeof ownerResultImageSource>>> = {}
+      const loaded = await loadOwnerResultImageSources(found, token, controller.signal, Platform.OS === 'web' ? 'web' : 'native')
+      if (!alive.current || currentEpoch !== epoch.current || controller.signal.aborted) { loaded.dispose(); return }
+      disposeImagesRef.current = loaded.dispose
+      const nextSources = loaded.sources
       const assetNames: OwnerResultAssetName[] = ['sns_final', 'app_thumbnail', 'landing_image']
       const confirmedRev = found.confirmedResult?.revision ?? null
-      for (const name of assetNames) {
-        const asset = found.confirmedResult?.assets[name]
-        if (asset) nextSources[name] = ownerResultImageSource(asset, token)
-      }
       const firstAvailable = assetNames.find(name => Boolean(nextSources[name])) ?? 'app_thumbnail'
       setSelectedAsset(firstAvailable)
       setImageSources(nextSources)
@@ -227,8 +261,8 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
     } catch (caught) {
       if (alive.current && currentEpoch === epoch.current && !controller.signal.aborted) {
         if (caught instanceof ApiClientError) {
-          if (caught.status === 401) { setSessionExpired(true); setResultFailureKind('auth') }
-          else if (caught.status === 403 || caught.status === 404) setResultFailureKind('missing')
+          if (caught.status === 401) { clearProtectedResult(); setSessionExpired(true); setResultFailureKind('auth') }
+          else if (caught.status === 403 || caught.status === 404) { clearProtectedResult(); setResultFailureKind('missing') }
           else if (caught.status === 503 || caught.kind === 'timeout' || caught.kind === 'network') setResultFailureKind('delayed')
           else setResultFailureKind('error')
         } else {
@@ -247,7 +281,7 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
   }
 
   const copyText = async (label: string, text: string | null) => {
-    if (!text) return
+    if (!result?.confirmedResult || !accountMatches || !text) return
     try {
       await Clipboard.setStringAsync(text)
       setActionFeedback(`${label}을(를) 클립보드에 복사했습니다.`)
@@ -258,7 +292,7 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
 
   const shareConfirmedCopy = async () => {
     const confirmed = result?.confirmedResult
-    if (!confirmed) return
+    if (!confirmed || !accountMatches) return
     const parts = [
       confirmed.caption,
       ...(confirmed.shortPost ? [`\n[짧은 게시글]\n${confirmed.shortPost}`] : []),
@@ -277,12 +311,12 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
   }
 
   useEffect(() => {
-    if (focused && selection && hasOwnerAccess && backendOwnerStores.some(store => store.id === selection.storeId)) {
+    if (focused && selection && accountMatches && hasOwnerAccess && backendOwnerStores.some(store => store.id === selection.storeId)) {
       void run(false)
     }
-  }, [focused, selection?.key, hasOwnerAccess])
+  }, [focused, selection?.key, hasOwnerAccess, accountMatches])
 
-  if (!selection || !hasOwnerAccess || !backendOwnerStores.some(store => store.id === selection.storeId)) {
+  if (!selection || !accountMatches || !hasOwnerAccess || !backendOwnerStores.some(store => store.id === selection.storeId)) {
     return <AppScreen title="광고 작업"><StatusView tone="locked" title="매장 관리 권한을 확인할 수 없어요" description="관리 매장 목록을 다시 확인해 주세요." actionLabel="관리 매장으로" onAction={() => navigation.navigate('OwnerTabs')} /></AppScreen>
   }
 
