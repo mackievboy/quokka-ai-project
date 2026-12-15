@@ -539,8 +539,12 @@ class SQLOwnerReviewRepository:
             if app["application_type"] == "existing_store_access":
                 store_id = app["target_store_id"]
                 linked = await conn.fetchval(
-                    "SELECT business_id FROM public.business_stores "
-                    "WHERE store_id = $1 AND unlinked_at IS NULL",
+                    """
+                    SELECT bs.business_id
+                    FROM public.business_stores bs
+                    JOIN public.stores s ON s.id = bs.store_id
+                    WHERE bs.store_id = $1 AND bs.unlinked_at IS NULL AND s.deleted_at IS NULL
+                    """,
                     store_id,
                 )
                 if linked != business_id:

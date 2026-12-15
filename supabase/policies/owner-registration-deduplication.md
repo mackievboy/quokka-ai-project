@@ -1,6 +1,6 @@
 # 점주 등록 신청·사업자 중복 방지 DB/RLS 정책 후보
 
-- 대상 Migration: `supabase/migrations/202612150001_owner_registration_deduplication_candidate.sql`
+- 대상 Migration: `supabase/migrations/202612150002_owner_registration_deduplication_candidate.sql`
 - 상태: **검토 후보 (공유/운영 DB 미적용)**
 - 선행 Migration: `202612020001_public_read_candidate.sql`, `202612080001_owner_ad_jobs.sql`
 
@@ -29,4 +29,4 @@
 
 ## 3. 롤백 및 적용 전 검증 절차
 
-- 공유 DB 적용 전 반드시 격리 PostgreSQL에서 `202612020001` → `202612080001` → `202612150001` 순차 적용, `SELECT 1/0` 실패 주입 롤백, RLS 교차 사용자 격리, 동시 `UNIQUE` 중복 방지, 키 회전 시나리오를 `backend/scripts/test_owner_registration_postgres.py`로 검증한다.
+- 공유 DB 적용 전 반드시 격리 PostgreSQL에서 `202612020001` → `202612070001` → `202612080001` → `202612150002` 순차 적용, `SELECT 1/0` 실패 주입 롤백, RLS 교차 사용자 격리, 동시 `UNIQUE` 중복 방지, 키 회전 시나리오를 `backend/scripts/test_owner_registration_postgres.py`로 검증한다.

@@ -110,7 +110,9 @@ CREATE TABLE public.owner_applications (
     idempotency_key varchar(128) NOT NULL CHECK (idempotency_key ~ '^[A-Za-z0-9._:-]{16,128}$'),
     request_hash text NOT NULL CHECK (request_hash ~ '^[0-9a-f]{64}$'),
     application_type text NOT NULL CHECK (application_type IN ('new_business_store', 'additional_store', 'existing_store_access')),
-    target_store_id uuid REFERENCES public.stores(id) ON DELETE RESTRICT,
+    -- Intentionally no FK to public.stores at submission time to prevent a store-UUID existence oracle.
+    -- Reviewer validates store existence, non-deletion, and business_stores ownership atomically on approval.
+    target_store_id uuid,
     business_id uuid REFERENCES public.businesses(id) ON DELETE RESTRICT,
     duplicate_business_detected boolean NOT NULL DEFAULT false,
     requested_store_name varchar(100) NOT NULL CHECK (length(btrim(requested_store_name)) > 0),

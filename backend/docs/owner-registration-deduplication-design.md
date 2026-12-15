@@ -66,7 +66,18 @@ erDiagram
    - 단순 `UNIQUE(hmac_key_version, hmac_digest)`만 두고 `v2`만 기록하면 `v1` 기존 사업자와 `v2` 신규 요청이 충돌하지 않아 중복 레코드가 생긴다.
    - 해결: 회전 기간 동안 런타임은 `(active=v2, previous=v1)` **이중 HMAC**을 계산해 `business_number_hmacs`에 결정적 순서(`previous` → `active`)로 대조·삽입한다.
    - `v1` 또는 `v2` 중 하나라도 기존 `business_id`와 충돌하면 신규 `businesses` 행을 생성하지 않고 기존 `business_id`에 `v2` 다이제스트를 연결한다.
-   - 백필 완료 및 전체 런타임 `v2` 전환 후에만 `v1` 행을 정리한다.
+   - 백필 완료 게이트 및 이전 키 제거 절차:
+     1. **이중 기록 시작**: 모든 런타임을 `active=v2, previous=v1`로 배포. 신규 쓰기는 `(v1, H1)`과 `(v2, H2)`를 결정적 잠금 순서로 병행 기록.
+     2. **오프라인 백필**: 한시적 복호화·신규 HMAC 키를 부여받은 회전 작업이 기존 `businesses`를 복호화해 누락된 `(v2, H2, business_id)` 행을 삽입.
+     3. **백필 완료 게이트 (필수 `0` 확인)**:
+        ```sql
+        SELECT count(*) FROM public.businesses b
+        WHERE NOT EXISTS (
+            SELECT 1 FROM public.business_number_hmacs h
+            WHERE h.business_id = b.id AND h.hmac_key_version = 'hmac-v2'
+        );
+        ```
+     4. **전환 및 구버전 제거**: 전체 런타임을 `active=v2, previous=None`으로 전환 → 기존 `v1` 증빙 TTL(예: 15분) 경과 확인 → 회전 작업에서 `DELETE FROM public.business_number_hmacs WHERE hmac_key_version = 'hmac-v1'` 수행 → Secret Manager에서 `hmac-v1` 폐기.
    - 실제 키 공급(Secret Manager/KMS), 회전 주기, 폐기·백업 복구 정책은 **Infra 검토·확정 대상**으로 남긴다.
 
 ---
@@ -102,6 +113,8 @@ erDiagram
     ```
   - `matched == false` 또는 `suspended`/`closed`인 경우 `verification_ref`를 발급하지 않는다.
   - 선택 헤더 `Idempotency-Key` 지원(검증 재시도 시 동일 사용자·동일 입력이면 중복 NTS 호출 최소화).
+  - **최초 발급 응답 유실 시 복구 정책**: DB에는 `verification_ref` 원문을 저장하지 않고 `SHA-256(ref)`만 저장하므로, `POST /verification/business/validate` 응답이 유실되면 서버가 이전 원문을 재전송하지 않는다. 대신 클라이언트는 새 요청(새 멱등 키 또는 미지정)으로 재검증해 새 `verification_ref`를 발급받으며, 미소비 고아 증빙은 TTL(후보 15분) 후 자동 만료된다. 반면 `POST /owner/applications`는 `(applicant_user_id, idempotency_key)`로 완전한 멱등 재반환(`200 replayed: true`)을 보장하므로 신청 커밋 응답 유실 시에는 참조 소비·만료 여부와 무관하게 기존 신청을 안전하게 돌려받는다.
+  - **`target_store_id` 존재 여부 추론 차단**: `owner_applications.target_store_id`에는 접수 시점 `public.stores` FK를 두지 않아 존재하지 않는 매장 UUID와 타인 소유 매장 UUID 모두 동일한 `202 Accepted`를 반환하며(정보 추론 오라클 차단), 심사 승인 시점에 `quokka_owner_reviewer`가 매장 존재·미삭제·동일 사업자 소유를 원자적으로 검증하고 `approved_store_id` FK로 연결한다.
   - 기존 Backend 전체 **12초 예산** 안에 JWT 검증 + NTS 호출 + 증빙 저장 + 응답 준비를 모두 포함한다(별도 12초 추가 금지).
 
 ### 5-2. 점주 등록 신청 API 후보 (Opt-in 라우터, `Cache-Control: no-store`)
@@ -209,7 +222,7 @@ export interface OwnerApplicationItem {
 | 개인정보 보관·삭제 정책 | 반려/철회 신청 및 미소비/소비 완료 `business_verification_proofs` 보관 기간·자동 파기 기준 | 운영 책임자 · Backend |
 | 참조 TTL 및 허용 상태 | `verification_ref` 유효기간(현재 후보 15분), 휴업/폐업 사업자 처리 정책 | Backend · Frontend · 운영 |
 | 반려 후 재신청·권한 이전/회수 | 반려 후 재신청 횟수/쿨다운, 공동대표·사업주 변경·권한 회수 시 전파 범위 | 운영 책임자 · Backend · Frontend |
-| 공통 계약 및 공유 DB 적용 | `docs/API_SPEC.md`, `docs/ERD.md`, `docs/SECURITY.md`, `shared/contracts/` 반영 및 Migration `202612150001` 공유 DB 적용 승인 | 전체 팀 합의 |
+| 공통 계약 및 공유 DB 적용 | `docs/API_SPEC.md`, `docs/ERD.md`, `docs/SECURITY.md`, `shared/contracts/` 반영 및 Migration `202612150002` 공유 DB 적용 승인 | 전체 팀 합의 |
 
 ---
 
@@ -225,13 +238,13 @@ export interface OwnerApplicationItem {
 
 ## 9. Backend·Infra 재현용 격리 PostgreSQL 실행 절차
 
-공유 DB·운영 DB를 사용하지 않고 로컬 임시 TLS PostgreSQL 클러스터에서 전체 Migration(`202612020001` → `202612070001` → `202612080001` → `202612150001`), `FORCE RLS`, 컬럼 권한, 키 회전 동시 중복 방지, 연결 풀 재사용 격리, 권한 회수를 재현할 수 있다.
+공유 DB·운영 DB를 사용하지 않고 로컬 임시 TLS PostgreSQL 클러스터에서 전체 Migration(`202612020001` → `202612070001` → `202612080001` → `202612150002`), `FORCE RLS`, 컬럼 권한, 키 회전 동시 중복 방지, 연결 풀 재사용 격리, 권한 회수를 재현할 수 있다.
 
 ### 방법 A — 휴대용/로컬 PostgreSQL 바이너리 (`initdb`, `pg_ctl`, `postgres` 설치 환경)
 ```bash
 cd backend
 PYTHONPATH=.:tests uv run --python 3.12 --with-requirements requirements-dev.txt \
-  python scripts/test_owner_registration_postgres.py --pg-bin /path/to/postgres/bin
+  python scripts/test_owner_registration_postgres.py --bin-dir /usr/lib/postgresql/16/bin
 ```
 
 ### 방법 B — 격리 Docker PostgreSQL 컨테이너 (임시 루프백 전용, 공유 DB 금지)

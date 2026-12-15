@@ -415,7 +415,26 @@ class OwnerRegistrationEndToEndTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("duplicate", resp_b.text.lower())
         self.assertFalse(self.store.has_active_store_membership(USER_B, store_a))
 
+        # Nonexistent target_store_id vs another user's store_id return IDENTICAL 202 on submit (zero store-existence oracle!).
+        ref_b_missing = await self._issue_ref(USER_B, SYNTHETIC_BN_OTHER)
+        nonexistent_store_id = str(uuid4())
+        resp_missing_store = await self.client.post(
+            "/owner/applications",
+            headers={**self._auth_header(USER_B), "idempotency-key": "owner-b-no-store-01"},
+            json={
+                "verification_ref": ref_b_missing,
+                "application_type": "existing_store_access",
+                "target_store_id": nonexistent_store_id,
+                "store_name": "미존재 매장 요청",
+                "category_code": "snack",
+                "operating_area": "광화문",
+            },
+        )
+        self.assertEqual(resp_missing_store.status_code, 202)
+        self.assertEqual(resp_missing_store.json()["item"]["status"], resp_b.json()["item"]["status"])
+
         # User B trying to hijack store_a using a DIFFERENT business number -> blocked at review!
+        self.clock.advance(seconds=61)
         ref_b_other = await self._issue_ref(USER_B, SYNTHETIC_BN_OTHER)
         app_hijack = (
             await self.client.post(
@@ -667,7 +686,7 @@ class OwnerRegistrationEndToEndTests(unittest.IsolatedAsyncioTestCase):
         )
 
     def test_migration_sql_enforces_force_rls_least_privilege_and_zero_service_role_grants(self):
-        sql = (ROOT / "supabase/migrations/202612150001_owner_registration_deduplication_candidate.sql").read_text("utf-8")
+        sql = (ROOT / "supabase/migrations/202612150002_owner_registration_deduplication_candidate.sql").read_text("utf-8")
         self.assertTrue(sql.strip().endswith("COMMIT;"))
         for table in (
             "public.businesses",
@@ -699,5 +718,6 @@ class OwnerRegistrationEndToEndTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(reg_grants), 1)
         self.assertNotIn("business_number_ciphertext", reg_grants[0])
         self.assertNotIn("business_number_hmac", reg_grants[0])
-        # DB trigger must block self-approval directly.
+        # DB trigger must block self-approval directly, and target_store_id must NOT have submission-time FK oracle.
         self.assertIn("NEW.reviewed_by = OLD.applicant_user_id", sql_no_comments)
+        self.assertNotIn("target_store_id uuid REFERENCES public.stores", sql_no_comments)
