@@ -9,7 +9,19 @@ import re
 
 from app.services.ad_execution import ExecutionError
 from app.services.llm_client import LLMGenerationResult, LLMClientError, _request_body, _remote_error, _known_field
-from app.services.service_http import ServiceHTTP, budget
+from app.services.service_http import ServiceHTTP, ServiceHTTPError, budget
+
+
+GENERATION_HTTP_STATUSES = (200, 400, 401, 500, 503)
+
+
+def generation_auth_failure(response):
+    """Only the generation service's 401 envelope proves the model did not run."""
+    error = response.get('error')
+    if (type(error) is dict and error.get('code') == 'UNAUTHORIZED'
+            and type(error.get('message')) is str and error.get('fields') == []):
+        return ExecutionError('LLM_AUTH_REJECTED')
+    return ServiceHTTPError('SERVICE_HTTP_REJECTED', request_state='response_received', status=401)
 
 
 def _stage_error(response,status,stage,menu_count):
@@ -99,7 +111,9 @@ class LLMStages:
             except Exception:
                 raise ExecutionError('LLM_AUTH_UNAVAILABLE') from None
             status, response = await self.http.request('POST', '/'+stage, payload=payload, credential=credential,
-                remaining=max(0, end-asyncio.get_running_loop().time()), statuses=(200, 400, 500, 503), return_status=True)
+                remaining=max(0, end-asyncio.get_running_loop().time()), statuses=GENERATION_HTTP_STATUSES, return_status=True)
+            if status == 401:
+                raise generation_auth_failure(response)
             if status != 200:
                 try:
                     error = _stage_error(response, status, stage, len(prepared['store']['menus']))

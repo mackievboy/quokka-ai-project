@@ -122,6 +122,11 @@ class ExecutionWorker:
             await self._stage_unknown(value)
             raise
         except ExecutionError as error:
+            if (error.code == 'LLM_AUTH_REJECTED' and not result_received
+                    and (value.stage == 'brief' or post_started)):
+                # Stop this revision without exposing an internal credential failure in the owner DTO.
+                await self.repository.hold_stage(value, None)
+                raise
             if value.stage=='post' and not post_started and error.code in (
                     'POST_IMAGE_NOT_ELIGIBLE','ARTIFACT_INTEGRITY_MISMATCH'):
                 await self.repository.hold_stage(value,error.code)

@@ -299,7 +299,7 @@ class ExecutionRepository:
             await c.execute("UPDATE ad_execution.workflows SET state='unknown',lease_token=NULL,updated_at=clock_timestamp() WHERE job_id=$1 AND revision=$2",value.binding.job_id,value.binding.revision)
 
     async def hold_stage(self,value,reason):
-        if reason not in STAGE_HOLD_REASONS:
+        if reason is not None and reason not in STAGE_HOLD_REASONS:
             raise ExecutionError('INVALID_HOLD_REASON')
         async with self.transaction() as c:
             await self._locked_stage(c,value)

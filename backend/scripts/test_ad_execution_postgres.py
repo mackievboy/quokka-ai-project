@@ -44,6 +44,7 @@ class Producer:
     async def brief(self,value,remaining):
         self.calls.append(('brief',value.binding.job_id,value.binding.revision))
         if self.loss=='brief': raise TimeoutError('synthetic lost Brief')
+        if self.loss=='authentication': raise ExecutionError('LLM_AUTH_REJECTED')
         return self.stage_result(value,BRIEF_RESPONSE)
     async def submit_image(self,value,remaining):
         assert value.brief_response==BRIEF_RESPONSE
@@ -359,6 +360,21 @@ async def run(port,password,certificate):
             assert next(r for r in (await repo.status(cancelled))[1] if r['dispatch_id']==active.binding.dispatch_id)['state']=='cancelled'
             await isolate(cancelled)
             print('PASS: late revision cannot promote; cancellation terminal evidence binds Image/revision/channel/attempt/dispatch and time',flush=True)
+
+            unauthorized = await job('llm-auth-rejected')
+            await enqueue(unauthorized)
+            producer.loss = 'authentication'
+            try:
+                await rejects(worker.run_once(), 'LLM_AUTH_REJECTED')
+            finally:
+                producer.loss = None
+            workflow = await repo.workflow_status(unauthorized, 1)
+            assert workflow['state'] == 'held' and workflow['hold_reason'] is None
+            assert workflow['lease_token'] is None and workflow['lease_until'] is None
+            assert not await worker.run_once()
+            assert sum(call[1] == unauthorized for call in producer.calls) == 1
+            await isolate(unauthorized)
+            print('PASS: LLM authentication rejection holds the revision without consuming a retry', flush=True)
 
             expired=await job('lease'); await enqueue(expired)
             stage=await repo.claim_stage()

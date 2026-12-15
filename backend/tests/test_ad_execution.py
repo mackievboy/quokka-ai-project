@@ -409,6 +409,23 @@ class RevisionStageTests(IsolatedAsyncioTestCase):
         self.producer.lookup_image.assert_not_called()
         self.producer.retry_channel.assert_not_called()
 
+    async def test_llm_auth_rejection_holds_the_stage_without_remote_reconciliation(self):
+        for kind in ('brief', 'post'):
+            post_image = (BINDING, ARTIFACT) if kind == 'post' else None
+            stage = replace(self.stage, stage=kind, post_image=post_image)
+            self.repo.claim_stage.return_value = stage
+            self.producer.fetch.return_value = (BODY, 'image/jpeg')
+            producer_stage = getattr(self.producer, kind)
+            producer_stage.side_effect = ExecutionError('LLM_AUTH_REJECTED')
+            with self.subTest(stage=kind), self.assertRaises(ExecutionError) as caught:
+                await self.worker.run_once()
+            self.assertEqual(caught.exception.code, 'LLM_AUTH_REJECTED')
+            self.repo.hold_stage.assert_awaited_with(stage, None)
+            producer_stage.assert_awaited_once()
+        self.assertEqual(self.repo.hold_stage.await_count, 2)
+        self.repo.finish_stage.assert_not_awaited()
+        self.repo.stage_uncertain.assert_not_awaited()
+
     async def test_retry_dispatch_only_retries_one_channel_without_brief_or_post(self):
         self.repo.claim_stage.return_value=None
         changed=replace(BINDING,attempt=2,dispatch_id=uuid4())
