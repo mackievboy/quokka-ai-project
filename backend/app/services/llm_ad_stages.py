@@ -19,6 +19,8 @@ from app.services.service_http import ServiceCredential, ServiceHTTP, ServiceHTT
 
 
 BRIEF_VERSION = 'v6z6'
+BRIEF_CALL_TIMEOUT_SECONDS = 90
+POST_CALL_TIMEOUT_SECONDS = 200
 
 
 def _sync(callback, *args):
@@ -186,7 +188,8 @@ class LLMAdStages:
         and handle timeout/cancellation as unconfirmed remote execution. This
         adapter neither retries nor connects to Image/worker/public routes.
         """
-        seconds = min(budget(remaining), self.http.settings.timeout_seconds)
+        stage_timeout = BRIEF_CALL_TIMEOUT_SECONDS if stage == 'brief' else POST_CALL_TIMEOUT_SECONDS
+        seconds = min(budget(remaining), self.http.settings.timeout_seconds, stage_timeout)
         end = asyncio.get_running_loop().time() + seconds
         state = 'not_sent'
         try:

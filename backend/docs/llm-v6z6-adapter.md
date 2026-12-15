@@ -59,7 +59,10 @@ Backend도 이미지 MIME/magic·5 MiB·길이·SHA-256, SNS 채널·revision �
 
 `credentials(stage, remaining)` 비동기 공급자는 기존 `ServiceCredential`을 반환해야 한다.
 None/임의 문자열 반환은 HTTP 전에 차단한다. 만료·HTTPS·CA·응답 크기·redirect/proxy/cookie/자동 retry 차단은
-기존 `ServiceHTTP`를 이용한다. 자격증명 공급 대기도 `min(remaining, http.settings.timeout_seconds)` 안에 포함한다.
+기존 `ServiceHTTP`를 이용한다. [#85 개발 연동 권장값](https://github.com/mackievboy/quokka-ai-project/issues/85#issuecomment-7720559321)에
+따라 Backend 호출 상한은 `/brief` 90초, `/post` 200초로 둔다. 경로별 상한, 호출자의 남은 시간,
+`http.settings.timeout_seconds` 중 가장 짧은 제한을 적용하며 자격증명 공급 대기와 응답 검증을 포함한다.
+개발 연동에서 `/post`에 200초 전체를 허용하려면 HTTP 설정과 호출 시점의 남은 시간도 각각 200초 이상이어야 한다.
 서버 REST 경로는 `/brief`, `/post`로 고정하고 owner JWT를 전달하지 않는다.
 
 ## 경고와 보류

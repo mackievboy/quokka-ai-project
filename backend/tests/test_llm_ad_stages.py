@@ -5,9 +5,8 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
-import time
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
@@ -207,20 +206,58 @@ class AdStageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(caught.exception.request_state,'not_sent')
         self.assertEqual(self.received,[])
 
+    async def test_stage_timeout_respects_endpoint_limit_and_shorter_caller_or_http_budget(self):
+        brief = await self.brief()
+        cases = (
+            ('brief', 300, 240, 90),
+            ('post', 300, 240, 200),
+            ('post', 35, 240, 35),
+            ('brief', 300, 45, 45),
+        )
+        for stage, remaining, http_timeout, expected in cases:
+            with self.subTest(stage=stage, remaining=remaining, http_timeout=http_timeout):
+                self.replies.append(deepcopy(BRIEF if stage == 'brief' else POST))
+                inputs = {} if stage == 'brief' else {'brief': brief, 'image': self.image}
+                with (
+                    patch.object(self.http, 'settings', replace(self.http.settings, timeout_seconds=http_timeout)),
+                    patch('app.services.llm_ad_stages.asyncio.timeout', wraps=asyncio.timeout) as timeout,
+                ):
+                    await self.adapter.call(stage, self.binding, self.prepared, remaining, **inputs)
+                self.assertEqual(timeout.call_args_list[0].args, (expected,))
+                self.assertLessEqual(self.received[-1].extensions['timeout']['read'], expected)
+
     async def test_http_timeout_does_not_retry_or_claim_remote_termination(self):
-        async def slow(request):await asyncio.sleep(.1);return httpx.Response(200,json=BRIEF)
-        self.handler=slow
-        with self.assertRaises(ServiceHTTPError) as caught:
-            await self.adapter.call('brief',self.binding,self.prepared,.02)
-        self.assertEqual(caught.exception.request_state,'unknown')
-        self.assertEqual(len(self.received),1)
+        brief = await self.brief()
+
+        async def slow(request):
+            await asyncio.sleep(.25)
+            return httpx.Response(200, json=BRIEF)
+
+        self.handler = slow
+        for stage, inputs in (('brief', {}), ('post', {'brief': brief, 'image': self.image})):
+            with self.subTest(stage=stage):
+                self.received.clear()
+                with self.assertRaises(ServiceHTTPError) as caught:
+                    await self.adapter.call(stage, self.binding, self.prepared, .1, **inputs)
+                self.assertEqual(caught.exception.request_state, 'unknown')
+                self.assertEqual([request.url.path for request in self.received], ['/' + stage])
 
     async def test_late_synchronous_validation_cannot_return_success(self):
-        def slow(*args):time.sleep(.025);return True
-        adapter=LLMAdStages(self.http,replace(self.rules.contracts(),validate_response=slow),credentials=self.credentials)
+        loop = asyncio.get_running_loop()
+        loop_time = loop.time
+        validation_elapsed = 0
+
+        def slow(*args):
+            nonlocal validation_elapsed
+            validation_elapsed = 10
+            return True
+
+        adapter = LLMAdStages(self.http, replace(self.rules.contracts(), validate_response=slow),
+                              credentials=self.credentials)
         self.replies.append(deepcopy(BRIEF))
-        with self.assertRaises(ServiceHTTPError) as caught:
-            await adapter.call('brief',self.binding,self.prepared,.015)
+        with patch.object(loop, 'time', new=lambda: loop_time() + validation_elapsed):
+            with self.assertRaises(ServiceHTTPError) as caught:
+                await adapter.call('brief', self.binding, self.prepared, 5)
         self.assertEqual(caught.exception.request_state,'response_received')
 
     async def test_cancellation_propagates_without_http_or_retry(self):
