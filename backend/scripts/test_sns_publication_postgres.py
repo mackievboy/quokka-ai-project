@@ -16,6 +16,7 @@ import test_owner_ad_jobs_postgres as owner_checks
 from app.core.owner_database import OwnerDatabase
 from app.schemas.ad_jobs import JobCreate
 from app.services.ad_jobs_sql import OwnerRepository
+from app.services.sns_http import publish_error_receipt
 from app.services.sns_publication import (
     ExcludedImage, PreparedPublication, PublicationError, PublicationItem, PublicationService,
     PublishReceipt, RemotePublication, fingerprint,
@@ -313,6 +314,76 @@ async def run(port, password, certificate):
         restricted=PublicationService(repo,fake,timeout_seconds=2,allowed_accounts=('999',))
         assert (await restricted.send(forbidden.request_id))['state']=='blocked'
         print('PASS: bound per-call evidence, rejected/not-sent do not authorize resend, configured account blocks before sending',flush=True)
+
+        # Upgrade a database containing committed evidence from the old publisher.
+        previous_result = await repo.get(value.request_id)
+        previous_guard = await admin.fetchval("SELECT pg_get_functiondef('sns_publish.request_guard()'::regprocedure)")
+        v1_migration = (launcher.ROOT/'supabase/migrations/202612150001_sns_publish_v1_outcomes.sql').read_text(encoding='utf-8')
+        try:
+            await admin.execute(v1_migration.replace('COMMIT;', 'SELECT 1/0; COMMIT;'))
+        except asyncpg.DivisionByZeroError:
+            await admin.execute('ROLLBACK')
+        else:
+            raise AssertionError('Publish v1 migration was not atomic')
+        assert previous_guard == await admin.fetchval("SELECT pg_get_functiondef('sns_publish.request_guard()'::regprocedure)")
+        await admin.execute(v1_migration)
+        assert await repo.get(value.request_id) == previous_result
+
+        def v1_error(claim, status, code, *, meta=None):
+            error = {'code': code, 'message': 'Synthetic provider text', 'fields': []}
+            if meta is not None:
+                error['meta'] = meta
+            return publish_error_receipt(claim, status, {
+                **claim.authorization(), 'error': error, 'media_publish_sent': code == 'PUBLISH_REJECTED',
+            })
+
+        for status, code, expected, meta in (
+            (409, 'CONTAINER_NOT_READY', 'not_sent', None),
+            (424, 'PUBLISH_REJECTED', 'rejected', {'http_status': 400, 'code': -2, 'subcode': 2207020}),
+            (409, 'PUBLISH_IN_PROGRESS', 'sending', None),
+        ):
+            target = await prepared(1)
+            await service.prepare(target)
+            async def response(claim):
+                return v1_error(claim, status, code, meta=meta)
+            with patch.object(fake, 'publish', AsyncMock(side_effect=response)) as call:
+                stored = await service.send(target.request_id)
+                assert stored['state'] == expected
+                assert stored['last_call_result']['error_code'] == code
+                assert stored['last_call_result']['http_status'] == status
+                assert 'Synthetic provider text' not in json.dumps(stored['last_call_result'])
+                await service.send(target.request_id)
+                assert call.await_count == 1
+            old_lookups = len(fake.lookups)
+            reconciled = await service.reconcile(target.request_id)
+            if expected == 'sending':
+                assert reconciled['state'] == 'unknown'
+                assert fake.lookups[old_lookups:] == [(target.account_id, target.container_id)]
+            else:
+                assert reconciled['state'] == expected and len(fake.lookups) == old_lookups
+
+        for prior in ('unknown', 'in_progress'):
+            target = await prepared(1)
+            await repo.save(target)
+            claim = await repo.claim(target.request_id)
+            try:
+                async with pool.acquire() as connection:
+                    async with connection.transaction():
+                        await connection.execute('SET TRANSACTION READ WRITE')
+                        await connection.execute("UPDATE sns_publish.requests SET state='not_sent' WHERE id=$1",
+                                                 target.request_id)
+            except asyncpg.RaiseError:
+                pass
+            else:
+                raise AssertionError('Terminal state without evidence was accepted')
+            if prior == 'unknown':
+                await repo.uncertain(claim)
+            else:
+                await repo.record_result(claim, v1_error(claim, 409, 'PUBLISH_IN_PROGRESS'))
+            await repo.record_result(claim, v1_error(claim, 409, 'CONTAINER_NOT_READY'))
+            assert (await repo.get(target.request_id))['state'] == 'unknown'
+            assert await repo.claim(target.request_id) is None
+        print('PASS: v1 upgrade/rollback, durable terminal evidence, in-progress and unknown never re-send', flush=True)
 
         # New request, same remote container, different approved source: still rejected.
         collision = replace(await prepared(1), container_id=plan.container_id)

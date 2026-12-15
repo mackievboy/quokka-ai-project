@@ -10,7 +10,7 @@ import httpx
 from app.services.llm_client import _NoCookies, _json
 from app.services.r2_reader import _private_request, _protect_http_logs
 from app.services.sns_publication import (
-    PublicationError, PublishReceipt, RemotePublication, canonical, require,
+    PUBLISH_CONFIGURATION_ERROR, PublicationError, PublishReceipt, RemotePublication, canonical, require,
 )
 
 
@@ -67,12 +67,41 @@ async def sns_json_response(response, limit_bytes):
     return result
 
 
+def publish_error_receipt(claim, status, body):
+    unknown = 'SNS_HTTP_RESULT_UNKNOWN'
+    error = body.get('error')
+    sent = body.get('media_publish_sent')
+    require(type(error) is dict and type(sent) is bool, unknown)
+    require({'code', 'message', 'fields'} <= error.keys() <= {'code', 'message', 'fields', 'meta'}
+            and type(error['code']) is str and type(error['message']) is str
+            and type(error['fields']) is list and all(type(field) is str for field in error['fields']), unknown)
+
+    envelope = {'error', 'media_publish_sent'}
+    code = error['code']
+    unbound_codes = {400: 'INVALID_REQUEST', 401: 'UNAUTHORIZED', 503: 'SERVICE_UNAVAILABLE'}
+    if body.keys() == envelope and sent is False and 'meta' not in error and unbound_codes.get(status) == code:
+        raise PublicationError(PUBLISH_CONFIGURATION_ERROR)
+    identifiers = claim.authorization()
+    require(body.keys() == envelope | identifiers.keys()
+            and all(body[name] == value for name, value in identifiers.items()), unknown)
+    meta = error.get('meta', {})
+    require(type(meta) is dict and meta.keys() <= {'http_status', 'code', 'subcode'}, unknown)
+    try:
+        return PublishReceipt(
+            None, claim.plan.account_id, claim.plan.container_id, claim.token, claim.plan.sha256,
+            outcome='rejected' if sent else 'not_sent', media_publish_sent=sent, error_code=code,
+            http_status=status, meta_http_status=meta.get('http_status'),
+            meta_code=meta.get('code'), meta_subcode=meta.get('subcode'),
+        )
+    except PublicationError:
+        raise PublicationError(unknown) from None
+
+
 class SNSHTTPAdapter:
     """Server-configured destination and async service-token supplier only.
 
     prepare_source must load a durably reserved, distinct prepare_call_id and
-    approved frozen inputs. Producer-owned validators remain mandatory for
-    preparation; no Meta error code is independently classified here.
+    approved frozen inputs. Producer-owned validators remain mandatory for preparation.
     """
 
     def __init__(self, origin, *, token_provider, prepare_source,
@@ -96,7 +125,7 @@ class SNSHTTPAdapter:
         self.ssl_context = ssl_context
         self.reserve_prepare_call = reserve_prepare_call
 
-    async def _call(self, path, payload=None, *, timeout=180):
+    async def _call(self, path, payload=None, *, timeout=180, publish_claim=None):
         marker = _private_request.set(True)
         try:
             async with asyncio.timeout(timeout):
@@ -110,8 +139,12 @@ class SNSHTTPAdapter:
                             headers={'Authorization': 'Bearer ' + token,
                                      'Content-Type': 'application/json',
                                      'Accept': 'application/json', 'Accept-Encoding': 'identity'}) as response:
-                        require(response.status_code == 200, 'SNS_HTTP_RESULT_UNKNOWN')
-                        return await sns_json_response(response, self.limit_bytes)
+                        if response.status_code == 200:
+                            return await sns_json_response(response, self.limit_bytes)
+                        require(publish_claim is not None and response.status_code in (400, 401, 409, 424, 503),
+                                'SNS_HTTP_RESULT_UNKNOWN')
+                        error_body = await sns_json_response(response, self.limit_bytes)
+                        return publish_error_receipt(publish_claim, response.status_code, error_body)
         except asyncio.CancelledError:
             raise
         except PublicationError:
@@ -123,7 +156,9 @@ class SNSHTTPAdapter:
 
     async def publish(self, claim):
         claim.__post_init__()
-        value = await self._call('/instagram/publish', claim.authorization())
+        value = await self._call('/instagram/publish', claim.authorization(), publish_claim=claim)
+        if isinstance(value, PublishReceipt):
+            return value
         require(value.keys() <= {'result', 'account_id', 'container_id', 'send_id',
                                  'plan_hash', 'media_id'}, 'INVALID_PUBLICATION_RESULT')
         require(value.get('result') in ('published', 'already_published', 'uncertain'),

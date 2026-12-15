@@ -37,13 +37,34 @@ attempt/token/계정/items를 재검증하며 만료를 Backend 승인 만료로
 
 영속 ID 저장소는 [준비 호출 예약](sns-prepare-call-reservations.md)으로 추가했다.
 생산자 요청/승인 검증·URL 발급·서비스 자격증명과 승인된 시계 정책의 런타임 조립은
-여전히 별도다. #76 신규 오류 코드와
-시계 오차 정책이 승인되기 전에는 이를 자동 분류하거나 공개 Router에 활성화하지 않는다.
+별도 작업이다.
 Migration 번호는 후속 정리에서 SNS 기본 202612110005, 후속 202612110006으로
 확정했다. SQL 본문은 보존하며 #78의 기존 적용 번호를 유지한다. 공유 DB 적용은 별도다.
 
 검증: Python 3.12의 `python -B backend/scripts/check.py`.
 HTTP 시험은 MockTransport만 사용하며 Meta·LLM·R2에 접속하지 않는다.
+
+## v1 게시 오류와 영속 상태
+
+#88·#94에서 합의한 Instagram 게시 계약에 따라 `/publish` 오류의 HTTP 상태, 오류
+필드, `media_publish_sent` 불리언과 식별자 4개를 검증한다. Meta 거절은 합의된
+HTTP 400과 code/subcode가 모두 일치해야 한다. 영속 이력에는 확인된 상태와 코드만
+남긴다. 오류 메시지와 원시 응답은 저장하지 않는다.
+
+- 처음 전송한 `sending`에서 확인된 미전송과 거절은 증빙을 남기는 같은 트랜잭션에서
+  `not_sent` 또는 `rejected`로 전환한다. 두 상태는 재접수 대상에서 제외한다.
+- `PUBLISH_IN_PROGRESS`는 이번 호출의 미전송 증빙을 남기고 `sending`을 유지한다.
+  이전 결과가 `unknown`이거나 다른 호출이 진행 중이었다는 증빙이 있으면 미전송이나
+  거절이 도착해도 기존 게시 가능성을 지우지 않는다. 확인이 필요하면 같은 컨테이너를
+  `/reconcile`로 조회한다.
+- 식별자가 없는 400·401·503은 `unknown`으로 유지하고 호출자에게 설정·인증 진단
+  `SNS_PUBLISH_CONFIGURATION_ERROR`를 반환한다. 서비스 인증 복구 뒤 동일 컨테이너를
+  대조한다. 전송 유실이나 잘못된 응답은 기존 결과 불명 처리를 따른다.
+
+`202612150001_sns_publish_v1_outcomes.sql`은 기존 #73 Migration 뒤에 적용한다. 기존
+요청과 증빙은 그대로 사용한다. 실패 시 Migration 트랜잭션이 상태 제약과 트리거를 함께
+롤백한다. 개발 환경 전환 시 새 게시 소비자를 켜기 전에 이 Migration을 적용하고 제한
+publisher 역할로 영속 상태 전이를 확인한다.
 
 ## 준비 성공 응답 소비 검증기
 

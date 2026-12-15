@@ -294,7 +294,16 @@ class PublicationRepository:
             elif receipt.outcome=='already_published' and row['state'] in ('sending','unknown'):
                 await c.execute("UPDATE sns_publish.requests SET state='published_id_unknown' WHERE id=$1",claim.plan.request_id)
             elif receipt.outcome in ('not_sent','rejected','uncertain') and row['state']=='sending':
-                await c.execute("UPDATE sns_publish.requests SET state='unknown' WHERE id=$1",claim.plan.request_id)
+                if receipt.http_status is not None and receipt.error_code == 'PUBLISH_IN_PROGRESS':
+                    return  # Another call may still be posting this container.
+                state = 'unknown'
+                if receipt.http_status is not None and not await c.fetchval(
+                    "SELECT EXISTS(SELECT 1 FROM sns_publish.results WHERE request_id=$1 AND send_id=$2 "
+                    "AND outcome='not_sent' AND payload->>'error_code'='PUBLISH_IN_PROGRESS' "
+                    "AND payload ? 'http_status')", claim.plan.request_id, claim.token,
+                ):
+                    state = receipt.outcome
+                await c.execute('UPDATE sns_publish.requests SET state=$2 WHERE id=$1', claim.plan.request_id, state)
 
     async def _recover_locked(self,c,row):
         """Recover legacy committed success evidence without external lookup/send."""
