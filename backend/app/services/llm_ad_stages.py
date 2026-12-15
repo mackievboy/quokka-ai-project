@@ -15,6 +15,7 @@ import re
 from app.services.ad_execution import Artifact, Binding, ExecutionError, RevisionBinding
 from app.services.llm_client import LLMClientError, _json, _known_field, _remote_error, _request_body
 from app.services.llm_issue_policy import IssueDecision, classify_issues
+from app.services.llm_stages import GENERATION_HTTP_STATUSES, generation_auth_failure
 from app.services.service_http import ServiceCredential, ServiceHTTP, ServiceHTTPError, budget, json_bytes
 
 
@@ -228,8 +229,10 @@ class LLMAdStages:
                     raise ExecutionError('LLM_AUTH_UNAVAILABLE') from None
                 state = 'unknown'
                 status, response = await self.http.request('POST', '/'+stage, payload=payload, credential=credential,
-                    remaining=max(0, end-asyncio.get_running_loop().time()), statuses=(200, 400, 500, 503), return_status=True)
+                    remaining=max(0, end-asyncio.get_running_loop().time()), statuses=GENERATION_HTTP_STATUSES, return_status=True)
                 state = 'response_received'
+                if status == 401:
+                    raise generation_auth_failure(response)
                 if status != 200:
                     try:
                         error = _error(response, status, stage, len(base['store']['menus']))

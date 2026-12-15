@@ -395,3 +395,45 @@ class AdStageTests(unittest.IsolatedAsyncioTestCase):
                 await self.adapter.call('brief',self.binding,self.prepared,1)
             self.assertEqual(caught.exception.kind,kind)
         self.assertEqual(len(self.received),3)
+
+    async def test_confirmed_401_in_post_holds_without_replaying_the_stage(self):
+        brief = await self.brief()
+        lease = self.worker_lease('post')
+        producer = SimpleNamespace(fetch=AsyncMock(return_value=(FINAL, 'image/png')),
+                                   post=lambda value, body, remaining: self.worker_post(value, body, remaining, brief))
+        worker, repository = self.mock_worker([lease], producer)
+
+        async def rejected(request):
+            return httpx.Response(401, json={'error': {
+                'code': 'UNAUTHORIZED', 'message': 'private message', 'fields': [],
+            }})
+
+        self.handler = rejected
+        with self.assertRaises(ExecutionError) as caught:
+            await worker.run_once()
+        self.assertEqual(caught.exception.code, 'LLM_AUTH_REJECTED')
+        self.assertNotIn('private message', str(caught.exception))
+        self.assertFalse(await worker.run_once())
+        self.assertEqual([request.url.path for request in self.received], ['/brief', '/post'])
+        repository.hold_stage.assert_awaited_once_with(lease, None)
+        repository.stage_uncertain.assert_not_awaited()
+        repository.finish_stage.assert_not_awaited()
+
+    async def test_non_llm_401_keeps_the_worker_outcome_unknown(self):
+        lease = self.worker_lease('brief')
+        producer = SimpleNamespace(brief=lambda value, remaining: self.adapter.call(
+            'brief', value.binding, value.prepared_input, remaining,
+        ))
+        worker, repository = self.mock_worker([lease], producer)
+
+        async def rejected(request):
+            return httpx.Response(401, text='Proxy authentication required')
+
+        self.handler = rejected
+        with self.assertRaises(ExecutionError) as caught:
+            await worker.run_once()
+        self.assertEqual(caught.exception.code, 'EXECUTION_NEEDS_RECONCILIATION')
+        self.assertFalse(await worker.run_once())
+        self.assertEqual([request.url.path for request in self.received], ['/brief'])
+        repository.hold_stage.assert_not_awaited()
+        repository.stage_uncertain.assert_awaited_once_with(lease)
