@@ -66,6 +66,10 @@ jobs:
             sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends postgresql-16
             PG_BIN="/usr/lib/postgresql/16/bin"
           fi
+          # Debian/Ubuntu postgres defaults unix_socket_directories to /var/run/postgresql;
+          # make it writable for the non-root runner user so ephemeral localhost clusters start cleanly.
+          sudo mkdir -p /var/run/postgresql
+          sudo chmod 1777 /var/run/postgresql
           echo "bin_dir=$PG_BIN" >> "$GITHUB_OUTPUT"
           "$PG_BIN/postgres" --version
 
