@@ -1,15 +1,20 @@
 """Opt-in candidate integration using synthetic HTTP/validators, no real models."""
+from contextlib import redirect_stdout
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
+import io
 import json
+from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
 
+from app.core.config import DatabaseSettings
+from app.services import image_trial_runtime
 from app.services.ad_execution import StageResult,ExecutionError,image_artifacts
 from app.services.execution_producer import ExecutionProducer,ImageValidation
 from app.services.image_candidate import ImageCandidate, ImageTrialApproval, image_json_sha256
@@ -17,6 +22,7 @@ from app.services.image_client import ImageClient
 from app.services.llm_stages import LLMStages
 from app.services.service_http import ServiceHTTP,ServiceHTTPError
 from app.services.pipeline import ExecutionWorker
+from app.services.storage import R2PrivateStore
 import test_service_adapters as adapters
 from test_service_adapters import BINDING,BRIEF,META,FINAL,settings,pins
 
@@ -27,6 +33,26 @@ class SavedPins:
         key=(candidate.binding.job_id,candidate.binding.revision)
         old=self.values.setdefault(key,candidate.sha256)
         if old!=candidate.sha256:raise ExecutionError('IMAGE_CANDIDATE_PIN_CONFLICT')
+
+
+class TrialCommandTests(unittest.TestCase):
+    def test_command_uses_the_explicit_factory_and_parses_dispatch_id(self):
+        dispatch_id = uuid4()
+        runtime = object()
+        module = SimpleNamespace(build=lambda: runtime)
+        output = io.StringIO()
+        with (
+            patch.object(image_trial_runtime, 'import_module', return_value=module) as load_module,
+            patch.object(image_trial_runtime, 'run_trial', new_callable=AsyncMock) as run_trial,
+            redirect_stdout(output),
+        ):
+            run_trial.return_value = 'reconciled'
+            self.assertEqual(image_trial_runtime.main([
+                '--factory', 'deployment.trial:build', 'reconcile-channel', str(dispatch_id),
+            ]), 0)
+        load_module.assert_called_once_with('deployment.trial')
+        run_trial.assert_awaited_once_with(runtime, 'reconcile-channel', dispatch_id=dispatch_id)
+        self.assertEqual(json.loads(output.getvalue()), {'operation': 'reconcile-channel', 'status': 'reconciled'})
 
 
 class CandidateTests(unittest.IsolatedAsyncioTestCase):
@@ -146,6 +172,105 @@ class CandidateTests(unittest.IsolatedAsyncioTestCase):
             stage.binding.job_id, stage.binding.revision, trial_binding=stage.binding,
         )
         self.assertEqual([request.method for request in self.h.requests], ['GET', 'GET'])
+
+    def trial_runtime(self, approval, frozen_brief=None):
+        return image_trial_runtime.ImageTrialRuntime(
+            approval=approval,
+            database=DatabaseSettings('db.example.invalid', 5432, 'quokka_ad_executor_login', 'synthetic', 'postgres'),
+            image_http=ServiceHTTP(settings(), transport=httpx.MockTransport(self.handler)),
+            image_route=self.h.route,
+            image_credentials=self.h.get_access,
+            ready_validator=self.image.ready_validator,
+            resolve=self.h.resolve,
+            image_validation=self.h.producer.validation,
+            llm_contracts=self.h.contracts,
+            storage=R2PrivateStore(
+                f'https://{"a" * 32}.r2.cloudflarestorage.com', 'synthetic-results',
+                AsyncMock(side_effect=AssertionError('Unexpected storage request')), max_bytes=1024,
+            ),
+            frozen_brief=frozen_brief,
+        )
+
+    async def test_trial_runtime_advances_only_approved_job_and_closes_resources(self):
+        stage = self.stage()
+        runtime = self.trial_runtime(self.trial_approval(stage.brief_response), stage.brief_response)
+        repository = AsyncMock()
+        repository.claim_stage.return_value = stage
+        with (
+            patch.object(image_trial_runtime, 'open_database', new_callable=AsyncMock) as open_db,
+            patch.object(image_trial_runtime, 'close_database', new_callable=AsyncMock) as close_db,
+            patch.object(image_trial_runtime, 'ExecutionRepository', return_value=repository),
+            patch.object(image_trial_runtime, 'ImageCandidatePins', return_value=self.pins),
+        ):
+            self.assertEqual(await image_trial_runtime.run_trial(runtime, 'advance'), 'advanced')
+        open_db.assert_awaited_once_with(runtime.database)
+        close_db.assert_awaited_once_with(open_db.return_value, runtime.database.connect_timeout)
+        self.assertIsNone(runtime.image_http.client)
+        self.assertIsNone(runtime.storage.client)
+        repository.claim_stage.assert_awaited_once_with(trial_binding=stage.binding)
+        repository.claim.assert_not_awaited()
+        self.assertEqual([request.method for request in self.h.requests], ['GET', 'POST', 'GET'])
+        self.assertEqual(self.h.requests[1].url.path, self.image.path(stage.binding))
+        self.assertEqual(self.h.llm_requests, [])
+
+    async def test_trial_runtime_reconciles_expired_job_without_new_submission(self):
+        stage = self.stage()
+        approval = self.trial_approval(stage.brief_response, expires_at=datetime.now(timezone.utc) - timedelta(seconds=1))
+        runtime = self.trial_runtime(approval)
+        repository = AsyncMock()
+        repository.reconcile_image_stage.return_value = stage
+        with (
+            patch.object(image_trial_runtime, 'open_database', new_callable=AsyncMock),
+            patch.object(image_trial_runtime, 'close_database', new_callable=AsyncMock),
+            patch.object(image_trial_runtime, 'ExecutionRepository', return_value=repository),
+            patch.object(image_trial_runtime, 'ImageCandidatePins', return_value=self.pins),
+        ):
+            self.assertEqual(await image_trial_runtime.run_trial(runtime, 'reconcile-image'), 'reconciled')
+        repository.reconcile_image_stage.assert_awaited_once_with(
+            stage.binding.job_id, stage.binding.revision, trial_binding=stage.binding,
+        )
+        repository.claim_stage.assert_not_awaited()
+        self.assertEqual([request.method for request in self.h.requests], ['GET', 'GET'])
+        self.assertEqual(self.h.requests[-1].url.path, self.image.path(stage.binding))
+
+    async def test_trial_runtime_rejects_missing_brief_and_non_executor_before_opening_db(self):
+        stage = self.stage()
+        runtime = self.trial_runtime(self.trial_approval(stage.brief_response))
+        wrong_role = replace(runtime, database=replace(runtime.database, user='quokka_owner_api_login'))
+        with patch.object(image_trial_runtime, 'open_database', new_callable=AsyncMock) as open_db:
+            with self.assertRaises(ExecutionError) as error:
+                await image_trial_runtime.run_trial(runtime, 'advance')
+            self.assertEqual(error.exception.code, 'IMAGE_TRIAL_BRIEF_MISMATCH')
+            with self.assertRaises(ExecutionError) as error:
+                await image_trial_runtime.run_trial(wrong_role, 'reconcile-image')
+            self.assertEqual(error.exception.code, 'INVALID_IMAGE_TRIAL_RUNTIME')
+            with self.assertRaises(ExecutionError) as error:
+                await image_trial_runtime.run_trial(runtime, 'reconcile-channel')
+            self.assertEqual(error.exception.code, 'INVALID_IMAGE_TRIAL_OPERATION')
+        open_db.assert_not_awaited()
+        self.assertEqual(self.h.requests, [])
+
+    async def test_trial_runtime_routes_channel_recovery_and_closes_resources_on_failure(self):
+        stage = self.stage()
+        runtime = self.trial_runtime(self.trial_approval(stage.brief_response))
+        dispatch_id = uuid4()
+        repository = AsyncMock()
+        repository.reconcile_claim.side_effect = ExecutionError('RECONCILIATION_CONFLICT')
+        with (
+            patch.object(image_trial_runtime, 'open_database', new_callable=AsyncMock) as open_db,
+            patch.object(image_trial_runtime, 'close_database', new_callable=AsyncMock) as close_db,
+            patch.object(image_trial_runtime, 'ExecutionRepository', return_value=repository),
+            patch.object(image_trial_runtime, 'ImageCandidatePins', return_value=self.pins),
+        ):
+            with self.assertRaises(ExecutionError) as error:
+                await image_trial_runtime.run_trial(runtime, 'reconcile-channel', dispatch_id=dispatch_id)
+        self.assertEqual(error.exception.code, 'RECONCILIATION_CONFLICT')
+        repository.reconcile_claim.assert_awaited_once_with(dispatch_id, trial_binding=stage.binding)
+        repository.claim.assert_not_awaited()
+        close_db.assert_awaited_once_with(open_db.return_value, runtime.database.connect_timeout)
+        self.assertIsNone(runtime.image_http.client)
+        self.assertIsNone(runtime.storage.client)
+        self.assertEqual(self.h.requests, [])
 
     async def test_brief_meta_survives_validation_projection_and_wire_copy(self):
         result=await self.h.producer.brief(self.h.stage('brief'),4)

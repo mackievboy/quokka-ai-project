@@ -38,6 +38,25 @@ JSON 직렬화의 SHA-256이다. 기존 Backend submission SHA와 구분한다.
 승인 만료 뒤에도 같은 pin·ID의 회수는 허용하며 새 POST는 하지 않는다. `False`는 이번
 호출에서 처리 가능한 단계가 없었다는 의미다. 기본 앱의 실행 경로에는 등록하지 않는다.
 
+전용 프로세스에서 `backend/`를 작업 디렉터리로 사용해 다음 명령 중 하나를 실행한다.
+
+```text
+python -B -m app.services.image_trial_runtime --factory <deployment_module>:<factory> advance
+python -B -m app.services.image_trial_runtime --factory <deployment_module>:<factory> reconcile-image
+python -B -m app.services.image_trial_runtime --factory <deployment_module>:<factory> reconcile-channel <dispatch_id>
+```
+
+서버에 설치된 신뢰하는 factory가 인자 없이 `ImageTrialRuntime`을 반환한다. 승인 기록과 동결
+Brief, 제한 executor DB 설정, Image HTTPS 클라이언트·매장 route·인증 공급자, 승인된 원본 resolver와
+Image/Brief 검증기, 작업에 한정된 R2 쓰기 자격증명을 공급한다. CLI에는 자격증명이나 원본을 넘기지 않는다.
+진입점은 기존 DB 접근 감사와 pin 저장 경로를 사용하고 실행이 끝나면 DB·Image HTTP·R2 연결을 닫는다.
+
+- `advance`는 한 단계만 처리한다. `advanced`는 단계 진행을 뜻하고 `idle`은 처리할 단계가 없음을 뜻한다.
+- `reconcile-image`는 승인 기록에 고정된 Image ID를 조회한다. `reconcile-channel`은 같은 작업의
+  dispatch만 대조하고 기존 결과를 회수할 수 있다. `reconciled`는 대조 호출이 끝났다는 뜻이며 최종 상태는
+  저장된 실행 이력에서 확인한다. 생성 응답이 불명확하면 해당 대조 명령을 사용한다.
+- 승인된 개발 환경의 factory 설치, 정확한 시험 설정과 자격증명 공급은 시험 창에서 진행한다.
+
 ## Brief와 제출 지문
 
 - producer-owned 전체 응답 검증을 통과한 Brief의 `content`, `issues`, `meta`를 같은 revision의 workflow에 보관한다. `meta`는 필수 기본 필드/유한 수치/크기 검사 뒤 깊은 복사하며, 검증 callback이 meta를 삭제·정규화한 경우 원문 보존으로 간주하지 않고 거부한다.
