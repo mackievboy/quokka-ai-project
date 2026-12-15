@@ -1,4 +1,4 @@
-"""GET-only R2 Signature V4 consumer of temporary credentials; no SDK/dependency."""
+"""GET-only R2 Signature V4 reader; no SDK/dependency."""
 import asyncio
 from contextvars import ContextVar
 import logging
@@ -32,8 +32,9 @@ def _protect_http_logs():
 def signed_headers(host, path, credentials, now):
     stamp, day = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
     digest = hashlib.sha256(b"").hexdigest()
-    headers = {"host": host, "x-amz-content-sha256": digest, "x-amz-date": stamp,
-               "x-amz-security-token": credentials.session_token}
+    headers = {"host": host, "x-amz-content-sha256": digest, "x-amz-date": stamp}
+    if credentials.session_token is not None:
+        headers["x-amz-security-token"] = credentials.session_token
     names = ";".join(sorted(headers))
     canonical = "\n".join(("GET", path, "", "".join(k+":"+headers[k]+"\n" for k in sorted(headers)), names, digest))
     scope = day + "/auto/s3/aws4_request"
@@ -84,20 +85,21 @@ class R2ObjectReader:
         if self.client is None or credentials.object_key != asset.object_key:
             raise ImageUnavailable()
         now = self.clock()
-        if now >= credentials.expires_at:
+        if credentials.expires_at is not None and now >= credentials.expires_at:
             raise CredentialsExpired()
         path = "/" + self.bucket + "/" + asset.object_key  # generated UUID-only key, no user URL
         token = _private_request.set(True)
         try:
             async with asyncio.timeout(remaining_seconds):
                 headers = signed_headers(self.host, path, credentials, now)
-                headers.update({"accept": "image/jpeg", "accept-encoding": "identity"})
+                headers.update({"accept": asset.content_type, "accept-encoding": "identity"})
                 async with self.client.stream("GET", self.endpoint + path, headers=headers,
                     timeout=httpx.Timeout(remaining_seconds, connect=min(2, remaining_seconds))) as response:
-                    if response.status_code == 403 and self.clock() >= credentials.expires_at:
+                    if (response.status_code == 403 and credentials.expires_at is not None
+                            and self.clock() >= credentials.expires_at):
                         raise CredentialsExpired()
                     if (response.status_code != 200
-                        or response.headers.get("content-type", "").split(";")[0].strip().lower() != "image/jpeg"
+                        or response.headers.get("content-type", "").split(";")[0].strip().lower() != asset.content_type
                         or response.headers.get("content-encoding", "identity").lower() != "identity"):
                         raise ImageUnavailable()
                     body = bytearray()
