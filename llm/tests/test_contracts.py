@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 import quokka_llm_contracts as contracts
 from app.generators import ad_copy
 from app.main import app, get_structured_client, get_structured_client_factory
+from app.service_auth import SERVICE_TOKEN_ENV
 from quokka_llm_contracts import (
     EXPLAIN_CODES,
     KNOWN_ISSUE_CODES,
@@ -32,7 +33,7 @@ from quokka_llm_contracts import (
 )
 from quokka_llm_contracts.facts import format_business_hours
 from tests.fakes import FakeStructuredClient, ScriptedStructuredClient
-from tests.helpers import REQUEST_DATA
+from tests.helpers import AUTH, REQUEST_DATA, SERVICE_TOKEN
 from tests.post_samples import POST_DATA, draft_text, edit_text, judge_text, score
 
 LLM_DIR = Path(__file__).resolve().parents[1]
@@ -84,7 +85,7 @@ def test_벡터(function: str, case: dict):
 # 2. LLM 서버 응답이 통과하는지
 # ---------------------------------------------------------------------------
 
-api = TestClient(app)
+api = TestClient(app, headers=AUTH)  # 생성 경로는 서비스 토큰이 필요하다 (#95)
 
 
 class _Blocked:
@@ -95,6 +96,7 @@ class _Blocked:
 @pytest.fixture
 def server(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(openai, "OpenAI", _Blocked)
+    monkeypatch.setenv(SERVICE_TOKEN_ENV, SERVICE_TOKEN)
     get_structured_client.cache_clear()
 
     def use(fake) -> None:

@@ -9,6 +9,7 @@ llm/ 에서 실행한다: PYTHONPATH=. .venv/Scripts/python contracts/make_vecto
 
 import copy
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from quokka_llm_contracts import (
     explain_response,
 )
 from tests.fakes import SAMPLE_BRIEF_DRAFT, FakeStructuredClient, ScriptedStructuredClient
+from tests.helpers import AUTH, SERVICE_TOKEN
 from tests.post_samples import GOOD_CAPTION, IMAGE, LANDING, SHORT_POST, draft_text, edit_text, judge_text, score
 
 OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent / "quokka_llm_contracts" / "vectors"
@@ -34,7 +36,9 @@ class _Blocked:
 
 
 openai.OpenAI = _Blocked
-api = TestClient(app)
+# 생성 경로는 서비스 토큰이 필요하다 (#95). 시험용 토큰만 쓴다
+os.environ["LLM_SERVICE_TOKEN"] = SERVICE_TOKEN
+api = TestClient(app, headers=AUTH)
 
 # 가상 값만 쓴다 (가게·메뉴·장소). 사업자번호·인증정보는 없다.
 BRIEF_REQ = {
