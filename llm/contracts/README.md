@@ -9,7 +9,7 @@ from quokka_llm_contracts import explain_request, explain_response, explain_post
 ```
 
 - 함수 규칙과 code 목록: `quokka_llm_contracts/api.py`, `codes.py`
-- 테스트 벡터와 돌리는 법: `vectors/README.md`
+- 테스트 벡터와 돌리는 법: `quokka_llm_contracts/vectors/README.md` (wheel에 들어 있다)
 - 라이브러리는 `pydantic`·`regex`뿐이다. 모델 호출·파일·네트워크·환경 변수를 쓰지 않는다.
 
 ## 개발할 때
@@ -40,11 +40,12 @@ sha256sum /tmp/qlc-dist/quokka_llm_contracts-*.whl
 1. 새 환경에 `pydantic`·`regex`를 먼저 설치한다.
 2. `<wheel 경로> --hash=sha256:<SHA-256>` 한 줄짜리 파일을 만들고 `pip install --require-hashes --no-deps -r <그 파일>`로 설치한다.
 3. `pip check`로 의존성을 확인한다.
-4. LLM 서버 코드가 없는 곳에서 `vectors/`를 돌려 모든 사례가 기대 결과와 같은지 본다.
+4. LLM 서버 코드가 없는 곳에서 설치된 패키지 안의 벡터(`files("quokka_llm_contracts") / "vectors"`)를 돌려
+   모든 사례가 기대 결과와 같은지 본다.
 
 ## 버전 올리기 (#91 4절)
 
 - `quokka_llm_contracts/__init__.py`의 `VERSION`을 바꾼다. `/health`의 `contracts_version`도 이 값을 쓴다.
 - 0.x 동안: 검사가 엄격해지거나 칸·code가 바뀌거나 빠지면, 또는 기획서 판이 바뀌면 두 번째 자리(0.1 → 0.2). Backend에 미리 알린다.
 - 검사가 느슨해지는 수정(오탐 고치기, issue code 추가)은 세 번째 자리(0.1.0 → 0.1.1).
-- 벡터를 다시 만들고(`vectors/README.md`), 이전 버전 벡터의 `True`가 계속 `True`인지 확인한다.
+- 벡터를 다시 만들고(`python contracts/make_vectors.py`), 이전 버전 벡터의 `True`가 계속 `True`인지 확인한다.

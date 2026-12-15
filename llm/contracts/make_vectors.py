@@ -1,4 +1,7 @@
-"""contracts/vectors/*.json 만들기. llm/ 에서 PYTHONPATH=. 로 실행한다.
+"""테스트 벡터(contracts/quokka_llm_contracts/vectors/*.json) 만들기.
+
+llm/ 에서 실행한다: PYTHONPATH=. .venv/Scripts/python contracts/make_vectors.py
+벡터는 wheel에 들어가 Backend도 같은 파일을 쓴다. 이 스크립트는 LLM 서버 코드가 필요해서 wheel에 넣지 않는다.
 
 가짜 AI 클라이언트로 LLM 서버(/brief·/post)를 돌려 실제 응답을 얻고, 거기서 경계 사례를 바꿔 만든다.
 기대 결과는 손으로 적고, 만든 뒤 패키지 함수로 다시 돌려 맞는지 확인한다.
@@ -22,7 +25,7 @@ from quokka_llm_contracts import (
 from tests.fakes import SAMPLE_BRIEF_DRAFT, FakeStructuredClient, ScriptedStructuredClient
 from tests.post_samples import GOOD_CAPTION, IMAGE, LANDING, SHORT_POST, draft_text, edit_text, judge_text, score
 
-OUT = Path(sys.argv[1])
+OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent / "quokka_llm_contracts" / "vectors"
 
 
 class _Blocked:
@@ -198,6 +201,18 @@ rs("분위기 입력이 없는데 ko가 있음", "brief", no_mood_req,
    changed(no_mood_resp, setp(["brief", "mood", "ko"], "포근함")), False, ["brief.mood.mismatch"])
 rs("분위기 input이 다름", "brief", BRIEF_REQ, changed(BRIEF_RESP, setp(["brief", "mood", "input"], "신나는")), False,
    ["brief.mood.mismatch"])
+# 모르는 칸: 안쪽·바깥쪽 모두 거절한다 (칸을 늘리면 버전을 올린다)
+rs("기획서 안쪽에 모르는 칸", "brief", BRIEF_REQ,
+   changed(BRIEF_RESP, setp(["brief", "unique_features", 0, "future_field"], "x")), False, ["response.schema"])
+rs("기획서 바깥쪽에 모르는 칸", "brief", BRIEF_REQ, changed(BRIEF_RESP, setp(["brief", "future_field"], "x")), False,
+   ["response.schema"])
+rs("응답 맨 바깥에 모르는 칸", "brief", BRIEF_REQ, changed(BRIEF_RESP, setp(["future_field"], "x")), False,
+   ["response.schema"])
+rs("issue 칸에 모르는 칸", "brief", BRIEF_REQ,
+   changed(BRIEF_RESP, setp(["issues"], [{"field": "product", "code": "EMPTY", "message": "x", "level": 1}])), False,
+   ["response.schema"])
+rs("기획서 안쪽 칸 타입이 틀림", "brief", BRIEF_REQ,
+   changed(BRIEF_RESP, setp(["brief", "unique_features", 0, "text"], 3)), False, ["response.schema"])
 rs("응답 가격이 글 (엄격)", "brief", BRIEF_REQ, changed(BRIEF_RESP, setp(["brief", "featured_menu", "price"], "6000")),
    False, ["response.schema"])
 rs("응답에 meta 없음", "brief", BRIEF_REQ, changed(BRIEF_RESP, setp(["meta"], _DEL)), False, ["response.schema"])
@@ -212,6 +227,10 @@ rs("post meta 2개", "post", POST_REQ, changed(POST_RESP, lambda d: d["meta"].po
 rs("post meta 순서가 다름", "post", POST_REQ, changed(POST_RESP, lambda d: d["meta"].reverse()), False,
    ["post.meta.steps"])
 rs("post 응답에 landing_intro 없음", "post", POST_REQ, changed(POST_RESP, setp(["landing_intro"], _DEL)), False,
+   ["response.schema"])
+rs("post 응답에 모르는 칸", "post", POST_REQ, changed(POST_RESP, setp(["future_field"], "x")), False,
+   ["response.schema"])
+rs("post meta에 모르는 칸", "post", POST_REQ, changed(POST_RESP, setp(["meta", 0, "future_field"], "x")), False,
    ["response.schema"])
 rs("post 요청에 intro", "post", changed(POST_REQ, setp(["store", "intro"], "소개")), POST_RESP, False,
    ["request.schema"])

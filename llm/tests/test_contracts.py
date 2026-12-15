@@ -1,6 +1,6 @@
 """검증 패키지(llm/contracts, #91) 확인. 가짜 클라이언트만 쓰고 진짜 OpenAI 클라이언트는 막는다.
 
-1. 테스트 벡터(contracts/vectors/*.json): Backend 테스트도 같은 파일을 돌려 같은 결과를 확인한다.
+1. 테스트 벡터(패키지 안 vectors/*.json, wheel에 들어감): Backend 테스트도 같은 파일을 돌려 같은 결과를 확인한다.
 2. LLM 서버가 실제로 내는 응답은 validate_response·post_limits를 통과한다.
 3. 공통 규칙: 받은 dict를 바꾸지 않는다, 예외를 던지지 않는다, 정해 둔 code만 돌려준다.
 """
@@ -9,6 +9,7 @@ import ast
 import copy
 import json
 import math
+from importlib.resources import files
 from pathlib import Path
 
 import openai
@@ -35,7 +36,8 @@ from tests.helpers import REQUEST_DATA
 from tests.post_samples import POST_DATA, draft_text, edit_text, judge_text, score
 
 LLM_DIR = Path(__file__).resolve().parents[1]
-VECTORS = LLM_DIR / "contracts" / "vectors"
+# Backend와 같은 방법으로 찾는다: 설치된 패키지 안의 vectors/
+VECTORS = Path(str(files("quokka_llm_contracts") / "vectors"))
 
 FUNCTIONS = {
     "validate_request": (validate_request, explain_request, ("stage", "payload")),

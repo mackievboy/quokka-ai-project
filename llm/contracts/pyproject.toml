@@ -16,5 +16,9 @@ dependencies = [
 [tool.setuptools]
 packages = ["quokka_llm_contracts"]
 
+# 테스트 벡터를 wheel에 넣는다. Backend가 wheel 하나(같은 SHA-256)로 같은 벡터를 받는다 (#96 리뷰)
+[tool.setuptools.package-data]
+quokka_llm_contracts = ["vectors/*.json", "vectors/README.md"]
+
 [tool.setuptools.dynamic]
 version = { attr = "quokka_llm_contracts.VERSION" }

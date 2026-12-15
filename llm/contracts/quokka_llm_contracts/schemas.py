@@ -78,6 +78,10 @@ HASHTAG_MAX = 20  # 화면: '#' 포함 20자, 모바일 한 줄
 #   선택 칸 오타를 버리면 사장님이 적은 할인이 광고에서 말없이 빠진다.
 # - str_strip_whitespace: 앞뒤 공백을 지운다. 공백만 있는 필수 칸은 min_length=1에서 걸린다.
 _INPUT_CONFIG = ConfigDict(extra="forbid", str_strip_whitespace=True)
+# 응답 모델: 모르는 칸이 있으면 거절한다 (안쪽·바깥쪽 같은 규칙, #96 리뷰).
+# 칸을 늘리면 패키지 두 번째 자리 버전을 올리고, Backend는 /health 버전이 같을 때만 쓴다 (#91 4·5절).
+# 서버가 응답을 만들 때는 영향이 없다. 값은 바꾸지 않으므로 공백 정리도 하지 않는다.
+_RESPONSE_CONFIG = ConfigDict(extra="forbid")
 
 
 def _blank_to_none(value: object) -> object:
@@ -183,12 +187,16 @@ class TodayBusiness(BaseModel):
 
 
 class IssueItem(BaseModel):
+    model_config = _RESPONSE_CONFIG
+
     field: str  # 문제가 있는 칸 (예: "hashtags[2]", "image_prompt.positive")
     code: str  # 문제 종류 고정 이름 (예: "TOO_LONG")
     message: str  # 사람이 읽는 설명
 
 
 class GenerationMeta(BaseModel):
+    model_config = _RESPONSE_CONFIG
+
     # 비용·속도 기록용 (llm/AGENTS.md 실제 호출 기록 규칙)
     model: str
     elapsed_seconds: float
@@ -262,17 +270,23 @@ class OwnerNote(BaseModel):
 # Backend·이미지 엔진에 주는 기획서 (계약). 세희님께 보낸 기획서 JSON과 같은 모양이다.
 # v6z6에서 store.intro, how_to_eat, owner_notes를 더했다 (Backend·이미지 담당 확인 필요).
 class BriefStore(BaseModel):
+    model_config = _RESPONSE_CONFIG
+
     name: str
     category: str
     intro: str | None  # 가게 한 줄 소개 (사장님 입력, 없으면 null)
 
 
 class BriefFeaturedMenu(BaseModel):
+    model_config = _RESPONSE_CONFIG
+
     name: str
     price: int | None  # null이면 가격을 쓰지 않는다
 
 
 class BriefToday(BaseModel):
+    model_config = _RESPONSE_CONFIG
+
     place: str
     start_at: AwareDatetime
     end_at: AwareDatetime
@@ -281,18 +295,24 @@ class BriefToday(BaseModel):
 
 
 class BriefMenuItem(BaseModel):
+    model_config = _RESPONSE_CONFIG
+
     name: str
     price: int | None
     featured: bool  # 광고할 메뉴인지
 
 
 class BriefMood(BaseModel):
+    model_config = _RESPONSE_CONFIG
+
     input: str | None  # 사장님이 입력한 분위기 (없으면 null)
     ko: str | None  # input이 null이면 null
     en: str | None  # input이 null이면 null
 
 
 class Brief(BaseModel):
+    model_config = _RESPONSE_CONFIG
+
     brief_version: str
     store: BriefStore
     featured_menu: BriefFeaturedMenu
@@ -312,6 +332,8 @@ class Brief(BaseModel):
 
 
 class BriefResponse(BaseModel):
+    model_config = _RESPONSE_CONFIG
+
     brief: Brief
     issues: list[IssueItem]
     meta: GenerationMeta
@@ -459,6 +481,8 @@ class PostRequest(BaseModel):
 
 # Backend에 주는 응답 (계약)
 class CallMeta(BaseModel):
+    model_config = _RESPONSE_CONFIG
+
     step: Literal["generate", "judge", "edit"]
     model: str
     elapsed_seconds: float
@@ -467,6 +491,8 @@ class CallMeta(BaseModel):
 
 
 class PostResponse(BaseModel):
+    model_config = _RESPONSE_CONFIG
+
     post: str  # 긴 게시글 본문 (편집 끝 + 친구 태그 줄). 가게 줄·메뉴·해시태그는 게시할 때 붙인다
     short_post: str  # 짧은 게시글 (캐러셀용)
     hashtags: list[str]
