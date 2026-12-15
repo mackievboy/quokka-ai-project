@@ -10,7 +10,8 @@ import asyncpg
 from app.schemas.ad_jobs import InputSnapshot
 from app.security.store_access import CONTEXT_SQL, METADATA_SQL
 from app.services.sns_publication import (
-    PreparedPublication, PublicationError, PublishReceipt, SendClaim, fingerprint, identifier, require,
+    TERMINAL_PUBLICATION_ERRORS, PreparedPublication, PublicationError, PublishReceipt,
+    SendClaim, fingerprint, identifier, require,
 )
 
 APPROVAL_COLUMNS = {'id', 'account_id', 'store_id', 'job_id', 'revision', 'sns_attempt',
@@ -287,6 +288,7 @@ class PublicationRepository:
                 'media_publish_sent,result_hash,payload) VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb) '
                 'ON CONFLICT(send_id,result_hash) DO NOTHING',uuid4(),claim.plan.request_id,claim.token,
                 claim.plan.sha256,receipt.outcome,receipt.media_publish_sent,fingerprint(body),json.dumps(body))
+            await self._reopen_conflicting_terminal(c, row)
             if receipt.outcome=='published':
                 # Evidence and known media ID commit together. A failure or crash
                 # before COMMIT rolls both back; a lost COMMIT reply is recoverable.
@@ -294,34 +296,70 @@ class PublicationRepository:
             elif receipt.outcome=='already_published' and row['state'] in ('sending','unknown'):
                 await c.execute("UPDATE sns_publish.requests SET state='published_id_unknown' WHERE id=$1",claim.plan.request_id)
             elif receipt.outcome in ('not_sent','rejected','uncertain') and row['state']=='sending':
-                await c.execute("UPDATE sns_publish.requests SET state='unknown' WHERE id=$1",claim.plan.request_id)
+                if receipt.http_status is not None and receipt.error_code == 'PUBLISH_IN_PROGRESS':
+                    return  # Another call may still be posting this container.
+                state = 'unknown'
+                if receipt.http_status is not None and not await c.fetchval(
+                    "SELECT EXISTS(SELECT 1 FROM sns_publish.results WHERE request_id=$1 AND send_id=$2 "
+                    "AND outcome='not_sent' AND payload->>'error_code'='PUBLISH_IN_PROGRESS' "
+                    "AND payload ? 'http_status')", claim.plan.request_id, claim.token,
+                ):
+                    state = receipt.outcome
+                await c.execute('UPDATE sns_publish.requests SET state=$2 WHERE id=$1', claim.plan.request_id, state)
+
+    async def _reopen_conflicting_terminal(self, c, row):
+        """Under the request lock, reopen a terminal error with conflicting evidence."""
+        if row['state'] not in TERMINAL_PUBLICATION_ERRORS:
+            return
+        state = await c.fetchval("""
+            UPDATE sns_publish.requests q SET state='unknown' WHERE q.id=$1
+            AND EXISTS (
+                SELECT 1 FROM sns_publish.results r WHERE r.request_id=q.id
+                AND r.send_id=q.send_token AND r.plan_hash=q.plan_hash
+                AND (r.outcome IN ('published','already_published','uncertain')
+                     OR (jsonb_typeof(r.payload->'http_status')='number'
+                         AND (r.outcome<>q.state OR r.payload->>'error_code'='PUBLISH_IN_PROGRESS')))
+            ) RETURNING q.state
+            """, row['id'])
+        if state is not None:
+            row['state'] = state
 
     async def _recover_locked(self,c,row):
-        """Recover legacy committed success evidence without external lookup/send."""
+        """Recover durable publication evidence with or without a known media ID."""
         if row['state']=='published':
             return True
+        await self._reopen_conflicting_terminal(c, row)
         if row['state'] not in ('sending','unknown','published_id_unknown'):
             return False
-        evidence=await c.fetch('SELECT payload,result_hash FROM sns_publish.results '
-            "WHERE request_id=$1 AND send_id=$2 AND plan_hash=$3 AND outcome='published' "
-            'ORDER BY happened_at,id LIMIT 2',row['id'],row['send_token'],row['plan_hash'])
+        evidence=await c.fetch('SELECT outcome,payload,result_hash FROM sns_publish.results '
+            'WHERE request_id=$1 AND send_id=$2 AND plan_hash=$3 '
+            "AND outcome IN ('published','already_published') "
+            "ORDER BY (outcome='published') DESC,happened_at,id LIMIT 2",
+            row['id'],row['send_token'],row['plan_hash'])
         if not evidence:
             return False
+        outcome = evidence[0]['outcome']
         plan=PreparedPublication.from_data(row['plan'])
         claim=SendClaim(plan,row['send_token'])
         media_ids=set()
         for result in evidence:
+            if result['outcome'] != outcome:
+                break  # A known media ID takes precedence over evidence without an ID.
             try:
                 body=json.loads(result['payload'])
                 require(fingerprint(body)==result['result_hash'],'INVALID_SAVED_PUBLICATION_RESULT')
                 receipt=PublishReceipt(**{**body,'send_id':UUID(body['send_id'])})
                 receipt.check_claim(claim)
-                require(receipt.outcome=='published','INVALID_SAVED_PUBLICATION_RESULT')
+                require(receipt.outcome==outcome,'INVALID_SAVED_PUBLICATION_RESULT')
                 media_ids.add(receipt.media_id)
             except PublicationError:
                 raise
             except Exception:
                 raise PublicationError('INVALID_SAVED_PUBLICATION_RESULT') from None
+        if outcome == 'already_published':
+            if row['state'] != 'published_id_unknown':
+                await c.execute("UPDATE sns_publish.requests SET state='published_id_unknown' WHERE id=$1", row['id'])
+            return True
         require(len(media_ids)==1,'PUBLICATION_RESULT_CONFLICT')
         await self._complete_locked(c,row,claim,next(iter(media_ids)))
         return True
@@ -338,9 +376,13 @@ class PublicationRepository:
             require(row['plan_hash'] == plan_hash, 'PUBLICATION_CLAIM_CONFLICT')
             if await self._recover_locked(c,row):
                 return
-            if row['state'] not in ('sending', 'unknown'):
+            # A lookup may have started before a negative publish receipt committed.
+            observed_published = status == 'PUBLISHED'
+            if row['state'] not in ('sending', 'unknown') and not (
+                observed_published and row['state'] in TERMINAL_PUBLICATION_ERRORS
+            ):
                 return
-            state = 'published_id_unknown' if status == 'PUBLISHED' else 'unknown'
+            state = 'published_id_unknown' if observed_published else 'unknown'
             await c.execute('UPDATE sns_publish.requests SET state=$2 WHERE id=$1', request_id, state)
 
 

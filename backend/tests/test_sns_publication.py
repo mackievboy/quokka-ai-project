@@ -128,19 +128,29 @@ class RecoveryIntegrityTests(unittest.IsolatedAsyncioTestCase):
         self.connection=AsyncMock()
 
     async def test_corrupt_or_cross_bound_evidence_never_completes(self):
-        for kind in ('hash','account','token'):
-            body=receipt(self.claim).data()
-            if kind=='account':body['account_id']='999'
-            if kind=='token':body['send_id']=str(uuid4())
-            sha='0'*64 if kind=='hash' else fingerprint(body)
-            self.connection.fetch.return_value=[dict(payload=json.dumps(body),result_hash=sha)]
-            with self.assertRaises(PublicationError):
-                await self.repository._recover_locked(self.connection,self.row)
+        for proof in (receipt(self.claim), receipt(self.claim, outcome='already_published',
+                                                   media_publish_sent=False, media_id=None)):
+            for kind in ('hash', 'account', 'token', 'outcome'):
+                with self.subTest(outcome=proof.outcome, kind=kind):
+                    body = proof.data()
+                    if kind == 'account':
+                        body['account_id'] = '999'
+                    if kind == 'token':
+                        body['send_id'] = str(uuid4())
+                    outcome = proof.outcome
+                    if kind == 'outcome':
+                        outcome = 'already_published' if outcome == 'published' else 'published'
+                    sha = '0'*64 if kind == 'hash' else fingerprint(body)
+                    self.connection.fetch.return_value = [dict(outcome=outcome, payload=json.dumps(body), result_hash=sha)]
+                    with self.assertRaises(PublicationError):
+                        await self.repository._recover_locked(self.connection, self.row)
         self.repository._complete_locked.assert_not_awaited()
+        self.connection.execute.assert_not_awaited()
 
     async def test_conflicting_media_ids_are_not_guessed(self):
         bodies=[receipt(self.claim).data(),receipt(self.claim,media_id='888').data()]
-        self.connection.fetch.return_value=[dict(payload=json.dumps(b),result_hash=fingerprint(b)) for b in bodies]
+        self.connection.fetch.return_value=[dict(outcome='published',payload=json.dumps(b),result_hash=fingerprint(b))
+                                            for b in bodies]
         with self.assertRaises(PublicationError) as caught:
             await self.repository._recover_locked(self.connection,self.row)
         self.assertEqual(caught.exception.code,'PUBLICATION_RESULT_CONFLICT')

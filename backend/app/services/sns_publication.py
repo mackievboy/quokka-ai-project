@@ -170,9 +170,26 @@ class SendClaim:
         require(type(self.plan) is PreparedPublication and isinstance(self.token, UUID))
 
     def authorization(self):
-        """Internal values only; field names are not a finalized wire contract."""
+        """Identifiers echoed by the v1 publish response."""
         return dict(account_id=self.plan.account_id, container_id=self.plan.container_id,
                     plan_hash=self.plan.sha256, send_id=str(self.token))
+
+
+V1_NOT_SENT_STATUS = {
+    'SERVICE_UNAVAILABLE': 503,
+    'ACCOUNT_MISMATCH': 409,
+    'PUBLISH_IN_PROGRESS': 409,
+    'CONTAINER_EXPIRED': 409,
+    'CONTAINER_NOT_READY': 409,
+    'META_REJECTED': 424,
+    'META_UNAVAILABLE': 424,
+}
+V1_META_REJECTIONS = {
+    'PUBLISH_LIMIT_REACHED': {(9, 2207042)},
+    'PUBLISH_REJECTED': {(4, 2207051), (25, 2207050), (9007, 2207027), (-2, 2207020)},
+}
+PUBLISH_CONFIGURATION_ERROR = 'SNS_PUBLISH_CONFIGURATION_ERROR'
+TERMINAL_PUBLICATION_ERRORS = ('not_sent', 'rejected')
 
 
 @dataclass(frozen=True, repr=False)
@@ -185,6 +202,10 @@ class PublishReceipt:
     outcome: str = 'published'
     media_publish_sent: bool = True
     error_code: str | None = None
+    http_status: int | None = None
+    meta_http_status: int | None = None
+    meta_code: int | None = None
+    meta_subcode: int | None = None
 
     def __post_init__(self):
         identifier(self.account_id)
@@ -208,6 +229,22 @@ class PublishReceipt:
             require(type(self.error_code) is str and re.fullmatch('[A-Z][A-Z0-9_]{0,79}', self.error_code))
         elif self.outcome != 'already_published':
             require(self.error_code is None)
+        self._validate_http_evidence()
+
+    def _validate_http_evidence(self):
+        if self.http_status is None:
+            require(self.meta_http_status is None and self.meta_code is None and self.meta_subcode is None)
+            return
+        require(type(self.http_status) is int)
+        require(self.meta_http_status is None or type(self.meta_http_status) is int
+                and 100 <= self.meta_http_status <= 599)
+        for value in (self.meta_code, self.meta_subcode):
+            require(value is None or type(value) is int and -(2**31) <= value < 2**31)
+        if self.outcome == 'not_sent':
+            require(self.http_status == V1_NOT_SENT_STATUS.get(self.error_code))
+        else:
+            require(self.outcome == 'rejected' and self.http_status == 424 and self.meta_http_status == 400
+                    and (self.meta_code, self.meta_subcode) in V1_META_REJECTIONS.get(self.error_code, ()))
 
     def check_claim(self, claim):
         self.__post_init__()
@@ -216,7 +253,12 @@ class PublishReceipt:
                 'PUBLICATION_RESULT_BINDING_MISMATCH')
 
     def data(self):
-        return {**asdict(self),'send_id':str(self.send_id)}
+        data = {**asdict(self), 'send_id': str(self.send_id)}
+        # Preserve the byte representation and fingerprint of existing receipts.
+        for name in ('http_status', 'meta_http_status', 'meta_code', 'meta_subcode'):
+            if data[name] is None:
+                del data[name]
+        return data
 
 
 @dataclass(frozen=True, repr=False)
@@ -275,9 +317,8 @@ class PublicationService:
                 receipt = await self.publisher.publish(claim)
             require(type(receipt) is PublishReceipt, 'INVALID_PUBLICATION_RESULT')
             receipt.check_claim(claim)
-            if receipt.outcome == 'rejected':
-                # No locally invented Meta code whitelist. Without the producer's
-                # reviewed classifier this is unknown, never a proven rejection.
+            if receipt.outcome == 'rejected' and (receipt.http_status is None or self.rejection_validator is not None):
+                # A non-v1 publisher still needs the caller's reviewed validator.
                 require(self.rejection_validator is not None, 'UNVERIFIED_PUBLICATION_REJECTION')
                 checked=self.rejection_validator(receipt)
                 if asyncio.iscoroutine(checked):
@@ -289,6 +330,11 @@ class PublicationService:
         except asyncio.CancelledError:
             await self._uncertain(claim)
             raise
+        except PublicationError as error:
+            await self._uncertain(claim)
+            if error.code == PUBLISH_CONFIGURATION_ERROR:
+                raise PublicationError(PUBLISH_CONFIGURATION_ERROR) from None
+            raise PublicationError('PUBLICATION_RESULT_UNKNOWN') from None
         except Exception:
             await self._uncertain(claim)
             raise PublicationError('PUBLICATION_RESULT_UNKNOWN') from None
@@ -296,16 +342,20 @@ class PublicationService:
 
     async def reconcile(self, request_id):
         saved = await self.repository.get(request_id)
-        if saved['state'] in ('sending','unknown','published_id_unknown'):
+        state = saved['state']
+        if state in ('sending', 'unknown', 'published_id_unknown', *TERMINAL_PUBLICATION_ERRORS):
             if await self.repository.recover(request_id):
                 return await self.repository.get(request_id)
+            if state in TERMINAL_PUBLICATION_ERRORS:
+                # Recovery may have found conflicting evidence committed by an earlier writer.
+                saved = await self.repository.get(request_id)
         if saved['state'] not in ('sending', 'unknown'):
             return saved
         plan = PreparedPublication.from_data(saved['plan'])
         require(plan.account_id in self.allowed_accounts,'PUBLICATION_ACCOUNT_FORBIDDEN')
         try:
             async with asyncio.timeout(self.timeout_seconds):
-                result = await self.publisher.lookup(plan)  # Same account/container, GET only.
+                result = await self.publisher.lookup(plan)  # Same account/container, read-only operation.
             require(type(result) is RemotePublication, 'INVALID_PUBLICATION_RESULT')
             result.__post_init__()
             require((result.account_id,result.container_id)==(plan.account_id,plan.container_id),

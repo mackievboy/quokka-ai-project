@@ -8,7 +8,9 @@ from uuid import uuid4
 import httpx
 
 from app.services.sns_http import SNSHTTPAdapter
-from app.services.sns_publication import PublicationError, SendClaim, PublicationService
+from app.services.sns_publication import (
+    PUBLISH_CONFIGURATION_ERROR, PublicationError, SendClaim, PublicationService,
+)
 from test_sns_publication import plan
 
 
@@ -123,6 +125,68 @@ class SNSHTTPTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(PublicationError):
                 await self.adapter(handler).publish(claim)
             self.assertEqual(len(calls),1)
+
+    async def test_v1_bound_error_statuses_are_recorded_without_private_text(self):
+        claim = SendClaim(plan(), uuid4())
+        cases = (
+            (503, 'SERVICE_UNAVAILABLE', False, None),
+            (409, 'ACCOUNT_MISMATCH', False, None),
+            (409, 'PUBLISH_IN_PROGRESS', False, None),
+            (409, 'CONTAINER_EXPIRED', False, None),
+            (409, 'CONTAINER_NOT_READY', False, None),
+            (424, 'META_REJECTED', False, {'http_status': 400, 'code': 17}),
+            (424, 'META_UNAVAILABLE', False, None),
+            (424, 'PUBLISH_LIMIT_REACHED', True, {'http_status': 400, 'code': 9, 'subcode': 2207042}),
+            *((424, 'PUBLISH_REJECTED', True, {'http_status': 400, 'code': code, 'subcode': subcode})
+              for code, subcode in ((4, 2207051), (25, 2207050), (9007, 2207027), (-2, 2207020))),
+        )
+        for status, code, sent, meta in cases:
+            with self.subTest(code=code, meta=meta):
+                error = {'code': code, 'message': 'PRIVATE', 'fields': []}
+                if meta is not None:
+                    error['meta'] = meta
+                payload = {**claim.authorization(), 'error': error, 'media_publish_sent': sent}
+                receipt = await self.adapter(lambda _: httpx.Response(status, json=payload)).publish(claim)
+                self.assertEqual(receipt.outcome, 'rejected' if sent else 'not_sent')
+                self.assertEqual((receipt.http_status, receipt.error_code), (status, code))
+                self.assertEqual(receipt.meta_code, meta.get('code') if meta else None)
+                self.assertNotIn('PRIVATE', json.dumps(receipt.data()))
+
+    async def test_v1_error_requires_exact_binding_status_boolean_and_meta_pair(self):
+        claim = SendClaim(plan(), uuid4())
+        detail = {'code': 'PUBLISH_REJECTED', 'message': 'fixture', 'fields': [],
+                  'meta': {'http_status': 400, 'code': 4, 'subcode': 2207051}}
+        bound = {**claim.authorization(), 'error': detail, 'media_publish_sent': True}
+        wrong_values = (
+            (409, bound), (424, {**bound, 'media_publish_sent': 1}),
+            (424, {**bound, 'media_publish_sent': False}), (424, {**bound, 'media_id': '999'}),
+            (424, {**bound, 'error': {**detail, 'fields': 'not a list'}}),
+            (424, {**bound, 'error': {**detail, 'meta': {'http_status': 400, 'code': 4}}}),
+            (424, {**bound, 'error': {**detail, 'meta': {**detail['meta'], 'http_status': 429}}}),
+            (424, {**bound, 'error': {**detail, 'meta': {**detail['meta'], 'subcode': 2207050}}}),
+            *((424, {**bound, key: 'wrong'}) for key in claim.authorization()),
+            *((424, {key: value for key, value in bound.items() if key != missing})
+              for missing in claim.authorization()),
+        )
+        for status, payload in wrong_values:
+            with self.subTest(status=status, payload=payload), self.assertRaises(PublicationError) as caught:
+                await self.adapter(lambda _: httpx.Response(status, json=payload)).publish(claim)
+            self.assertEqual(caught.exception.code, 'SNS_HTTP_RESULT_UNKNOWN')
+
+    async def test_unbound_v1_errors_remain_unknown_with_configuration_diagnostic(self):
+        claim = SendClaim(plan(), uuid4())
+        for status, code in ((400, 'INVALID_REQUEST'), (401, 'UNAUTHORIZED'), (503, 'SERVICE_UNAVAILABLE')):
+            with self.subTest(status=status):
+                repo = AsyncMock()
+                repo.claim.return_value = claim
+                payload = {'error': {'code': code, 'message': 'fixture', 'fields': []}, 'media_publish_sent': False}
+                adapter = self.adapter(lambda _: httpx.Response(status, json=payload))
+                service = PublicationService(repo, adapter, timeout_seconds=180, allowed_accounts=('123',))
+                with self.assertRaises(PublicationError) as caught:
+                    await service.send(claim.plan.request_id)
+                self.assertEqual(caught.exception.code, PUBLISH_CONFIGURATION_ERROR)
+                repo.uncertain.assert_awaited_once_with(claim)
+                repo.record_result.assert_not_awaited()
 
     async def test_short_credential_never_sends(self):
         transport = unittest.mock.Mock()

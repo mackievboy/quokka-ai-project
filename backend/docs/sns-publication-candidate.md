@@ -24,8 +24,8 @@ DB preparations.ended_at은 Backend 상태 전이를 기록한 시각이며 원�
 
 - `SendClaim.authorization()`은 저장된 계정·컨테이너·계획 해시·전송 token을 제공한다. 내부 `send_id`는 기존 DB `send_token`과 같다. publisher는 이제 plan만이 아니라 claim 전체를 받는다. 실제 wire 필드명·정규화는 공통 계약에서 정한다.
 - `PublishReceipt`는 모든 결과의 계정·컨테이너·send_id·plan_hash를 대조한다. 구조/바인딩 불일치·알 수 없는 응답·응답 유실은 기존 unknown 경로다. `RemotePublication`도 같은 계정/컨테이너를 확인한다.
-- 내부 per-call 결과는 published / already_published / uncertain / not_sent / rejected로 구분해 새 `sns_publish.results`에 추가 전용 저장한다. `media_publish_sent=false`는 이번 호출 한정이다. `get().last_call_result`로 증빙을 확인할 수 있다. 요청의 기존 상태 이름은 바꾸지 않았다. not_sent/rejected 이후에도 요청은 보수적으로 unknown에 남고 자동 재게시하지 않는다. 이를 공통 DTO의 새 상태로 해석하지 않는다.
-- rejected는 서버가 제공한 검토된 `rejection_validator`가 True로 확인해야 한다. 실제 Meta code/subcode 목록은 아직 없다. validator 미설정·부정·비동기 반환이면 unknown으로 처리한다. 가짜 code 목록을 만들거나 4xx 전체를 거절로 간주하지 않는다.
+- 내부 호출 결과는 `sns_publish.results`에 추가 전용으로 저장한다. `media_publish_sent=false`는 이번 호출에 한정하며, `get().last_call_result`로 증빙을 볼 수 있다. [v1 게시 오류 처리](sns-http-adapter.md#v1-게시-오류와-영속-상태)를 적용하면 확인된 최초 미전송·거절에 Backend 내부 종결 상태를 기록한다.
+- v1 HTTP 어댑터는 합의된 Meta code/subcode를 검증한다. 기존 검증기를 주입한 경우 그 검증도 적용하고, v1 증빙을 제공하지 않는 기존 publisher의 거절에는 검토된 `rejection_validator`가 계속 필요하다.
 - `PublicationService`는 서버의 `allowed_accounts` tuple을 필수로 받는다. 저장 전 계정을 검사하고, claim 시 제거된 계정은 기존 blocked/NOT_AUTHORIZED로 막으며 게시 직전에도 방어적으로 확인한다. 게시/대조 timeout의 설정 상한은 #74의 초기 검증값 180초다.
 - 제외 원인은 image_rejected만 허용한다. 확인된 사진 자체 문제의 분류는 LLM 소유 어댑터와 최종 승인 검증기가 담당한다. container_error/container_wait_timeout은 사진 제외로 성공 계획을 만들 수 없으며 준비 전체를 중단해야 한다.
 
