@@ -35,7 +35,28 @@ from app.security.business_crypto import (
     EncryptedBusinessNumber,
     generate_verification_ref,
     hash_verification_ref,
+    validate_key_version,
 )
+
+
+def normalize_hmac_key_policy(
+    active_hmac_key_version: str | None,
+    transition_hmac_key_versions: tuple[str, ...] | frozenset[str] | set[str] | list[str] = (),
+    *,
+    required: bool = False,
+) -> tuple[str | None, frozenset[str]]:
+    """Validate active & optional transition HMAC key versions (Fail-Closed on invalid config)."""
+    if isinstance(transition_hmac_key_versions, (str, bytes, bytearray)):
+        raise ValueError("transition_hmac_key_versions must be a collection of key version strings.")
+    if active_hmac_key_version is None:
+        if required:
+            raise ValueError("active_hmac_key_version is required.")
+        if tuple(transition_hmac_key_versions):
+            raise ValueError("transition_hmac_key_versions requires active_hmac_key_version.")
+        return None, frozenset()
+    active = validate_key_version(active_hmac_key_version)
+    transitions = frozenset(validate_key_version(v) for v in transition_hmac_key_versions)
+    return active, frozenset({active, *transitions})
 from app.security.jwt import JwtVerifier
 
 DEFAULT_PROOF_TTL_SECONDS = 900  # Candidate default: 15 minutes (subject to team/ops confirmation).
@@ -271,12 +292,19 @@ class InMemoryOwnerRegistrationStore:
         *,
         active_categories: set[str] | None = None,
         active_hmac_key_version: str | None = None,
+        transition_hmac_key_versions: tuple[str, ...] | frozenset[str] = (),
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ):
+        active_ver, allowed_vers = normalize_hmac_key_policy(
+            active_hmac_key_version,
+            transition_hmac_key_versions,
+            required=False,
+        )
         self.clock = clock
         self._lock = asyncio.Lock()
         self.active_categories: set[str] = set(active_categories or {"snack", "korean", "dessert", "beverage"})
-        self.active_hmac_key_version: str | None = active_hmac_key_version
+        self.active_hmac_key_version: str | None = active_ver
+        self.transition_hmac_key_versions: frozenset[str] = allowed_vers - ({active_ver} if active_ver else set())
         self.businesses: dict[UUID, BusinessRecord] = {}
         # Mirrors PRIMARY KEY (hmac_key_version, hmac_digest) on public.business_number_hmacs
         self.business_hmacs: dict[tuple[str, bytes], UUID] = {}
@@ -574,17 +602,31 @@ class InMemoryOwnerRegistrationStore:
                 proof = self.proofs_by_id[app.verification_proof_id]
                 now = self.clock()
 
-                # 1. Deduplicate or create canonical business record (supports dual-HMAC rotation).
+                # 1. Deduplicate or create canonical business record (supports dual-HMAC rotation
+                #    while NEVER re-persisting retired HMAC key versions after cutover).
                 hmac_candidates = [proof.primary_hmac]
                 if proof.secondary_hmac is not None:
                     hmac_candidates.append(proof.secondary_hmac)
-                if (
-                    self.active_hmac_key_version is not None
-                    and all(d.key_version != self.active_hmac_key_version for d in hmac_candidates)
-                ):
-                    # Fail closed if an unbackfilled retired-version proof arrives after key rotation cutover.
-                    raise OwnerRegistrationError("HMAC_KEY_VERSION_STALE")
-                ordered_hmacs = sorted(hmac_candidates, key=lambda d: d.key_version)
+                try:
+                    active_ver, allowed_vers = normalize_hmac_key_policy(
+                        self.active_hmac_key_version,
+                        self.transition_hmac_key_versions,
+                        required=False,
+                    )
+                except ValueError:
+                    raise OwnerRegistrationError("SERVICE_UNAVAILABLE") from None
+
+                if active_ver is not None:
+                    eligible = [d for d in hmac_candidates if d.key_version in allowed_vers]
+                    if not eligible or (
+                        not self.transition_hmac_key_versions
+                        and all(d.key_version != active_ver for d in eligible)
+                    ):
+                        # Fail closed if an unbackfilled retired-version proof arrives after key rotation cutover.
+                        raise OwnerRegistrationError("HMAC_KEY_VERSION_STALE")
+                    ordered_hmacs = sorted(eligible, key=lambda d: d.key_version)
+                else:
+                    ordered_hmacs = sorted(hmac_candidates, key=lambda d: d.key_version)
 
                 existing_business_id: UUID | None = None
                 for entry in ordered_hmacs:
@@ -842,10 +884,38 @@ class OwnerReviewService:
         authorizer: ReviewerAuthorizer,
         *,
         admin_policy_enabled: bool = False,
+        active_hmac_key_version: str | None = None,
     ):
+        repo_active = getattr(repository, "active_hmac_key_version", None)
+        if active_hmac_key_version is not None:
+            active_hmac_key_version = validate_key_version(active_hmac_key_version)
+            if repo_active is not None and repo_active != active_hmac_key_version:
+                raise ValueError("active_hmac_key_version does not match repository configuration.")
+        if admin_policy_enabled:
+            effective = active_hmac_key_version if active_hmac_key_version is not None else repo_active
+            if effective is None:
+                raise ValueError("active_hmac_key_version is required when admin_policy_enabled=True.")
+            validate_key_version(effective)
         self.repository = repository
         self.authorizer = authorizer
         self.admin_policy_enabled = admin_policy_enabled
+        self.active_hmac_key_version = active_hmac_key_version
+
+    def _require_valid_hmac_key_version(self) -> None:
+        repo_active = getattr(self.repository, "active_hmac_key_version", None)
+        effective = self.active_hmac_key_version if self.active_hmac_key_version is not None else repo_active
+        try:
+            if effective is None:
+                raise ValueError("Missing active_hmac_key_version.")
+            validate_key_version(effective)
+            if (
+                self.active_hmac_key_version is not None
+                and repo_active is not None
+                and repo_active != self.active_hmac_key_version
+            ):
+                raise ValueError("Mismatched active_hmac_key_version.")
+        except ValueError:
+            raise OwnerRegistrationError("SERVICE_UNAVAILABLE") from None
 
     async def _require_authorized_reviewer(self, principal: ReviewerPrincipal) -> UUID:
         if not self.admin_policy_enabled:
@@ -861,6 +931,7 @@ class OwnerReviewService:
         decision: OwnerReviewDecisionInput,
     ) -> OwnerReviewDecisionResult:
         reviewer_id = await self._require_authorized_reviewer(principal)
+        self._require_valid_hmac_key_version()
         return await self.repository.approve_application(reviewer_id, application_id, decision)
 
     async def reject(

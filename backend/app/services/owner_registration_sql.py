@@ -32,7 +32,7 @@ from app.security.business_crypto import (
     EncryptedBusinessNumber,
     hash_verification_ref,
 )
-from app.services.owner_registration import OwnerRegistrationError
+from app.services.owner_registration import OwnerRegistrationError, normalize_hmac_key_policy
 
 APP_COLUMNS = (
     "id,application_type,status,version,requested_store_name,requested_category_code,"
@@ -395,9 +395,22 @@ class SQLOwnerRegistrationRepository:
 class SQLOwnerReviewRepository:
     """Atomic review/approval/rejection/revocation repository using quokka_owner_reviewer_login."""
 
-    def __init__(self, database: ScopedRoleDatabase, *, active_hmac_key_version: str | None = None):
+    def __init__(
+        self,
+        database: ScopedRoleDatabase,
+        *,
+        active_hmac_key_version: str,
+        transition_hmac_key_versions: tuple[str, ...] | frozenset[str] = (),
+    ):
+        active_ver, allowed_vers = normalize_hmac_key_policy(
+            active_hmac_key_version,
+            transition_hmac_key_versions,
+            required=True,
+        )
+        assert active_ver is not None
         self.database = database
-        self.active_hmac_key_version = active_hmac_key_version
+        self.active_hmac_key_version: str = active_ver
+        self.transition_hmac_key_versions: frozenset[str] = allowed_vers - {active_ver}
 
     @staticmethod
     async def _membership_state(conn, store_id: UUID | None, user_id: UUID) -> tuple[bool, bool]:
@@ -468,14 +481,24 @@ class SQLOwnerReviewRepository:
             if proof is None:
                 raise OwnerRegistrationError("SERVICE_UNAVAILABLE")
 
-            # Deterministic sorted lock order across HMAC versions prevents deadlocks & orphan businesses
-            # during concurrent approvals AND during HMAC key rotation (v1 vs v1+v2).
-            digests = [(proof["hmac_key_version"], proof["business_number_hmac"])]
+            # Validate active/transition HMAC key policy fail-closed on every approval
+            # and filter out retired key versions so they are NEVER re-persisted.
+            try:
+                active_ver, allowed_vers = normalize_hmac_key_policy(
+                    self.active_hmac_key_version,
+                    self.transition_hmac_key_versions,
+                    required=True,
+                )
+            except ValueError:
+                raise OwnerRegistrationError("SERVICE_UNAVAILABLE") from None
+
+            raw_digests = [(proof["hmac_key_version"], proof["business_number_hmac"])]
             if proof["secondary_hmac_key_version"] is not None:
-                digests.append((proof["secondary_hmac_key_version"], proof["secondary_business_number_hmac"]))
-            if (
-                self.active_hmac_key_version is not None
-                and all(ver != self.active_hmac_key_version for ver, _ in digests)
+                raw_digests.append((proof["secondary_hmac_key_version"], proof["secondary_business_number_hmac"]))
+            digests = [(ver, dig) for ver, dig in raw_digests if ver in allowed_vers]
+            if not digests or (
+                not self.transition_hmac_key_versions
+                and all(ver != active_ver for ver, _ in digests)
             ):
                 # Fail closed: unbackfilled retired-version proof MUST NOT create a duplicate business.
                 raise OwnerRegistrationError("HMAC_KEY_VERSION_STALE")

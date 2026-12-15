@@ -84,7 +84,7 @@ class OwnerRegistrationEndToEndTests(unittest.IsolatedAsyncioTestCase):
         )
         self.addAsyncCleanup(self.http.aclose)
         self.verifier = JwtVerifier(SETTINGS, self.http)
-        self.store = InMemoryOwnerRegistrationStore(clock=self.clock)
+        self.store = InMemoryOwnerRegistrationStore(clock=self.clock, active_hmac_key_version="hmac-v1")
         self.crypto_v1 = BusinessCryptoBundle(
             BusinessNumberCipher("enc-v1", {"enc-v1": ENC_V1}),
             BusinessNumberHmac("hmac-v1", {"hmac-v1": HMAC_V1}),
@@ -349,6 +349,10 @@ class OwnerRegistrationEndToEndTests(unittest.IsolatedAsyncioTestCase):
                 },
             )
         ).json()["item"]["id"]
+
+        # Activate dual-key rotation window (active=hmac-v2, transition=hmac-v1) before concurrent approvals.
+        self.store.active_hmac_key_version = "hmac-v2"
+        self.store.transition_hmac_key_versions = frozenset({"hmac-v1"})
 
         # Approve both concurrently -> MUST yield EXACTLY ONE canonical business record & TWO private stores!
         principal = ReviewerPrincipal(reviewer_id=REVIEWER_1)
@@ -732,6 +736,10 @@ class OwnerRegistrationEndToEndTests(unittest.IsolatedAsyncioTestCase):
             sql_no_comments,
         )
         self.assertIn("CONSTRAINT TRIGGER require_owner_application_audit_event", sql_no_comments)
+        # Final check 1: DB trigger must bind approved business to proof HMAC, store to business_stores, and existing_store_access to target_store_id.
+        self.assertIn("Approved business must match application verification proof HMAC", sql_no_comments)
+        self.assertIn("Approved store must be actively linked to approved business", sql_no_comments)
+        self.assertIn("Existing-store approval must match requested target_store_id", sql_no_comments)
 
     async def test_p1_delayed_approval_after_hmac_v1_retirement_never_creates_duplicate_business(self):
         # 1. App 1 (v1) submitted and approved -> canonical business B1 created under hmac-v1.
@@ -806,6 +814,63 @@ class OwnerRegistrationEndToEndTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.store.businesses), 1)
         self.assertEqual(approved2.business_id, approved1.business_id)
         self.assertNotEqual(approved2.store_id, approved1.store_id)
+        # Final check 3: Retired hmac-v1 digest MUST NOT be re-persisted into business_number_hmacs after delayed approval!
+        self.assertEqual([k for k in self.store.business_hmacs if k[0] == "hmac-v1"], [])
+
+    async def test_final_check2_active_hmac_key_version_fail_closed_on_runtime_activation(self):
+        # Missing or invalid active_hmac_key_version MUST fail closed when activating OwnerReviewService or SQLOwnerReviewRepository!
+        unconfigured_store = InMemoryOwnerRegistrationStore(clock=self.clock)
+        with self.assertRaises(ValueError):
+            OwnerReviewService(unconfigured_store, self.authorizer, admin_policy_enabled=True)
+        for bad_version in ("", "   ", "hmac v2", "hmac;v2", "v" * 33, 123):
+            with self.assertRaises(ValueError):
+                InMemoryOwnerRegistrationStore(clock=self.clock, active_hmac_key_version=bad_version)  # type: ignore[arg-type]
+            with self.assertRaises(ValueError):
+                OwnerReviewService(
+                    self.store,
+                    self.authorizer,
+                    admin_policy_enabled=True,
+                    active_hmac_key_version=bad_version,  # type: ignore[arg-type]
+                )
+        # Mismatched service vs repository active_hmac_key_version fails closed.
+        with self.assertRaises(ValueError):
+            OwnerReviewService(
+                self.store,
+                self.authorizer,
+                admin_policy_enabled=True,
+                active_hmac_key_version="hmac-v99",
+            )
+        # SQLOwnerReviewRepository also rejects missing/invalid active_hmac_key_version at init.
+        from app.services.owner_registration_sql import SQLOwnerReviewRepository
+        dummy_db = ScopedRoleDatabase(AsyncMock(), "quokka_owner_reviewer_login", timeout=1.0)
+        for bad_version in (None, "", "  ", "hmac v2", 123):
+            with self.assertRaises(ValueError):
+                SQLOwnerReviewRepository(dummy_db, active_hmac_key_version=bad_version)  # type: ignore[arg-type]
+        # Post-init mutation to invalid/missing active_hmac_key_version fails closed at runtime (SERVICE_UNAVAILABLE).
+        ref = await self._issue_ref(USER_A, SYNTHETIC_BN)
+        app_id = UUID(
+            (
+                await self.client.post(
+                    "/owner/applications",
+                    headers={**self._auth_header(USER_A), "idempotency-key": "fc2-runtime-mut-1"},
+                    json={
+                        "verification_ref": ref,
+                        "store_name": "런타임실패닫힘 트럭",
+                        "category_code": "snack",
+                        "operating_area": "서울",
+                    },
+                )
+            ).json()["item"]["id"]
+        )
+        self.store.active_hmac_key_version = None
+        with self.assertRaises(OwnerRegistrationError) as err:
+            await self.review_enabled.approve(
+                ReviewerPrincipal(REVIEWER_1),
+                app_id,
+                OwnerReviewDecisionInput(decision_idempotency_key="fc2-decision-0001", owner_identity_verified=True),
+            )
+        self.assertEqual(err.exception.code, "SERVICE_UNAVAILABLE")
+        self.store.active_hmac_key_version = "hmac-v1"
 
     async def test_p1_concurrent_identical_idempotent_submissions_and_conflict(self):
         ref = await self._issue_ref(USER_A, SYNTHETIC_BN)

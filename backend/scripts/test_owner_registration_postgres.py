@@ -137,7 +137,19 @@ async def run(port: int, password: str, certificate):
         # 4. Issue proof (v1) + concurrent verification_ref consumption + idempotent replay + cross-user isolation.
         verif_store = SQLVerificationProofStore(ScopedRoleDatabase(verif_pool, "quokka_verification_api_login"))
         reg_repo = SQLOwnerRegistrationRepository(ScopedRoleDatabase(reg_pool, "quokka_owner_registration_api_login"))
-        rev_repo = SQLOwnerReviewRepository(ScopedRoleDatabase(rev_pool, "quokka_owner_reviewer_login"))
+        # Final check 2: SQLOwnerReviewRepository MUST fail closed on missing or malformed active_hmac_key_version.
+        rev_db = ScopedRoleDatabase(rev_pool, "quokka_owner_reviewer_login")
+        for bad_ver in (None, "", "   ", "hmac v2", "v" * 33):
+            try:
+                SQLOwnerReviewRepository(rev_db, active_hmac_key_version=bad_ver)  # type: ignore[arg-type]
+                raise AssertionError(f"Invalid active_hmac_key_version was accepted: {bad_ver!r}")
+            except ValueError:
+                pass
+        rev_repo = SQLOwnerReviewRepository(
+            rev_db,
+            active_hmac_key_version="hmac-v2",
+            transition_hmac_key_versions=("hmac-v1",),
+        )
 
         crypto_v1 = BusinessCryptoBundle(
             BusinessNumberCipher("enc-v1", {"enc-v1": ENC_V1}),
@@ -379,7 +391,25 @@ async def run(port: int, password: str, certificate):
         assert r3.store_id not in {r1.store_id, r2.store_id}
         assert await admin.fetchval("SELECT count(*) FROM public.businesses") == 1
         assert await admin.fetchval("SELECT count(*) FROM public.business_stores WHERE business_id=$1", UUID(r1.business_id)) == 3
-        print("PASS: delayed approval after hmac-v1 retirement fails closed before backfill and deduplicates to 1 business after backfill", flush=True)
+        # Final check 3: Retired hmac-v1 digest MUST NOT be re-persisted into public.business_number_hmacs!
+        retired_v1_rows = await admin.fetchval(
+            "SELECT count(*) FROM public.business_number_hmacs WHERE hmac_key_version = 'hmac-v1'"
+        )
+        assert retired_v1_rows == 0, f"Retired hmac-v1 digest was re-persisted: {retired_v1_rows}"
+        # Final check 2 (runtime mutation): mutating active_hmac_key_version to invalid value fails closed (SERVICE_UNAVAILABLE).
+        rev_repo_v2.active_hmac_key_version = ""
+        try:
+            await rev_repo_v2.approve_application(
+                REVIEWER,
+                UUID(oracle_nonexistent.id),
+                OwnerReviewDecisionInput(decision_idempotency_key="pg-bad-active-ver1", owner_identity_verified=True),
+            )
+            raise AssertionError("Corrupted active_hmac_key_version should have failed closed")
+        except OwnerRegistrationError as err:
+            assert err.code == "SERVICE_UNAVAILABLE"
+        finally:
+            rev_repo_v2.active_hmac_key_version = "hmac-v2"
+        print("PASS: delayed approval after hmac-v1 retirement fails closed before backfill, deduplicates to 1 business, and persists 0 retired hmac-v1 rows", flush=True)
 
         # 7. P0: Reviewer direct-SQL bypass prevention (arbitrary grant, self-grant, revocation bypass, missing audit, public store, self-approval)!
         async with rev_pool.acquire() as conn:
@@ -411,16 +441,21 @@ async def run(port: int, password: str, certificate):
                 USER_B,
                 UUID(oracle_nonexistent.id),
             )
-            # (d) Cannot approve an application WITHOUT matching owner_application_events audit row (deferred constraint trigger fails at COMMIT!)
-            await denied_as_reviewer(
-                "UPDATE public.owner_applications "
-                "SET status='approved', version=1, business_id=$1, approved_store_id=$2, "
-                "reviewed_by=$3, reviewed_at=CURRENT_TIMESTAMP WHERE id=$4",
-                UUID(r1.business_id),
-                UUID(r1.store_id),
-                REVIEWER,
-                UUID(oracle_nonexistent.id),
-            )
+            # (d) Cannot commit a decision WITHOUT matching owner_application_events audit row (deferred constraint trigger fails at COMMIT!)
+            try:
+                async with conn.transaction():
+                    await conn.execute("SET TRANSACTION READ WRITE")
+                    await conn.fetchval("SELECT set_config('quokka.user_id', $1, true)", str(REVIEWER))
+                    await conn.execute(
+                        "UPDATE public.owner_applications "
+                        "SET status='rejected', version=1, safe_reason_code='NO_AUDIT_TEST', "
+                        "reviewed_by=$1, reviewed_at=CURRENT_TIMESTAMP WHERE id=$2",
+                        REVIEWER,
+                        UUID(oracle_nonexistent.id),
+                    )
+                raise AssertionError("Decision without audit event committed!")
+            except asyncpg.PostgresError as err:
+                assert "matching audit event" in str(err), f"Unexpected error: {err}"
             # (e) Cannot grant store_memberships arbitrarily without an approved application for (store_id, user_id)!
             await denied_as_reviewer(
                 "INSERT INTO public.store_memberships(store_id, user_id) VALUES($1, $2)",
@@ -443,6 +478,111 @@ async def run(port: int, password: str, certificate):
                 UUID(r1.business_id),
                 USER_B,
             )
+            # (g) Final check 1A: Even if direct-SQL reviewer writes BOTH approval + matching audit event,
+            #     attaching an application (USER_B, SYNTHETIC_BN_2) to an UNRELATED business/store (B1/S1) MUST be blocked!
+            try:
+                async with conn.transaction():
+                    await conn.execute("SET TRANSACTION READ WRITE")
+                    await conn.fetchval("SELECT set_config('quokka.user_id', $1, true)", str(REVIEWER))
+                    await conn.execute(
+                        "UPDATE public.owner_applications "
+                        "SET status='approved', version=1, business_id=$1, approved_store_id=$2, "
+                        "reviewed_by=$3, reviewed_at=CURRENT_TIMESTAMP WHERE id=$4",
+                        UUID(r1.business_id),
+                        UUID(r1.store_id),
+                        REVIEWER,
+                        UUID(oracle_existing_foreign.id),
+                    )
+                    await conn.execute(
+                        "INSERT INTO public.owner_application_events "
+                        "(application_id, version, previous_status, status, actor_type, actor_id, action) "
+                        "VALUES ($1, 1, 'submitted', 'approved', 'reviewer', $2, 'approved')",
+                        UUID(oracle_existing_foreign.id),
+                        REVIEWER,
+                    )
+                    await conn.execute(
+                        "INSERT INTO public.business_memberships(business_id, user_id, role) VALUES($1, $2, 'owner')",
+                        UUID(r1.business_id),
+                        USER_B,
+                    )
+                    await conn.execute(
+                        "INSERT INTO public.store_memberships(store_id, user_id) VALUES($1, $2)",
+                        UUID(r1.store_id),
+                        USER_B,
+                    )
+                raise AssertionError("Direct-SQL reviewer granted membership on unrelated business!")
+            except asyncpg.PostgresError as err:
+                assert "verification proof HMAC" in str(err), f"Unexpected error: {err}"
+
+            # (h) Final check 1B & 1C: Even with matching business (B1), direct-SQL reviewer CANNOT bind an unrelated store
+            #     (not linked to B1 in business_stores) OR deviate from target_store_id on existing_store_access!
+            ref_fc1, _ = await issuer_v2.issue(USER_A, SYNTHETIC_BN, "active")
+            app_fc1, _ = await reg_repo.submit_application(
+                USER_A,
+                "pg-fc1-target-check-1",
+                OwnerApplicationCreate(
+                    verification_ref=ref_fc1,
+                    application_type="existing_store_access",
+                    target_store_id=r1.store_id,
+                    store_name="대상매장 검증",
+                    category_code="fixture-food",
+                    operating_area="서울광장",
+                ),
+            )
+            unrelated_fixture_store = await admin.fetchval(
+                "SELECT id FROM public.stores WHERE id NOT IN ($1, $2, $3) LIMIT 1",
+                UUID(r1.store_id),
+                UUID(r2.store_id),
+                UUID(r3.store_id),
+            )
+            assert unrelated_fixture_store is not None
+            try:
+                async with conn.transaction():
+                    await conn.execute("SET TRANSACTION READ WRITE")
+                    await conn.fetchval("SELECT set_config('quokka.user_id', $1, true)", str(REVIEWER))
+                    await conn.execute(
+                        "UPDATE public.owner_applications "
+                        "SET status='approved', version=1, business_id=$1, approved_store_id=$2, "
+                        "reviewed_by=$3, reviewed_at=CURRENT_TIMESTAMP WHERE id=$4",
+                        UUID(r1.business_id),
+                        unrelated_fixture_store,
+                        REVIEWER,
+                        UUID(app_fc1.id),
+                    )
+                    await conn.execute(
+                        "INSERT INTO public.owner_application_events "
+                        "(application_id, version, previous_status, status, actor_type, actor_id, action) "
+                        "VALUES ($1, 1, 'submitted', 'approved', 'reviewer', $2, 'approved')",
+                        UUID(app_fc1.id),
+                        REVIEWER,
+                    )
+                raise AssertionError("Direct-SQL reviewer attached unrelated store to approved business!")
+            except asyncpg.PostgresError as err:
+                assert "actively linked to approved business" in str(err), f"Unexpected error: {err}"
+
+            try:
+                async with conn.transaction():
+                    await conn.execute("SET TRANSACTION READ WRITE")
+                    await conn.fetchval("SELECT set_config('quokka.user_id', $1, true)", str(REVIEWER))
+                    await conn.execute(
+                        "UPDATE public.owner_applications "
+                        "SET status='approved', version=1, business_id=$1, approved_store_id=$2, "
+                        "reviewed_by=$3, reviewed_at=CURRENT_TIMESTAMP WHERE id=$4",
+                        UUID(r1.business_id),
+                        UUID(r2.store_id),
+                        REVIEWER,
+                        UUID(app_fc1.id),
+                    )
+                    await conn.execute(
+                        "INSERT INTO public.owner_application_events "
+                        "(application_id, version, previous_status, status, actor_type, actor_id, action) "
+                        "VALUES ($1, 1, 'submitted', 'approved', 'reviewer', $2, 'approved')",
+                        UUID(app_fc1.id),
+                        REVIEWER,
+                    )
+                raise AssertionError("Direct-SQL reviewer approved different store than requested target_store_id!")
+            except asyncpg.PostgresError as err:
+                assert "requested target_store_id" in str(err), f"Unexpected error: {err}"
         # Reject oracle_nonexistent cleanly & confirm rejected -> approved is blocked.
         rej = await rev_repo.reject_application(
             REVIEWER,
@@ -459,7 +599,7 @@ async def run(port: int, password: str, certificate):
             raise AssertionError("Rejected application transitioned to approved")
         except OwnerRegistrationError as err:
             assert err.code == "INVALID_STATE_TRANSITION"
-        print("PASS: P0 reviewer direct-SQL bypasses (arbitrary/self membership grant, missing audit event, public store, self-approval) blocked", flush=True)
+        print("PASS: P0 reviewer direct-SQL bypasses (unrelated business/store/target_store_id, arbitrary/self membership grant, missing audit event, public store, self-approval) blocked", flush=True)
 
         # 8. Real signed-JWT HTTP owner API reflects membership grant, IMMEDIATELY blocks after revocation,
         #    revoked membership CANNOT be resurrected via direct SQL UPDATE OR approval idempotent replay!
@@ -526,7 +666,7 @@ async def run(port: int, password: str, certificate):
         single_reg_repo = SQLOwnerRegistrationRepository(ScopedRoleDatabase(single_reg_pool, "quokka_owner_registration_api_login"))
         list_a, _ = await single_reg_repo.list_applications(USER_A)
         list_b, _ = await single_reg_repo.list_applications(USER_B)
-        assert len(list_a) == 3 and all(a.id in {app1.id, app2.id, idem_app.id} for a in list_a)
+        assert len(list_a) == 4 and all(a.id in {app1.id, app2.id, idem_app.id, app_fc1.id} for a in list_a)
         assert len(list_b) == 2 and all(b.id in {oracle_nonexistent.id, oracle_existing_foreign.id} for b in list_b)
         assert set(a.id for a in list_a).isdisjoint(set(b.id for b in list_b))
         print("PASS: single-connection pool reuse maintains strict transaction-local actor isolation under FORCE RLS", flush=True)

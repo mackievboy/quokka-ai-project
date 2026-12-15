@@ -22,15 +22,16 @@
    - `DELETE` 차단(이력 보존).
    - `INSERT` 시 `status = 'submitted'`, `version = 0` 강제.
    - `UPDATE` 시 불변 신청 입력(`applicant_user_id`, `verification_proof_id`, `idempotency_key`, `request_hash`, `application_type`, `requested_*`) 변경 차단, `version = OLD.version + 1` 강제, 허용 전이(`submitted -> under_review|approved|rejected|withdrawn`, `under_review -> approved|rejected|withdrawn`)만 허용(`rejected -> approved` 및 `approved -> approved` 중복 승인 차단).
+   - `NEW.status = 'approved'` 시: (a) `NEW.business_id`가 신청의 `verification_proof_id` HMAC(`business_number_hmac` 또는 `secondary_business_number_hmac`, `user_id = applicant_user_id`, `verified_state = 'active'`)과 `business_number_hmacs`에서 일치할 것, (b) `NEW.approved_store_id`가 `business_stores(unlinked_at IS NULL)` 및 `stores(deleted_at IS NULL)`로 `NEW.business_id`에 활성 연결되어 있을 것, (c) `existing_store_access`인 경우 `NEW.approved_store_id = OLD.target_store_id`일 것을 DB 계층에서 강제한다.
 2. `quokka_require_owner_application_audit()` (`DEFERRABLE INITIALLY DEFERRED` 제약 트리거):
    - `owner_applications`가 `approved`/`rejected`로 전이될 때 동일 트랜잭션 커밋 시점에 일치하는 `owner_application_events` 감사 레코드(`actor_type='reviewer'`, `actor_id=reviewed_by`)가 없으면 커밋을 거부한다.
 3. `quokka_keep_owner_application_event()`:
    - `owner_application_events`의 `UPDATE`/`DELETE`를 무조건 차단(append-only 감사 이력).
 4. `quokka_guard_verification_proof()`:
    - `DELETE` 차단, 이미 소비된 증빙의 재소비·수정 차단(단, 오프라인 HMAC 키 회전 백필의 `secondary_*` 1회 보완만 소비 상태 무변경 조건으로 허용).
-5. 심사자 멤버십 RLS 신뢰 경계:
-   - `reviewer_store_memberships_insert` / `reviewer_business_memberships_insert`: `user_id <> quokka_actor_id()` 및 해당 심사자가 승인한 `owner_applications(status='approved')` 존재 필수(임의 부여·자가 부여 차단).
-   - `reviewer_store_memberships_update` / `reviewer_business_memberships_update`: `USING (revoked_at IS NULL) WITH CHECK (revoked_at IS NOT NULL)`로 회수 전용 제한(회수된 권한 부활 차단).
+5. 심사자 신뢰 경계 (DB 강제 vs 신뢰된 심사자 서비스):
+   - **DB 계층 강제**: 증빙↔사업자 HMAC 일치, 사업자↔매장 활성 연결, `existing_store_access`의 `target_store_id` 일치, `reviewer_store_memberships_insert`/`reviewer_business_memberships_insert`의 승인 신청 존재 및 비자가(`user_id <> quokka_actor_id()`) 검증, `UPDATE` 회수 전용(`USING (revoked_at IS NULL) WITH CHECK (revoked_at IS NOT NULL)`), 커밋 시 감사 이력 필수.
+   - **신뢰된 심사자 서비스 전용**: 관리자 신원·권한 검증 및 `quokka.user_id` 설정, 실제 사업주 확인(`owner_identity_verified`), `active_hmac_key_version` Fail-Closed 검증 및 폐기 키 버전 `business_number_hmacs` 재저장 차단. 따라서 `quokka_owner_reviewer_login`은 신뢰된 심사자 서비스 외 직접 SQL 노출을 금지한다.
 
 ## 3. 롤백 및 적용 전 검증 절차
 

@@ -152,11 +152,23 @@ erDiagram
   - **관리자 인증 정책 확정 전까지 HTTP 라우터 미활성화** (`admin_policy_enabled=False` 기본 차단).
   - `ReviewerAuthorizer`로 서버 측 승인자 신원·권한 검증(신청자 자가 승인 차단, 위조된 승인자 ID 차단).
   - 승인 시 `businesses` + `business_number_hmacs` + `stores`(신규 `is_public=false, is_public_eligible=false`) + `business_stores` + `owner_applications(approved)` + `business_memberships` + `store_memberships`(`ON CONFLICT DO NOTHING`) + `owner_application_events`를 **단일 트랜잭션으로 원자 커밋**.
-  - **심사자 직접 SQL 신뢰 경계**:
-    - `quokka_owner_reviewer`의 `store_memberships`/`business_memberships` `INSERT` RLS는 `user_id <> quokka_actor_id()` 및 동일 심사자가 승인한 `owner_applications(status='approved')` 존재를 강제하여 미승인 임의 부여·자가 권한 부여를 DB 계층에서 차단한다.
-    - `UPDATE` RLS는 `USING (revoked_at IS NULL) WITH CHECK (revoked_at IS NOT NULL)`로 회수만 허용하고 회수된 권한의 복구(`revoked_at = NULL`)를 DB 계층에서 차단한다.
-    - `DEFERRABLE INITIALLY DEFERRED` 제약 트리거(`require_owner_application_audit_event`)가 승인/반려 커밋 시 대응하는 `owner_application_events` 존재를 강제한다.
+  - **심사자 신뢰 경계 (DB 계층 vs 신뢰된 심사자 서비스)**:
+    - **DB 계층(`quokka_guard_owner_application` + `require_owner_application_audit_event` + FORCE RLS) 강제 보장**:
+      1. 승인 대상 `business_id`는 반드시 해당 신청의 `verification_proof_id`가 가진 `business_number_hmac` 또는 `secondary_business_number_hmac`과 `public.business_number_hmacs`에서 일치해야 한다(`user_id = applicant_user_id`, `verified_state = 'active'`). 증빙과 무관한 타 사업자 연결을 DB 트리거로 원천 차단한다.
+      2. 승인 대상 `approved_store_id`는 반드시 승인된 `business_id`에 `public.business_stores(unlinked_at IS NULL)` 및 `public.stores(deleted_at IS NULL)`로 활성 연결된 매장이어야 한다.
+      3. `existing_store_access` 신청은 `approved_store_id = OLD.target_store_id` 일치를 DB 트리거로 강제한다.
+      4. `store_memberships`/`business_memberships` `INSERT` RLS는 `user_id <> quokka_actor_id()` 및 동일 심사자가 승인한 `owner_applications(status='approved')` 존재를 강제하며, `UPDATE` RLS는 회수 전용(`USING (revoked_at IS NULL) WITH CHECK (revoked_at IS NOT NULL)`)으로 복구(`revoked_at = NULL`)를 차단한다.
+      5. `DEFERRABLE INITIALLY DEFERRED` 제약 트리거(`require_owner_application_audit_event`)가 `approved`/`rejected` 커밋 시 동일 트랜잭션 내 대응 `owner_application_events` 존재를 강제한다.
+    - **신뢰된 심사자 서비스(`OwnerReviewService` + `SQLOwnerReviewRepository`) 전용 보장 (직접 SQL로 대체 불가)**:
+      1. 관리자 신원 인증·권한 정책(`admin_policy_enabled`, `ReviewerAuthorizer`) 및 서버 검증된 심사자 ID로만 트랜잭션 로컬 `quokka.user_id` 설정.
+      2. 국세청 진위확인과 별도인 실제 사업주 확인 여부(`owner_identity_verified=True`) 검증.
+      3. `active_hmac_key_version`(및 회전 전환기 `transition_hmac_key_versions`) Fail-Closed 검증과 폐기된 HMAC 키 버전의 `business_number_hmacs` 재저장 차단.
+    - 따라서 `quokka_owner_reviewer_login` DB 자격증명은 **신뢰된 서버 측 심사 서비스 전용**이며, 클라이언트·신청자·임의 Ad-hoc SQL 콘솔에 노출하지 않는다.
     - 승인 후 권한이 회수된 상태에서 동일 `decision_idempotency_key`로 재실행하면 권한을 부활시키지 않고 `replayed=true, membership_granted=false, membership_active=false, membership_revoked=true`를 반환한다.
+  - **HMAC 키 회전 및 폐기 정책 정합성**:
+    - `SQLOwnerReviewRepository`와 `OwnerReviewService(admin_policy_enabled=True)`는 유효한 `active_hmac_key_version`이 누락되거나 잘못된 경우 초기화 시점(`ValueError`) 및 런타임(`SERVICE_UNAVAILABLE`) 모두 **Fail-Closed**로 차단한다.
+    - 이중 키 회전 기간에만 `transition_hmac_key_versions`에 구버전을 명시해 동시 중복 방지를 유지하고, 구버전 폐기(cutover) 시 `transition_hmac_key_versions=()`로 전환한다.
+    - 폐기 이후에는 백필된 구버전 증빙을 지연 승인하더라도 **폐기된 키 버전의 다이제스트를 `public.business_number_hmacs`에 다시 저장하지 않는다**.
 
 ---
 
@@ -269,3 +281,22 @@ docker run --rm --name quokka-pg-isolated \
 # 2) test_owner_registration_postgres.py의 run() 시나리오를 127.0.0.1:55432 대상으로 실행
 docker stop quokka-pg-isolated
 ```
+
+---
+
+## 10. Backend · Infra 담당자 인계 체크리스트 (개발 동결 기준)
+
+### Backend 담당자 (`@jins091125-gif`) 확인·결정 사항
+1. **관리자 인증 및 심사자 정책 확정**: `ReviewerAuthorizer` 실제 구현(운영 admin 인증·권한 출처)과 실제 사업주 확인 증빙 기준(`owner_identity_verified`) 확정 전까지 `admin_policy_enabled=False` 및 관리자 HTTP 라우터 비활성 유지.
+2. **런타임 활성화 조건**:
+   - `OwnerReviewService(admin_policy_enabled=True)` 및 `SQLOwnerReviewRepository` 활성화 시 `active_hmac_key_version` 필수 주입(누락·형식 오류·런타임 불일치 시 Fail-Closed).
+   - `VerificationRuntime(proof_issuer=...)` 활성화 전 Frontend `businessVerification.ts` `exactKeys` 파서 선배포(8절) 일정 조율.
+3. **공통 계약 문서 반영**: 합의 확정 후 `docs/API_SPEC.md`, `docs/ERD.md`, `docs/SECURITY.md`, `shared/contracts/` 정식 반영.
+4. **보관·파기 정책**: `business_verification_proofs` 및 반려/철회 신청 보관 기간·파기 배치 정책 확정.
+
+### Infra 담당자 (`@seolwoom`) 확인·결정 사항
+1. **DB 역할 및 자격증명 분리**: Migration `202612150002` 적용 승인 시 3개 최소 권한 로그인 역할(`quokka_verification_api_login`, `quokka_owner_registration_api_login`, `quokka_owner_reviewer_login`, 전원 `NOBYPASSRLS`, `default_transaction_read_only=on`)에 서로 다른 고엔트로피 SCRAM-SHA-256 비밀번호를 Secret Manager/KMS로 분리 공급. 특히 `quokka_owner_reviewer_login`은 신뢰된 심사자 서비스 전용으로 격리하고 Ad-hoc SQL 접속 차단.
+2. **암호화 키·HMAC 키 분리 및 회전 절차**:
+   - `ENC_KEYS`(AES-256-GCM 32B)와 `HMAC_KEYS`(HMAC-SHA256 32B)는 반드시 서로 다른 바이트의 분리 Secret으로 공급.
+   - 회전 시: (a) 이중 키 기간(`active=v2`, `transition=(v1,)`), (b) 기존 `businesses` 및 미심사 `business_verification_proofs`의 `v2` 백필 완료 게이트 모두 `0` 확인, (c) `transition=()` cutover 후 `business_number_hmacs`에서 `v1` 삭제 및 구버전 키 폐기(지연 승인 시 `v1` 재저장 0건 검증 완료).
+3. **CI 및 공유 DB 적용**: 전용 격리 PostgreSQL 18 CI(`.github/workflows/owner-registration-candidate-ci.yml`) 통과 결과 검토 후, 팀 합의 시점에만 공유 DB Migration 적용 진행.

@@ -31,10 +31,13 @@ class BusinessCryptoError(RuntimeError):
     """Safe cryptographic failure that never carries secret keys or plaintext PII."""
 
 
-def _validate_key_version(version: str) -> str:
+def validate_key_version(version: str) -> str:
     if not isinstance(version, str) or KEY_VERSION_PATTERN.fullmatch(version) is None:
         raise ValueError("Invalid cryptographic key version.")
     return version
+
+
+_validate_key_version = validate_key_version
 
 
 def _validate_key_bytes(key: bytes, name: str) -> bytes:

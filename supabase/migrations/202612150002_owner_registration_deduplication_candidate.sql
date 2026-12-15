@@ -459,6 +459,43 @@ BEGIN
     IF NEW.status = 'approved' AND (NEW.business_id IS NULL OR NEW.approved_store_id IS NULL) THEN
         RAISE EXCEPTION 'Approved application requires business and store links';
     END IF;
+    IF NEW.status = 'approved' THEN
+        IF NOT EXISTS (
+            SELECT 1
+            FROM public.business_verification_proofs p
+            JOIN public.business_number_hmacs h
+              ON h.business_id = NEW.business_id
+             AND (
+                 (h.hmac_key_version = p.hmac_key_version AND h.hmac_digest = p.business_number_hmac)
+                 OR (
+                     p.secondary_hmac_key_version IS NOT NULL
+                     AND p.secondary_business_number_hmac IS NOT NULL
+                     AND h.hmac_key_version = p.secondary_hmac_key_version
+                     AND h.hmac_digest = p.secondary_business_number_hmac
+                 )
+             )
+            WHERE p.id = OLD.verification_proof_id
+              AND p.user_id = OLD.applicant_user_id
+              AND p.verified_state = 'active'
+        ) THEN
+            RAISE EXCEPTION 'Approved business must match application verification proof HMAC';
+        END IF;
+        IF NOT EXISTS (
+            SELECT 1
+            FROM public.business_stores bs
+            JOIN public.stores s ON s.id = bs.store_id
+            WHERE bs.business_id = NEW.business_id
+              AND bs.store_id = NEW.approved_store_id
+              AND bs.unlinked_at IS NULL
+              AND s.deleted_at IS NULL
+        ) THEN
+            RAISE EXCEPTION 'Approved store must be actively linked to approved business';
+        END IF;
+        IF OLD.application_type = 'existing_store_access'
+           AND NEW.approved_store_id IS DISTINCT FROM OLD.target_store_id THEN
+            RAISE EXCEPTION 'Existing-store approval must match requested target_store_id';
+        END IF;
+    END IF;
     IF NEW.status = 'rejected' AND NEW.approved_store_id IS NOT NULL THEN
         RAISE EXCEPTION 'Rejected application cannot link an approved store';
     END IF;
