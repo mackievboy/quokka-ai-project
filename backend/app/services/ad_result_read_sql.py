@@ -64,15 +64,21 @@ async def read_owner_status(connection, actor, store_id, job_id, *, include_admi
     confirmed = None
     if confirmed_revision is not None:
         saved = await connection.fetchrow('''
-            SELECT post_response #>> '{content,instagram_caption}' AS instagram_caption,
-                   post_response #>> '{content,landing_intro}' AS landing_intro,
-                   post_response #> '{content,hashtags}' AS hashtags
+            SELECT CASE WHEN post_response ? 'content'
+                        THEN post_response #>> '{content,instagram_caption}'
+                        ELSE post_response ->> 'post' END AS instagram_caption,
+                   CASE WHEN NOT (post_response ? 'content')
+                             AND jsonb_typeof(post_response -> 'short_post') = 'string'
+                        THEN post_response ->> 'short_post' END AS short_post,
+                   COALESCE(post_response -> 'content', post_response) ->> 'landing_intro' AS landing_intro,
+                   COALESCE(post_response -> 'content', post_response) -> 'hashtags' AS hashtags
             FROM ad_execution.workflows
             WHERE job_id = $1 AND store_id = $2 AND revision = $3 AND post_response IS NOT NULL
         ''', job_id, store_id, confirmed_revision)
         if saved:
             confirmed = dict(revision=confirmed_revision, instagram_caption=saved['instagram_caption'],
-                             landing_intro=saved['landing_intro'], hashtags=json.loads(saved['hashtags']))
+                             short_post=saved['short_post'], landing_intro=saved['landing_intro'],
+                             hashtags=json.loads(saved['hashtags']))
 
     states = {item['state'] for item in channels}
     workflow_state = current['state']
@@ -147,7 +153,8 @@ class OwnerResultRepository:
                     state='stored', stage='post', current_revision=1, confirmed_revision=1,
                     channels=[dict(channel=channel, state='stored', attempt=1) for channel in ('sns', 'landing')],
                     confirmed_result=dict(revision=1, instagram_caption=row['instagram_caption'],
-                                          landing_intro=row['landing_intro'], hashtags=json.loads(row['hashtags'])))
+                                          short_post=None, landing_intro=row['landing_intro'],
+                                          hashtags=json.loads(row['hashtags'])))
 
     @staticmethod
     async def _assets(connection, store_id, job_id, *, archive=False):

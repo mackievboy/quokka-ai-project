@@ -11,6 +11,11 @@
 | `GET /owner/stores/{store_id}/ad-jobs/{job_id}/result` | 확정 결과의 문구, 해시태그, 이미지별 같은 출처 경로. 접수만 된 작업은 HTTP 200과 `confirmed_result: null`. |
 | `GET /owner/stores/{store_id}/ad-jobs/{job_id}/result/assets/{asset}` | 확정 revision의 `sns_final` (PNG), `app_thumbnail` (JPEG), `landing_image` (PNG). 미확정 또는 다른 매장의 작업은 HTTP 404. |
 
+확정 결과의 긴 게시글은 `confirmed_result.instagram_caption`으로 반환한다. 저장된 v6z6 응답에서는
+`post`를 이 필드로, 짧은 글을 `confirmed_result.short_post`로 매핑한다. 기존 결과와 X-024의
+`short_post`는 `null`이며 화면에서 미준비로 표시한다. `landing_intro`, `hashtags`, `assets`는 기존
+필드명을 유지한다. 조회에는 `confirmed_revision`의 결과를 사용한다.
+
 Supabase JWT의 `sub`를 읽기 전용 DB 트랜잭션에 설정하고 활성 매장 권한을 확인한다. 인증이 없으면 HTTP 401을 반환한다. 이미지 조회는 제한된 함수에서 확정 revision의 메타데이터만 읽고 비공개 R2에서 받은 MIME·길이·SHA-256을 확인한다. 일시적 DB/R2 오류는 HTTP 503으로 반환한다. 응답에는 `Cache-Control: no-store`를 설정한다.
 
 - `/etc/quokka-owner-result/owner-result-db.env`의 `OWNER_RESULT_DATABASE_URL`은 `quokka_ad_result_reader_login` 전용이다. 개발 Supabase에 `verify-full`로 연결하며 같은 디렉터리의 `supabase-ca.pem`을 사용한다.
