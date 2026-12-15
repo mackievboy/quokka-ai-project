@@ -463,21 +463,47 @@ async def run(port, password, certificate):
         assert (finished['state'], finished['media_id']) == ('published', '44556677')
         assert await repo.claim(observed.request_id) is None
 
-        # Recover a split terminal row written before contradictory evidence reopened the request.
+        async def insert_split_evidence(claim, receipt):
+            body = receipt.data()
+            await admin.execute(
+                'INSERT INTO sns_publish.results(id,request_id,send_id,plan_hash,outcome,media_publish_sent,result_hash,payload) '
+                'VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb)', uuid4(), claim.plan.request_id, claim.token,
+                claim.plan.sha256, receipt.outcome, receipt.media_publish_sent, fingerprint(body), json.dumps(body),
+            )
+
+        # Recover terminal rows whose evidence was persisted separately from the request state.
+        for expected, status, code, meta in (
+            ('not_sent', 409, 'CONTAINER_NOT_READY', None),
+            ('rejected', 424, 'PUBLISH_REJECTED', {'http_status': 400, 'code': -2, 'subcode': 2207020}),
+        ):
+            target = await prepared(1)
+            await repo.save(target)
+            claim = await repo.claim(target.request_id)
+            await repo.record_result(claim, v1_error(claim, status, code, meta=meta))
+            already_published = PublishReceipt(None, target.account_id, target.container_id, claim.token,
+                                               target.sha256, outcome='already_published', media_publish_sent=False)
+            await insert_split_evidence(claim, already_published)
+            assert (await repo.get(target.request_id))['state'] == expected
+            with patch.object(fake, 'lookup', AsyncMock(side_effect=TimeoutError)) as lookup:
+                recovered = await service.reconcile(target.request_id)
+                lookup.assert_not_awaited()
+            assert (recovered['state'], recovered['media_id']) == ('published_id_unknown', None)
+            assert recovered['send_token'] == claim.token and await repo.claim(target.request_id) is None
+
         split = await prepared(1)
         await repo.save(split)
         split_claim = await repo.claim(split.request_id)
         await repo.record_result(split_claim, v1_error(split_claim, 409, 'CONTAINER_NOT_READY'))
+        await insert_split_evidence(split_claim, PublishReceipt(None, split.account_id, split.container_id,
+            split_claim.token, split.sha256, outcome='already_published', media_publish_sent=False))
         late_success = PublishReceipt('55667788', split.account_id, split.container_id, split_claim.token, split.sha256)
-        body = late_success.data()
-        await admin.execute('INSERT INTO sns_publish.results(id,request_id,send_id,plan_hash,outcome,media_publish_sent,result_hash,payload) '
-            "VALUES($1,$2,$3,$4,'published',true,$5,$6::jsonb)", uuid4(), split.request_id, split_claim.token,
-            split.sha256, fingerprint(body), json.dumps(body))
+        await insert_split_evidence(split_claim, late_success)
         old_lookups = len(fake.lookups)
         recovered_split = await service.reconcile(split.request_id)
         assert (recovered_split['state'], recovered_split['media_id']) == ('published', '55667788')
         assert len(fake.lookups) == old_lookups and await repo.claim(split.request_id) is None
-        print('PASS: reverse-order terminal receipts, reconcile race, split success recovery and no new send', flush=True)
+        print('PASS: reverse-order terminal receipts, reconcile race, priority for known media ID, '
+              'already-published recovery without lookup, and no new send', flush=True)
 
         # New request, same remote container, different approved source: still rejected.
         collision = replace(await prepared(1), container_id=plan.container_id)

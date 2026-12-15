@@ -325,32 +325,41 @@ class PublicationRepository:
             row['state'] = state
 
     async def _recover_locked(self,c,row):
-        """Recover legacy committed success evidence without external lookup/send."""
+        """Recover durable publication evidence with or without a known media ID."""
         if row['state']=='published':
             return True
         await self._reopen_conflicting_terminal(c, row)
         if row['state'] not in ('sending','unknown','published_id_unknown'):
             return False
-        evidence=await c.fetch('SELECT payload,result_hash FROM sns_publish.results '
-            "WHERE request_id=$1 AND send_id=$2 AND plan_hash=$3 AND outcome='published' "
-            'ORDER BY happened_at,id LIMIT 2',row['id'],row['send_token'],row['plan_hash'])
+        evidence=await c.fetch('SELECT outcome,payload,result_hash FROM sns_publish.results '
+            'WHERE request_id=$1 AND send_id=$2 AND plan_hash=$3 '
+            "AND outcome IN ('published','already_published') "
+            "ORDER BY (outcome='published') DESC,happened_at,id LIMIT 2",
+            row['id'],row['send_token'],row['plan_hash'])
         if not evidence:
             return False
+        outcome = evidence[0]['outcome']
         plan=PreparedPublication.from_data(row['plan'])
         claim=SendClaim(plan,row['send_token'])
         media_ids=set()
         for result in evidence:
+            if result['outcome'] != outcome:
+                break  # A known media ID takes precedence over evidence without an ID.
             try:
                 body=json.loads(result['payload'])
                 require(fingerprint(body)==result['result_hash'],'INVALID_SAVED_PUBLICATION_RESULT')
                 receipt=PublishReceipt(**{**body,'send_id':UUID(body['send_id'])})
                 receipt.check_claim(claim)
-                require(receipt.outcome=='published','INVALID_SAVED_PUBLICATION_RESULT')
+                require(receipt.outcome==outcome,'INVALID_SAVED_PUBLICATION_RESULT')
                 media_ids.add(receipt.media_id)
             except PublicationError:
                 raise
             except Exception:
                 raise PublicationError('INVALID_SAVED_PUBLICATION_RESULT') from None
+        if outcome == 'already_published':
+            if row['state'] != 'published_id_unknown':
+                await c.execute("UPDATE sns_publish.requests SET state='published_id_unknown' WHERE id=$1", row['id'])
+            return True
         require(len(media_ids)==1,'PUBLICATION_RESULT_CONFLICT')
         await self._complete_locked(c,row,claim,next(iter(media_ids)))
         return True
