@@ -187,6 +187,38 @@ async def run(port: int, password: str, certificate):
             assert err.code == "APPLICATION_NOT_FOUND"
         print("PASS: concurrent one-time ref consumption, idempotent replay/conflict, and applicant RLS isolation", flush=True)
 
+        # 4B. P1: Concurrent IDENTICAL idempotent submissions (same actor, key, payload, ref) -> 1 new + 4 replayed!
+        ref_idem, _ = await issuer_v1.issue(USER_A, SYNTHETIC_BN, "active")
+        idem_payload = OwnerApplicationCreate(
+            verification_ref=ref_idem,
+            application_type="additional_store",
+            store_name="동시멱등 전용 트럭",
+            category_code="fixture-food",
+            operating_area="서울광장",
+            description="동시 멱등 테스트",
+        )
+        same_key_results = await asyncio.gather(
+            *(reg_repo.submit_application(USER_A, "pg-same-idem-key-01", idem_payload) for _ in range(5))
+        )
+        assert sum(1 for _, rep in same_key_results if not rep) == 1
+        assert sum(1 for _, rep in same_key_results if rep) == 4
+        assert len({item.id for item, _ in same_key_results}) == 1
+        idem_app = same_key_results[0][0]
+        # Concurrent conflicting payloads with the SAME idempotency key consistently yield IDEMPOTENCY_CONFLICT!
+        conflict_results = await asyncio.gather(
+            *(
+                reg_repo.submit_application(
+                    USER_A,
+                    "pg-same-idem-key-01",
+                    idem_payload.model_copy(update={"store_name": f"충돌 입력 {i}"}),
+                )
+                for i in range(3)
+            ),
+            return_exceptions=True,
+        )
+        assert all(isinstance(err, OwnerRegistrationError) and err.code == "IDEMPOTENCY_CONFLICT" for err in conflict_results)
+        print("PASS: concurrent identical idempotent submissions (1 new + 4 replayed) and consistent conflict rejection", flush=True)
+
         # 5. Zero store-UUID existence oracle: nonexistent target_store_id vs existing foreign store both accept cleanly on submit.
         ref_oracle_1, _ = await issuer_v1.issue(USER_B, SYNTHETIC_BN_2, "active")
         ref_oracle_2, _ = await issuer_v1.issue(USER_B, SYNTHETIC_BN_2, "active")
@@ -282,20 +314,95 @@ async def run(port: int, password: str, certificate):
             assert not row["is_public"] and not row["is_public_eligible"]
         print("PASS: concurrent approval across HMAC key rotation produced 1 business (0 orphans), 2 private stores, backfill gate=0", flush=True)
 
-        # 7. Reviewer direct-SQL bypass prevention: cannot publish store, cannot self-approve, cannot mutate audit events!
+        # 6B. P1: Delayed approval of unreviewed v1-only proof AFTER hmac-v1 retirement!
+        #     `idem_app` was submitted earlier with v1-only proof (not yet reviewed).
+        #     Retire hmac-v1 from business_number_hmacs and enforce active_hmac_key_version='hmac-v2'.
+        await admin.execute("DELETE FROM public.business_number_hmacs WHERE hmac_key_version = 'hmac-v1'")
+        rev_repo_v2 = SQLOwnerReviewRepository(
+            ScopedRoleDatabase(rev_pool, "quokka_owner_reviewer_login"),
+            active_hmac_key_version="hmac-v2",
+        )
+        # Check unreviewed-proof backfill gate detects idem_app's unbackfilled v1 proof (> 0).
+        unbackfilled_before = await admin.fetchval(
+            """
+            SELECT count(*) FROM public.owner_applications a
+            JOIN public.business_verification_proofs p ON p.id = a.verification_proof_id
+            WHERE a.id = $1
+              AND p.hmac_key_version <> 'hmac-v2'
+              AND COALESCE(p.secondary_hmac_key_version, '') <> 'hmac-v2'
+            """,
+            UUID(idem_app.id),
+        )
+        assert unbackfilled_before == 1
+        # Unbackfilled v1-only proof MUST FAIL CLOSED (HMAC_KEY_VERSION_STALE) rather than create a duplicate business!
+        try:
+            await rev_repo_v2.approve_application(
+                REVIEWER,
+                UUID(idem_app.id),
+                OwnerReviewDecisionInput(decision_idempotency_key="pg-delayed-v1-app1", owner_identity_verified=True),
+            )
+            raise AssertionError("Unbackfilled stale v1 proof should have failed closed")
+        except OwnerRegistrationError as err:
+            assert err.code == "HMAC_KEY_VERSION_STALE"
+        assert await admin.fetchval("SELECT count(*) FROM public.businesses") == 1
+
+        # Backfill secondary_hmac_key_version='hmac-v2' on the unreviewed consumed proof (permitted by trigger).
+        v2_digest = crypto_v2.hmac_lookup.digest_for_version(SYNTHETIC_BN, "hmac-v2").digest
+        await admin.execute(
+            """
+            UPDATE public.business_verification_proofs p
+            SET secondary_business_number_hmac = $1, secondary_hmac_key_version = 'hmac-v2'
+            FROM public.owner_applications a
+            WHERE a.verification_proof_id = p.id AND a.id = $2
+            """,
+            v2_digest,
+            UUID(idem_app.id),
+        )
+        unbackfilled_after = await admin.fetchval(
+            """
+            SELECT count(*) FROM public.owner_applications a
+            JOIN public.business_verification_proofs p ON p.id = a.verification_proof_id
+            WHERE a.id = $1
+              AND p.hmac_key_version <> 'hmac-v2'
+              AND COALESCE(p.secondary_hmac_key_version, '') <> 'hmac-v2'
+            """,
+            UUID(idem_app.id),
+        )
+        assert unbackfilled_after == 0
+        # Now delayed approval succeeds AFTER hmac-v1 retirement and links to the SINGLE existing business!
+        r3 = await rev_repo_v2.approve_application(
+            REVIEWER,
+            UUID(idem_app.id),
+            OwnerReviewDecisionInput(decision_idempotency_key="pg-delayed-v1-app1", owner_identity_verified=True),
+        )
+        assert r3.business_id == r1.business_id
+        assert r3.store_id not in {r1.store_id, r2.store_id}
+        assert await admin.fetchval("SELECT count(*) FROM public.businesses") == 1
+        assert await admin.fetchval("SELECT count(*) FROM public.business_stores WHERE business_id=$1", UUID(r1.business_id)) == 3
+        print("PASS: delayed approval after hmac-v1 retirement fails closed before backfill and deduplicates to 1 business after backfill", flush=True)
+
+        # 7. P0: Reviewer direct-SQL bypass prevention (arbitrary grant, self-grant, revocation bypass, missing audit, public store, self-approval)!
         async with rev_pool.acquire() as conn:
-            await denied_rw(
-                conn,
+            # Set reviewer actor context so RLS policies evaluate quokka_actor_id() = REVIEWER.
+            async def denied_as_reviewer(sql: str, *args):
+                try:
+                    async with conn.transaction():
+                        await conn.execute("SET TRANSACTION READ WRITE")
+                        await conn.fetchval("SELECT set_config('quokka.user_id', $1, true)", str(REVIEWER))
+                        await conn.execute(sql, *args)
+                except asyncpg.PostgresError:
+                    return
+                raise AssertionError(f"Reviewer direct-SQL bypass succeeded: {sql}")
+
+            # (a) Cannot publish public store
+            await denied_as_reviewer(
                 "INSERT INTO public.stores(id,name,category_code,is_public,is_public_eligible) VALUES($1,'Pub','fixture-food',true,true)",
                 uuid4(),
             )
-            await denied_rw(
-                conn,
-                "UPDATE public.owner_application_events SET action='rejected'",
-            )
-            # Direct SQL self-approval blocked by guard_owner_application trigger!
-            await denied_rw(
-                conn,
+            # (b) Cannot mutate append-only audit events
+            await denied_as_reviewer("UPDATE public.owner_application_events SET action='rejected'")
+            # (c) Cannot directly self-approve an application (guard_owner_application trigger)
+            await denied_as_reviewer(
                 "UPDATE public.owner_applications "
                 "SET status='approved', version=1, business_id=$1, approved_store_id=$2, "
                 "reviewed_by=$3, reviewed_at=CURRENT_TIMESTAMP WHERE id=$4",
@@ -303,6 +410,38 @@ async def run(port: int, password: str, certificate):
                 UUID(r1.store_id),
                 USER_B,
                 UUID(oracle_nonexistent.id),
+            )
+            # (d) Cannot approve an application WITHOUT matching owner_application_events audit row (deferred constraint trigger fails at COMMIT!)
+            await denied_as_reviewer(
+                "UPDATE public.owner_applications "
+                "SET status='approved', version=1, business_id=$1, approved_store_id=$2, "
+                "reviewed_by=$3, reviewed_at=CURRENT_TIMESTAMP WHERE id=$4",
+                UUID(r1.business_id),
+                UUID(r1.store_id),
+                REVIEWER,
+                UUID(oracle_nonexistent.id),
+            )
+            # (e) Cannot grant store_memberships arbitrarily without an approved application for (store_id, user_id)!
+            await denied_as_reviewer(
+                "INSERT INTO public.store_memberships(store_id, user_id) VALUES($1, $2)",
+                UUID(r1.store_id),
+                USER_B,
+            )
+            # (f) Cannot self-grant store_memberships or business_memberships!
+            await denied_as_reviewer(
+                "INSERT INTO public.store_memberships(store_id, user_id) VALUES($1, $2)",
+                UUID(r1.store_id),
+                REVIEWER,
+            )
+            await denied_as_reviewer(
+                "INSERT INTO public.business_memberships(business_id, user_id, role) VALUES($1, $2, 'owner')",
+                UUID(r1.business_id),
+                REVIEWER,
+            )
+            await denied_as_reviewer(
+                "INSERT INTO public.business_memberships(business_id, user_id, role) VALUES($1, $2, 'owner')",
+                UUID(r1.business_id),
+                USER_B,
             )
         # Reject oracle_nonexistent cleanly & confirm rejected -> approved is blocked.
         rej = await rev_repo.reject_application(
@@ -320,9 +459,10 @@ async def run(port: int, password: str, certificate):
             raise AssertionError("Rejected application transitioned to approved")
         except OwnerRegistrationError as err:
             assert err.code == "INVALID_STATE_TRANSITION"
-        print("PASS: reviewer direct-SQL bypasses (public store, self-approval, event mutation, rejected->approved) blocked", flush=True)
+        print("PASS: P0 reviewer direct-SQL bypasses (arbitrary/self membership grant, missing audit event, public store, self-approval) blocked", flush=True)
 
-        # 8. Real signed-JWT HTTP owner API reflects membership grant & IMMEDIATELY blocks after revocation!
+        # 8. Real signed-JWT HTTP owner API reflects membership grant, IMMEDIATELY blocks after revocation,
+        #    revoked membership CANNOT be resurrected via direct SQL UPDATE OR approval idempotent replay!
         jwks_http = httpx.AsyncClient(transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"keys": [jwk()]})))
         try:
             verifier = JwtVerifier(SETTINGS, jwks_http)
@@ -342,6 +482,35 @@ async def run(port: int, password: str, certificate):
                 after = await client.get("/owner/stores", headers=user_a_jwt)
                 assert after.status_code == 200
                 assert r1.store_id not in {s["id"] for s in after.json()["items"]}
+
+                # Direct SQL attempt by reviewer to resurrect revoked store_memberships MUST update 0 rows!
+                async with rev_pool.acquire() as conn:
+                    async with conn.transaction():
+                        await conn.execute("SET TRANSACTION READ WRITE")
+                        await conn.fetchval("SELECT set_config('quokka.user_id', $1, true)", str(REVIEWER))
+                        status_tag = await conn.execute(
+                            "UPDATE public.store_memberships SET revoked_at = NULL WHERE store_id = $1 AND user_id = $2",
+                            UUID(r1.store_id),
+                            USER_A,
+                        )
+                        assert status_tag == "UPDATE 0", f"Revocation bypass updated rows: {status_tag}"
+
+                # P1: Replay approval with original decision_idempotency_key -> MUST NOT resurrect & MUST report inactive/revoked!
+                replayed_after_revoke = await rev_repo.approve_application(
+                    REVIEWER,
+                    UUID(app1.id),
+                    OwnerReviewDecisionInput(decision_idempotency_key="pg-approve-000001", owner_identity_verified=True),
+                )
+                assert replayed_after_revoke.replayed is True
+                assert replayed_after_revoke.membership_granted is False
+                assert replayed_after_revoke.membership_active is False
+                assert replayed_after_revoke.membership_revoked is True
+
+                # Confirm JWT STILL cannot access revoked store after approval replay!
+                after_replay = await client.get("/owner/stores", headers=user_a_jwt)
+                assert after_replay.status_code == 200
+                assert r1.store_id not in {s["id"] for s in after_replay.json()["items"]}
+
                 # Detail endpoint reflects membership_revoked event without leaking raw BN.
                 detail = await client.get(f"/owner/applications/{app1.id}", headers=user_a_jwt)
                 assert detail.status_code == 200
@@ -349,7 +518,7 @@ async def run(port: int, password: str, certificate):
                 assert any(ev["action"] == "membership_revoked" for ev in detail.json()["events"])
         finally:
             await jwks_http.aclose()
-        print("PASS: existing signed-JWT session immediately loses store access after membership revocation", flush=True)
+        print("PASS: revocation immediately blocks JWT, blocks direct-SQL resurrection, and approval replay reports inactive without resurrection", flush=True)
 
         # 9. Single-connection pool reuse isolates USER_A and USER_B transaction-local quokka.user_id cleanly!
         single_reg_pool = await asyncpg.create_pool(user="quokka_owner_registration_api_login", min_size=1, max_size=1, **options)
@@ -357,7 +526,7 @@ async def run(port: int, password: str, certificate):
         single_reg_repo = SQLOwnerRegistrationRepository(ScopedRoleDatabase(single_reg_pool, "quokka_owner_registration_api_login"))
         list_a, _ = await single_reg_repo.list_applications(USER_A)
         list_b, _ = await single_reg_repo.list_applications(USER_B)
-        assert len(list_a) == 2 and all(a.id in {app1.id, app2.id} for a in list_a)
+        assert len(list_a) == 3 and all(a.id in {app1.id, app2.id, idem_app.id} for a in list_a)
         assert len(list_b) == 2 and all(b.id in {oracle_nonexistent.id, oracle_existing_foreign.id} for b in list_b)
         assert set(a.id for a in list_a).isdisjoint(set(b.id for b in list_b))
         print("PASS: single-connection pool reuse maintains strict transaction-local actor isolation under FORCE RLS", flush=True)

@@ -22,10 +22,15 @@
    - `DELETE` 차단(이력 보존).
    - `INSERT` 시 `status = 'submitted'`, `version = 0` 강제.
    - `UPDATE` 시 불변 신청 입력(`applicant_user_id`, `verification_proof_id`, `idempotency_key`, `request_hash`, `application_type`, `requested_*`) 변경 차단, `version = OLD.version + 1` 강제, 허용 전이(`submitted -> under_review|approved|rejected|withdrawn`, `under_review -> approved|rejected|withdrawn`)만 허용(`rejected -> approved` 및 `approved -> approved` 중복 승인 차단).
-2. `quokka_keep_owner_application_event()`:
+2. `quokka_require_owner_application_audit()` (`DEFERRABLE INITIALLY DEFERRED` 제약 트리거):
+   - `owner_applications`가 `approved`/`rejected`로 전이될 때 동일 트랜잭션 커밋 시점에 일치하는 `owner_application_events` 감사 레코드(`actor_type='reviewer'`, `actor_id=reviewed_by`)가 없으면 커밋을 거부한다.
+3. `quokka_keep_owner_application_event()`:
    - `owner_application_events`의 `UPDATE`/`DELETE`를 무조건 차단(append-only 감사 이력).
-3. `quokka_guard_verification_proof()`:
-   - `DELETE` 차단(별도 보관/삭제 정책 확정 전 임의 삭제 방지), 이미 소비된 증빙(`OLD.consumed_at IS NOT NULL`)의 재소비·수정 차단.
+4. `quokka_guard_verification_proof()`:
+   - `DELETE` 차단, 이미 소비된 증빙의 재소비·수정 차단(단, 오프라인 HMAC 키 회전 백필의 `secondary_*` 1회 보완만 소비 상태 무변경 조건으로 허용).
+5. 심사자 멤버십 RLS 신뢰 경계:
+   - `reviewer_store_memberships_insert` / `reviewer_business_memberships_insert`: `user_id <> quokka_actor_id()` 및 해당 심사자가 승인한 `owner_applications(status='approved')` 존재 필수(임의 부여·자가 부여 차단).
+   - `reviewer_store_memberships_update` / `reviewer_business_memberships_update`: `USING (revoked_at IS NULL) WITH CHECK (revoked_at IS NOT NULL)`로 회수 전용 제한(회수된 권한 부활 차단).
 
 ## 3. 롤백 및 적용 전 검증 절차
 

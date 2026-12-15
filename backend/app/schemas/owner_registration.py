@@ -220,6 +220,8 @@ class OwnerReviewDecisionResult(BaseModel):
     business_id: str | None
     store_id: str | None
     membership_granted: bool
+    membership_active: bool = False
+    membership_revoked: bool = False
     replayed: bool
     duplicate_business_detected: bool
 

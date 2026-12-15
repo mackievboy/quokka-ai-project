@@ -721,3 +721,152 @@ class OwnerRegistrationEndToEndTests(unittest.IsolatedAsyncioTestCase):
         # DB trigger must block self-approval directly, and target_store_id must NOT have submission-time FK oracle.
         self.assertIn("NEW.reviewed_by = OLD.applicant_user_id", sql_no_comments)
         self.assertNotIn("target_store_id uuid REFERENCES public.stores", sql_no_comments)
+        # P0: Reviewer membership RLS must NOT permit arbitrary/unapproved insert or revocation resurrection!
+        self.assertNotIn("FOR INSERT TO quokka_owner_reviewer WITH CHECK (revoked_at IS NULL);", sql_no_comments)
+        self.assertNotIn(
+            "CREATE POLICY reviewer_store_memberships_update ON public.store_memberships\n    FOR UPDATE TO quokka_owner_reviewer USING (true) WITH CHECK (true);",
+            sql_no_comments,
+        )
+        self.assertNotIn(
+            "CREATE POLICY reviewer_business_memberships_update ON public.business_memberships\n    FOR UPDATE TO quokka_owner_reviewer USING (true) WITH CHECK (true);",
+            sql_no_comments,
+        )
+        self.assertIn("CONSTRAINT TRIGGER require_owner_application_audit_event", sql_no_comments)
+
+    async def test_p1_delayed_approval_after_hmac_v1_retirement_never_creates_duplicate_business(self):
+        # 1. App 1 (v1) submitted and approved -> canonical business B1 created under hmac-v1.
+        ref_v1_a = await self._issue_ref(USER_A, SYNTHETIC_BN)
+        app1_id = UUID(
+            (
+                await self.client.post(
+                    "/owner/applications",
+                    headers={**self._auth_header(USER_A), "idempotency-key": "retire-v1-app-0001"},
+                    json={
+                        "verification_ref": ref_v1_a,
+                        "application_type": "new_business_store",
+                        "store_name": "회전전 1호점",
+                        "category_code": "snack",
+                        "operating_area": "서울광장",
+                    },
+                )
+            ).json()["item"]["id"]
+        )
+        approved1 = await self.review_enabled.approve(
+            ReviewerPrincipal(REVIEWER_1),
+            app1_id,
+            OwnerReviewDecisionInput(decision_idempotency_key="retire-approve-001", owner_identity_verified=True),
+        )
+
+        # 2. App 2 (also v1) submitted BEFORE rotation finishes, left unreviewed.
+        ref_v1_b = await self._issue_ref(USER_A, SYNTHETIC_BN)
+        app2_id = UUID(
+            (
+                await self.client.post(
+                    "/owner/applications",
+                    headers={**self._auth_header(USER_A), "idempotency-key": "retire-v1-app-0002"},
+                    json={
+                        "verification_ref": ref_v1_b,
+                        "application_type": "additional_store",
+                        "store_name": "지연승인 2호점",
+                        "category_code": "dessert",
+                        "operating_area": "성수동",
+                    },
+                )
+            ).json()["item"]["id"]
+        )
+
+        # 3. Rotate to hmac-v2: backfill businesses with hmac-v2 and retire hmac-v1 from business_number_hmacs!
+        hmac_v2 = BusinessNumberHmac("hmac-v2", {"hmac-v1": HMAC_V1, "hmac-v2": HMAC_V2}, previous_version="hmac-v1")
+        v2_digest = hmac_v2.digest_for_version(SYNTHETIC_BN, "hmac-v2")
+        self.store.business_hmacs[("hmac-v2", v2_digest.digest)] = UUID(approved1.business_id)
+        # Retire hmac-v1!
+        for k in [key for key in list(self.store.business_hmacs) if key[0] == "hmac-v1"]:
+            del self.store.business_hmacs[k]
+
+        # 4. Configure reviewer with active_hmac_key_version='hmac-v2'.
+        #    Unbackfilled v1-only proof MUST FAIL CLOSED (HMAC_KEY_VERSION_STALE) rather than create duplicate business!
+        self.store.active_hmac_key_version = "hmac-v2"
+        with self.assertRaises(OwnerRegistrationError) as stale:
+            await self.review_enabled.approve(
+                ReviewerPrincipal(REVIEWER_1),
+                app2_id,
+                OwnerReviewDecisionInput(decision_idempotency_key="retire-approve-002", owner_identity_verified=True),
+            )
+        self.assertEqual(stale.exception.code, "HMAC_KEY_VERSION_STALE")
+        self.assertEqual(len(self.store.businesses), 1)
+
+        # 5. Backfill unreviewed proof with hmac-v2 -> delayed approval now resolves existing B1 (0 duplicate businesses)!
+        proof2_id = self.store.applications[app2_id].verification_proof_id
+        await self.store.backfill_proof_secondary_hmac(proof2_id, v2_digest)
+        approved2 = await self.review_enabled.approve(
+            ReviewerPrincipal(REVIEWER_1),
+            app2_id,
+            OwnerReviewDecisionInput(decision_idempotency_key="retire-approve-002", owner_identity_verified=True),
+        )
+        self.assertEqual(len(self.store.businesses), 1)
+        self.assertEqual(approved2.business_id, approved1.business_id)
+        self.assertNotEqual(approved2.store_id, approved1.store_id)
+
+    async def test_p1_concurrent_identical_idempotent_submissions_and_conflict(self):
+        ref = await self._issue_ref(USER_A, SYNTHETIC_BN)
+        headers = {**self._auth_header(USER_A), "idempotency-key": "same-idem-concurrent-01"}
+        payload = {
+            "verification_ref": ref,
+            "application_type": "new_business_store",
+            "store_name": "동시 멱등 트럭",
+            "category_code": "snack",
+            "operating_area": "서울광장",
+        }
+        results = await asyncio.gather(*(self.client.post("/owner/applications", headers=headers, json=payload) for _ in range(5)))
+        codes = sorted(r.status_code for r in results)
+        self.assertEqual(codes, [200, 200, 200, 200, 202])
+        ids = {r.json()["item"]["id"] for r in results}
+        self.assertEqual(len(ids), 1)
+        self.assertEqual(sum(1 for r in results if r.json()["replayed"] is False), 1)
+        self.assertEqual(sum(1 for r in results if r.json()["replayed"] is True), 4)
+
+        # Same idempotency key with different input returns consistent 409.
+        conflicts = await asyncio.gather(
+            *(
+                self.client.post("/owner/applications", headers=headers, json={**payload, "store_name": f"충돌 {i}"})
+                for i in range(3)
+            )
+        )
+        for res in conflicts:
+            self.assertEqual(res.status_code, 409)
+            self.assertEqual(res.json()["error"]["code"], "IDEMPOTENCY_CONFLICT")
+
+    async def test_p1_approval_replay_after_revocation_does_not_resurrect_and_reports_inactive(self):
+        ref = await self._issue_ref(USER_A, SYNTHETIC_BN)
+        app_id = UUID(
+            (
+                await self.client.post(
+                    "/owner/applications",
+                    headers={**self._auth_header(USER_A), "idempotency-key": "revoke-replay-app-1"},
+                    json={
+                        "verification_ref": ref,
+                        "store_name": "회수재실행 트럭",
+                        "category_code": "snack",
+                        "operating_area": "서울광장",
+                    },
+                )
+            ).json()["item"]["id"]
+        )
+        decision = OwnerReviewDecisionInput(decision_idempotency_key="revoke-replay-dec-1", owner_identity_verified=True)
+        approved = await self.review_enabled.approve(ReviewerPrincipal(REVIEWER_1), app_id, decision)
+        store_id = UUID(approved.store_id)
+        self.assertTrue(approved.membership_granted)
+        self.assertTrue(approved.membership_active)
+        self.assertFalse(approved.membership_revoked)
+
+        # Revoke membership.
+        self.assertTrue(await self.review_enabled.revoke_store_membership(ReviewerPrincipal(REVIEWER_1), store_id, USER_A))
+        self.assertFalse(self.store.has_active_store_membership(USER_A, store_id))
+
+        # Replay the exact same approval idempotency key -> MUST NOT resurrect membership AND MUST report inactive/revoked!
+        replayed = await self.review_enabled.approve(ReviewerPrincipal(REVIEWER_1), app_id, decision)
+        self.assertTrue(replayed.replayed)
+        self.assertFalse(replayed.membership_granted)
+        self.assertFalse(replayed.membership_active)
+        self.assertTrue(replayed.membership_revoked)
+        self.assertFalse(self.store.has_active_store_membership(USER_A, store_id))

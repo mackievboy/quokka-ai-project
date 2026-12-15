@@ -270,11 +270,13 @@ class InMemoryOwnerRegistrationStore:
         self,
         *,
         active_categories: set[str] | None = None,
+        active_hmac_key_version: str | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ):
         self.clock = clock
         self._lock = asyncio.Lock()
         self.active_categories: set[str] = set(active_categories or {"snack", "korean", "dessert", "beverage"})
+        self.active_hmac_key_version: str | None = active_hmac_key_version
         self.businesses: dict[UUID, BusinessRecord] = {}
         # Mirrors PRIMARY KEY (hmac_key_version, hmac_digest) on public.business_number_hmacs
         self.business_hmacs: dict[tuple[str, bytes], UUID] = {}
@@ -364,6 +366,19 @@ class InMemoryOwnerRegistrationStore:
             if idempotency_key is not None:
                 self.proof_id_by_user_idem[(user_id, idempotency_key)] = proof_id
             return proof_id
+
+    async def backfill_proof_secondary_hmac(
+        self,
+        proof_id: UUID,
+        secondary: BusinessNumberHmacDigest,
+    ) -> None:
+        async with self._lock:
+            proof = self.proofs_by_id.get(proof_id)
+            if proof is None:
+                raise OwnerRegistrationError("VERIFICATION_REF_INVALID")
+            if proof.secondary_hmac is not None or secondary.key_version == proof.primary_hmac.key_version:
+                raise OwnerRegistrationError("VALIDATION_ERROR")
+            proof.secondary_hmac = secondary
 
     def _find_existing_business_id(self, proof: VerificationProofRecord) -> UUID | None:
         candidates = [proof.primary_hmac]
@@ -529,16 +544,26 @@ class InMemoryOwnerRegistrationStore:
                     raise OwnerRegistrationError("REVIEWER_FORBIDDEN")
 
                 # Idempotent replay check for lost reviewer response (same reviewer only).
+                # Query live membership state so revoked memberships are NEVER reported as active or resurrected.
                 if (
                     app.review_idempotency_key == decision.decision_idempotency_key
                     and app.reviewed_by == reviewer_id
                     and app.status == "approved"
                 ):
+                    sm = (
+                        self.store_memberships.get((app.approved_store_id, app.applicant_user_id))
+                        if app.approved_store_id is not None
+                        else None
+                    )
+                    is_active = sm is not None and sm.revoked_at is None
+                    is_revoked = sm is not None and sm.revoked_at is not None
                     return OwnerReviewDecisionResult(
                         application=to_application_view(app),
                         business_id=str(app.business_id) if app.business_id else None,
                         store_id=str(app.approved_store_id) if app.approved_store_id else None,
-                        membership_granted=True,
+                        membership_granted=is_active,
+                        membership_active=is_active,
+                        membership_revoked=is_revoked,
                         replayed=True,
                         duplicate_business_detected=app.duplicate_business_detected,
                     )
@@ -553,6 +578,12 @@ class InMemoryOwnerRegistrationStore:
                 hmac_candidates = [proof.primary_hmac]
                 if proof.secondary_hmac is not None:
                     hmac_candidates.append(proof.secondary_hmac)
+                if (
+                    self.active_hmac_key_version is not None
+                    and all(d.key_version != self.active_hmac_key_version for d in hmac_candidates)
+                ):
+                    # Fail closed if an unbackfilled retired-version proof arrives after key rotation cutover.
+                    raise OwnerRegistrationError("HMAC_KEY_VERSION_STALE")
                 ordered_hmacs = sorted(hmac_candidates, key=lambda d: d.key_version)
 
                 existing_business_id: UUID | None = None
@@ -616,10 +647,10 @@ class InMemoryOwnerRegistrationStore:
                     )
                     self.store_to_business[store_id] = business_id
 
-                # 3. Grant explicit business & store memberships in the same transaction.
+                # 3. Grant explicit business & store memberships without resurrecting revoked rows.
                 biz_role = "manager" if app.application_type == "existing_store_access" else "owner"
                 bm_key = (business_id, app.applicant_user_id)
-                if bm_key not in self.business_memberships or self.business_memberships[bm_key].revoked_at is not None:
+                if bm_key not in self.business_memberships:
                     self.business_memberships[bm_key] = BusinessMembershipRecord(
                         business_id=business_id,
                         user_id=app.applicant_user_id,
@@ -628,12 +659,16 @@ class InMemoryOwnerRegistrationStore:
                         revoked_at=None,
                     )
                 sm_key = (store_id, app.applicant_user_id)
-                self.store_memberships[sm_key] = StoreMembershipRecord(
-                    store_id=store_id,
-                    user_id=app.applicant_user_id,
-                    granted_at=now,
-                    revoked_at=None,
-                )
+                if sm_key not in self.store_memberships:
+                    self.store_memberships[sm_key] = StoreMembershipRecord(
+                        store_id=store_id,
+                        user_id=app.applicant_user_id,
+                        granted_at=now,
+                        revoked_at=None,
+                    )
+                sm_live = self.store_memberships[sm_key]
+                is_active = sm_live.revoked_at is None
+                is_revoked = sm_live.revoked_at is not None
 
                 # 4. Update application status/version & append audit event.
                 prev_status = app.status
@@ -666,7 +701,9 @@ class InMemoryOwnerRegistrationStore:
                     application=to_application_view(app),
                     business_id=str(business_id),
                     store_id=str(store_id),
-                    membership_granted=True,
+                    membership_granted=is_active,
+                    membership_active=is_active,
+                    membership_revoked=is_revoked,
                     replayed=False,
                     duplicate_business_detected=duplicate_detected,
                 )

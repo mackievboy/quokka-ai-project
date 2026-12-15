@@ -204,6 +204,15 @@ class SQLOwnerRegistrationRepository:
         target_store_id = validate_uuid(payload.target_store_id) if payload.target_store_id else None
 
         async with self.database.transaction(actor, write=True) as conn:
+            # 0. Serialize concurrent requests sharing the same (actor, idempotency_key) so identical
+            #    concurrent retries replay cleanly (200) and differing inputs consistently yield 409,
+            #    without colliding prematurely on UNIQUE(verification_proof_id).
+            await conn.fetchval(
+                "SELECT pg_advisory_xact_lock(hashtextextended('app_idem:' || $1::text || ':' || $2, 0))",
+                actor,
+                key,
+            )
+
             # 1. Check idempotency FIRST (before proof expiry/consumption) for lost-response recovery.
             existing = await conn.fetchrow(
                 f"SELECT {APP_COLUMNS}, request_hash FROM public.owner_applications "
@@ -241,34 +250,47 @@ class SQLOwnerRegistrationRepository:
             if proof["expires_at"] <= now:
                 raise OwnerRegistrationError("VERIFICATION_REF_EXPIRED")
 
-            # 3. Atomically insert application, consume proof (row-locked UPDATE), and record initial event.
+            # 3. Atomically insert application (inside SAVEPOINT), consume proof, and record initial event.
             app_id = uuid4()
+            inserted = None
             try:
-                inserted = await conn.fetchrow(
-                    f"""
-                    INSERT INTO public.owner_applications (
-                        id, applicant_user_id, verification_proof_id, idempotency_key, request_hash,
-                        application_type, target_store_id, requested_store_name, requested_category_code,
-                        requested_operating_area, requested_description, masked_business_number
+                async with conn.transaction():
+                    inserted = await conn.fetchrow(
+                        f"""
+                        INSERT INTO public.owner_applications (
+                            id, applicant_user_id, verification_proof_id, idempotency_key, request_hash,
+                            application_type, target_store_id, requested_store_name, requested_category_code,
+                            requested_operating_area, requested_description, masked_business_number
+                        )
+                        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+                        ON CONFLICT (applicant_user_id, idempotency_key) DO NOTHING
+                        RETURNING {APP_COLUMNS}
+                        """,
+                        app_id,
+                        actor,
+                        proof["id"],
+                        key,
+                        fingerprint,
+                        payload.application_type,
+                        target_store_id,
+                        payload.store_name,
+                        payload.category_code,
+                        payload.operating_area,
+                        payload.description,
+                        proof["masked_business_number"],
                     )
-                    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-                    ON CONFLICT (applicant_user_id, idempotency_key) DO NOTHING
-                    RETURNING {APP_COLUMNS}
-                    """,
-                    app_id,
-                    actor,
-                    proof["id"],
-                    key,
-                    fingerprint,
-                    payload.application_type,
-                    target_store_id,
-                    payload.store_name,
-                    payload.category_code,
-                    payload.operating_area,
-                    payload.description,
-                    proof["masked_business_number"],
-                )
             except asyncpg.UniqueViolationError:
+                # Re-check (actor, idempotency_key) first in case an identical concurrent key won via another path.
+                replay = await conn.fetchrow(
+                    f"SELECT {APP_COLUMNS}, request_hash FROM public.owner_applications "
+                    "WHERE applicant_user_id = $1 AND idempotency_key = $2",
+                    actor,
+                    key,
+                )
+                if replay is not None:
+                    if replay["request_hash"] != fingerprint:
+                        raise OwnerRegistrationError("IDEMPOTENCY_CONFLICT") from None
+                    return _row_to_app_view(replay), True
                 raise OwnerRegistrationError("VERIFICATION_REF_USED") from None
             except asyncpg.ForeignKeyViolationError:
                 raise OwnerRegistrationError("VALIDATION_ERROR", ("target_store_id",)) from None
@@ -373,8 +395,22 @@ class SQLOwnerRegistrationRepository:
 class SQLOwnerReviewRepository:
     """Atomic review/approval/rejection/revocation repository using quokka_owner_reviewer_login."""
 
-    def __init__(self, database: ScopedRoleDatabase):
+    def __init__(self, database: ScopedRoleDatabase, *, active_hmac_key_version: str | None = None):
         self.database = database
+        self.active_hmac_key_version = active_hmac_key_version
+
+    @staticmethod
+    async def _membership_state(conn, store_id: UUID | None, user_id: UUID) -> tuple[bool, bool]:
+        if store_id is None:
+            return False, False
+        row = await conn.fetchrow(
+            "SELECT revoked_at FROM public.store_memberships WHERE store_id = $1 AND user_id = $2",
+            store_id,
+            user_id,
+        )
+        if row is None:
+            return False, False
+        return row["revoked_at"] is None, row["revoked_at"] is not None
 
     async def approve_application(
         self,
@@ -402,11 +438,16 @@ class SQLOwnerReviewRepository:
                 and app["reviewed_by"] == reviewer_id
                 and app["status"] == "approved"
             ):
+                is_active, is_revoked = await self._membership_state(
+                    conn, app["approved_store_id"], app["applicant_user_id"]
+                )
                 return OwnerReviewDecisionResult(
                     application=_row_to_app_view(app),
                     business_id=str(app["business_id"]) if app["business_id"] else None,
                     store_id=str(app["approved_store_id"]) if app["approved_store_id"] else None,
-                    membership_granted=True,
+                    membership_granted=is_active,
+                    membership_active=is_active,
+                    membership_revoked=is_revoked,
                     replayed=True,
                     duplicate_business_detected=bool(app["duplicate_business_detected"]),
                 )
@@ -432,6 +473,12 @@ class SQLOwnerReviewRepository:
             digests = [(proof["hmac_key_version"], proof["business_number_hmac"])]
             if proof["secondary_hmac_key_version"] is not None:
                 digests.append((proof["secondary_hmac_key_version"], proof["secondary_business_number_hmac"]))
+            if (
+                self.active_hmac_key_version is not None
+                and all(ver != self.active_hmac_key_version for ver, _ in digests)
+            ):
+                # Fail closed: unbackfilled retired-version proof MUST NOT create a duplicate business.
+                raise OwnerRegistrationError("HMAC_KEY_VERSION_STALE")
             digests.sort(key=lambda item: item[0])
 
             for key_ver, digest in digests:
@@ -567,27 +614,8 @@ class SQLOwnerReviewRepository:
                     store_id,
                 )
 
-            biz_role = "manager" if app["application_type"] == "existing_store_access" else "owner"
-            await conn.execute(
-                """
-                INSERT INTO public.business_memberships (business_id, user_id, role)
-                VALUES ($1, $2, $3)
-                ON CONFLICT (business_id, user_id) DO UPDATE SET revoked_at = NULL
-                """,
-                business_id,
-                app["applicant_user_id"],
-                biz_role,
-            )
-            await conn.execute(
-                """
-                INSERT INTO public.store_memberships (store_id, user_id)
-                VALUES ($1, $2)
-                ON CONFLICT (store_id, user_id) DO UPDATE SET revoked_at = NULL
-                """,
-                store_id,
-                app["applicant_user_id"],
-            )
-
+            # Update application to 'approved' BEFORE inserting memberships so PostgreSQL RLS on
+            # business_memberships and store_memberships verifies the approved application row!
             next_version = app["version"] + 1
             updated = await conn.fetchrow(
                 f"""
@@ -617,6 +645,28 @@ class SQLOwnerReviewRepository:
             if updated is None:
                 raise OwnerRegistrationError("INVALID_STATE_TRANSITION")
 
+            # Insert memberships with DO NOTHING (never resurrect previously revoked memberships!).
+            biz_role = "manager" if app["application_type"] == "existing_store_access" else "owner"
+            await conn.execute(
+                """
+                INSERT INTO public.business_memberships (business_id, user_id, role)
+                VALUES ($1, $2, $3)
+                ON CONFLICT (business_id, user_id) DO NOTHING
+                """,
+                business_id,
+                app["applicant_user_id"],
+                biz_role,
+            )
+            await conn.execute(
+                """
+                INSERT INTO public.store_memberships (store_id, user_id)
+                VALUES ($1, $2)
+                ON CONFLICT (store_id, user_id) DO NOTHING
+                """,
+                store_id,
+                app["applicant_user_id"],
+            )
+
             await conn.execute(
                 """
                 INSERT INTO public.owner_application_events (
@@ -633,11 +683,14 @@ class SQLOwnerReviewRepository:
                 decision.request_id,
             )
 
+            is_active, is_revoked = await self._membership_state(conn, store_id, app["applicant_user_id"])
             return OwnerReviewDecisionResult(
                 application=_row_to_app_view(updated),
                 business_id=str(business_id),
                 store_id=str(store_id),
-                membership_granted=True,
+                membership_granted=is_active,
+                membership_active=is_active,
+                membership_revoked=is_revoked,
                 replayed=False,
                 duplicate_business_detected=duplicate_detected,
             )

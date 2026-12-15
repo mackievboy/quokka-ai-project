@@ -68,16 +68,23 @@ erDiagram
    - `v1` 또는 `v2` 중 하나라도 기존 `business_id`와 충돌하면 신규 `businesses` 행을 생성하지 않고 기존 `business_id`에 `v2` 다이제스트를 연결한다.
    - 백필 완료 게이트 및 이전 키 제거 절차:
      1. **이중 기록 시작**: 모든 런타임을 `active=v2, previous=v1`로 배포. 신규 쓰기는 `(v1, H1)`과 `(v2, H2)`를 결정적 잠금 순서로 병행 기록.
-     2. **오프라인 백필**: 한시적 복호화·신규 HMAC 키를 부여받은 회전 작업이 기존 `businesses`를 복호화해 누락된 `(v2, H2, business_id)` 행을 삽입.
-     3. **백필 완료 게이트 (필수 `0` 확인)**:
+     2. **오프라인 백필**: 한시적 복호화·신규 HMAC 키를 부여받은 회전 작업이 기존 `businesses`와 **미심사(`submitted`/`under_review`) 신청에 연결된 구버전 `business_verification_proofs`** 를 복호화해 누락된 `hmac-v2` 다이제스트를 채운다(`quokka_guard_verification_proof` 트리거가 소비 상태 변경 없이 `secondary_*` 1회 백필만 허용).
+     3. **백필 완료 게이트 (두 쿼리 모두 필수 `0` 확인)**:
         ```sql
+        -- (a) businesses 백필 완료
         SELECT count(*) FROM public.businesses b
         WHERE NOT EXISTS (
             SELECT 1 FROM public.business_number_hmacs h
             WHERE h.business_id = b.id AND h.hmac_key_version = 'hmac-v2'
         );
+        -- (b) 미심사 구버전 verification_proofs 백필 완료
+        SELECT count(*) FROM public.owner_applications a
+        JOIN public.business_verification_proofs p ON p.id = a.verification_proof_id
+        WHERE a.status IN ('submitted', 'under_review')
+          AND p.hmac_key_version <> 'hmac-v2'
+          AND COALESCE(p.secondary_hmac_key_version, '') <> 'hmac-v2';
         ```
-     4. **전환 및 구버전 제거**: 전체 런타임을 `active=v2, previous=None`으로 전환 → 기존 `v1` 증빙 TTL(예: 15분) 경과 확인 → 회전 작업에서 `DELETE FROM public.business_number_hmacs WHERE hmac_key_version = 'hmac-v1'` 수행 → Secret Manager에서 `hmac-v1` 폐기.
+     4. **전환·실패 안전 차단 및 구버전 제거**: 전체 런타임을 `active_hmac_key_version='hmac-v2'`로 전환(미백필 `v1` 전용 증빙이 지연 도착하면 중복 사업자를 생성하지 않고 `HMAC_KEY_VERSION_STALE`로 실패 안전 차단) → 기존 미소비 `v1` 증빙 TTL 경과 확인 → `DELETE FROM public.business_number_hmacs WHERE hmac_key_version = 'hmac-v1'` → `hmac-v1` Secret 폐기.
    - 실제 키 공급(Secret Manager/KMS), 회전 주기, 폐기·백업 복구 정책은 **Infra 검토·확정 대상**으로 남긴다.
 
 ---
@@ -144,7 +151,12 @@ erDiagram
 - `OwnerReviewService` (`approve_application`, `reject_application`, `revoke_store_membership`):
   - **관리자 인증 정책 확정 전까지 HTTP 라우터 미활성화** (`admin_policy_enabled=False` 기본 차단).
   - `ReviewerAuthorizer`로 서버 측 승인자 신원·권한 검증(신청자 자가 승인 차단, 위조된 승인자 ID 차단).
-  - 승인 시 `businesses` + `business_number_hmacs` + `stores`(신규 `is_public=false, is_public_eligible=false`) + `business_stores` + `business_memberships` + `store_memberships` + `owner_applications` + `owner_application_events`를 **단일 트랜잭션으로 원자 커밋**.
+  - 승인 시 `businesses` + `business_number_hmacs` + `stores`(신규 `is_public=false, is_public_eligible=false`) + `business_stores` + `owner_applications(approved)` + `business_memberships` + `store_memberships`(`ON CONFLICT DO NOTHING`) + `owner_application_events`를 **단일 트랜잭션으로 원자 커밋**.
+  - **심사자 직접 SQL 신뢰 경계**:
+    - `quokka_owner_reviewer`의 `store_memberships`/`business_memberships` `INSERT` RLS는 `user_id <> quokka_actor_id()` 및 동일 심사자가 승인한 `owner_applications(status='approved')` 존재를 강제하여 미승인 임의 부여·자가 권한 부여를 DB 계층에서 차단한다.
+    - `UPDATE` RLS는 `USING (revoked_at IS NULL) WITH CHECK (revoked_at IS NOT NULL)`로 회수만 허용하고 회수된 권한의 복구(`revoked_at = NULL`)를 DB 계층에서 차단한다.
+    - `DEFERRABLE INITIALLY DEFERRED` 제약 트리거(`require_owner_application_audit_event`)가 승인/반려 커밋 시 대응하는 `owner_application_events` 존재를 강제한다.
+    - 승인 후 권한이 회수된 상태에서 동일 `decision_idempotency_key`로 재실행하면 권한을 부활시키지 않고 `replayed=true, membership_granted=false, membership_active=false, membership_revoked=true`를 반환한다.
 
 ---
 

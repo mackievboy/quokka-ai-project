@@ -241,17 +241,41 @@ CREATE POLICY reviewer_business_stores_insert ON public.business_stores
 CREATE POLICY reviewer_business_memberships_select ON public.business_memberships
     FOR SELECT TO quokka_owner_reviewer USING (true);
 CREATE POLICY reviewer_business_memberships_insert ON public.business_memberships
-    FOR INSERT TO quokka_owner_reviewer WITH CHECK (revoked_at IS NULL);
+    FOR INSERT TO quokka_owner_reviewer
+    WITH CHECK (
+        revoked_at IS NULL
+        AND user_id <> public.quokka_actor_id()
+        AND EXISTS (
+            SELECT 1 FROM public.owner_applications a
+            WHERE a.applicant_user_id = business_memberships.user_id
+              AND a.business_id = business_memberships.business_id
+              AND a.status = 'approved'
+              AND a.reviewed_by = public.quokka_actor_id()
+              AND a.reviewed_by <> a.applicant_user_id
+        )
+    );
 CREATE POLICY reviewer_business_memberships_update ON public.business_memberships
-    FOR UPDATE TO quokka_owner_reviewer USING (true) WITH CHECK (true);
+    FOR UPDATE TO quokka_owner_reviewer
+    USING (revoked_at IS NULL)
+    WITH CHECK (revoked_at IS NOT NULL);
 CREATE POLICY reviewer_applications_select ON public.owner_applications
     FOR SELECT TO quokka_owner_reviewer USING (true);
 CREATE POLICY reviewer_applications_update ON public.owner_applications
-    FOR UPDATE TO quokka_owner_reviewer USING (true) WITH CHECK (true);
+    FOR UPDATE TO quokka_owner_reviewer
+    USING (status IN ('submitted', 'under_review'))
+    WITH CHECK (
+        (status = 'under_review' AND reviewed_by IS NULL)
+        OR (
+            status IN ('approved', 'rejected')
+            AND reviewed_by = public.quokka_actor_id()
+            AND reviewed_by <> applicant_user_id
+        )
+    );
 CREATE POLICY reviewer_events_select ON public.owner_application_events
     FOR SELECT TO quokka_owner_reviewer USING (true);
 CREATE POLICY reviewer_events_insert ON public.owner_application_events
-    FOR INSERT TO quokka_owner_reviewer WITH CHECK (actor_type IN ('reviewer', 'system'));
+    FOR INSERT TO quokka_owner_reviewer
+    WITH CHECK (actor_type = 'reviewer' AND actor_id = public.quokka_actor_id());
 CREATE POLICY reviewer_stores_select ON public.stores
     FOR SELECT TO quokka_owner_reviewer USING (true);
 CREATE POLICY reviewer_stores_insert ON public.stores
@@ -261,9 +285,23 @@ CREATE POLICY reviewer_categories_select ON public.store_categories
 CREATE POLICY reviewer_store_memberships_select ON public.store_memberships
     FOR SELECT TO quokka_owner_reviewer USING (true);
 CREATE POLICY reviewer_store_memberships_insert ON public.store_memberships
-    FOR INSERT TO quokka_owner_reviewer WITH CHECK (revoked_at IS NULL);
+    FOR INSERT TO quokka_owner_reviewer
+    WITH CHECK (
+        revoked_at IS NULL
+        AND user_id <> public.quokka_actor_id()
+        AND EXISTS (
+            SELECT 1 FROM public.owner_applications a
+            WHERE a.applicant_user_id = store_memberships.user_id
+              AND a.approved_store_id = store_memberships.store_id
+              AND a.status = 'approved'
+              AND a.reviewed_by = public.quokka_actor_id()
+              AND a.reviewed_by <> a.applicant_user_id
+        )
+    );
 CREATE POLICY reviewer_store_memberships_update ON public.store_memberships
-    FOR UPDATE TO quokka_owner_reviewer USING (true) WITH CHECK (true);
+    FOR UPDATE TO quokka_owner_reviewer
+    USING (revoked_at IS NULL)
+    WITH CHECK (revoked_at IS NOT NULL);
 
 -- Explicit standalone column-level least-privilege grants (never combine privilege types with one column list).
 GRANT INSERT (id, ref_hash, user_id, purpose, idempotency_key, request_hash,
@@ -345,7 +383,7 @@ GRANT SELECT (application_id, version, previous_status, status, actor_type, acto
 GRANT INSERT (application_id, version, previous_status, status, actor_type, actor_id, action, safe_reason_code, request_id)
     ON public.owner_application_events TO quokka_owner_reviewer;
 
--- Immutability, anti-self-approval, and append-only triggers (all SECURITY INVOKER + fixed search_path).
+-- Immutability, anti-self-approval, audit-presence, and append-only triggers (all SECURITY INVOKER + fixed search_path).
 CREATE FUNCTION public.quokka_guard_verification_proof() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
@@ -353,15 +391,31 @@ BEGIN
         RAISE EXCEPTION 'Verification proof records cannot be deleted directly';
     END IF;
     IF TG_OP = 'UPDATE' THEN
-        IF OLD.consumed_at IS NOT NULL THEN
-            RAISE EXCEPTION 'Verification proof was already consumed';
-        END IF;
         IF (NEW.id, NEW.ref_hash, NEW.user_id, NEW.purpose, NEW.business_number_ciphertext, NEW.enc_key_version,
             NEW.business_number_hmac, NEW.hmac_key_version, NEW.verified_state, NEW.verified_at, NEW.expires_at)
            IS DISTINCT FROM
            (OLD.id, OLD.ref_hash, OLD.user_id, OLD.purpose, OLD.business_number_ciphertext, OLD.enc_key_version,
             OLD.business_number_hmac, OLD.hmac_key_version, OLD.verified_state, OLD.verified_at, OLD.expires_at) THEN
             RAISE EXCEPTION 'Verification proof attributes are immutable';
+        END IF;
+        -- Permit one-time offline HMAC key-rotation backfill of secondary_* on unreviewed proofs
+        -- without altering consumption state.
+        IF OLD.secondary_business_number_hmac IS NULL
+           AND NEW.secondary_business_number_hmac IS NOT NULL
+           AND NEW.secondary_hmac_key_version IS NOT NULL
+           AND NEW.secondary_hmac_key_version <> OLD.hmac_key_version
+           AND (NEW.consumed_at, NEW.consumed_by_application_id)
+               IS NOT DISTINCT FROM
+               (OLD.consumed_at, OLD.consumed_by_application_id) THEN
+            RETURN NEW;
+        END IF;
+        IF OLD.consumed_at IS NOT NULL THEN
+            RAISE EXCEPTION 'Verification proof was already consumed';
+        END IF;
+        IF (NEW.secondary_business_number_hmac, NEW.secondary_hmac_key_version)
+           IS DISTINCT FROM
+           (OLD.secondary_business_number_hmac, OLD.secondary_hmac_key_version) THEN
+            RAISE EXCEPTION 'Secondary HMAC cannot be altered during consumption';
         END IF;
     END IF;
     RETURN NEW;
@@ -412,6 +466,25 @@ BEGIN
     RETURN NEW;
 END $$;
 
+CREATE FUNCTION public.quokka_require_owner_application_audit() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
+BEGIN
+    IF NEW.status IN ('approved', 'rejected') THEN
+        IF NOT EXISTS (
+            SELECT 1 FROM public.owner_application_events e
+            WHERE e.application_id = NEW.id
+              AND e.version = NEW.version
+              AND e.status = NEW.status
+              AND e.action = NEW.status
+              AND e.actor_type = 'reviewer'
+              AND e.actor_id = NEW.reviewed_by
+        ) THEN
+            RAISE EXCEPTION 'Application decision requires matching audit event in same transaction';
+        END IF;
+    END IF;
+    RETURN NULL;
+END $$;
+
 CREATE FUNCTION public.quokka_keep_owner_application_event() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
@@ -420,6 +493,7 @@ END $$;
 
 REVOKE ALL ON FUNCTION public.quokka_guard_verification_proof(),
     public.quokka_guard_owner_application(),
+    public.quokka_require_owner_application_audit(),
     public.quokka_keep_owner_application_event()
     FROM PUBLIC, anon, authenticated, service_role,
          quokka_verification_api, quokka_owner_registration_api, quokka_owner_reviewer;
@@ -430,6 +504,10 @@ CREATE TRIGGER guard_verification_proof
 CREATE TRIGGER guard_owner_application
     BEFORE INSERT OR UPDATE OR DELETE ON public.owner_applications
     FOR EACH ROW EXECUTE FUNCTION public.quokka_guard_owner_application();
+CREATE CONSTRAINT TRIGGER require_owner_application_audit_event
+    AFTER UPDATE ON public.owner_applications
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION public.quokka_require_owner_application_audit();
 CREATE TRIGGER keep_owner_application_event
     BEFORE UPDATE OR DELETE ON public.owner_application_events
     FOR EACH ROW EXECUTE FUNCTION public.quokka_keep_owner_application_event();
