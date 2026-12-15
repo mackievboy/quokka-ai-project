@@ -208,8 +208,8 @@ class SQLOwnerRegistrationRepository:
             #    concurrent retries replay cleanly (200) and differing inputs consistently yield 409,
             #    without colliding prematurely on UNIQUE(verification_proof_id).
             await conn.fetchval(
-                "SELECT pg_advisory_xact_lock(hashtextextended('app_idem:' || $1::text || ':' || $2, 0))",
-                actor,
+                "SELECT pg_advisory_xact_lock(hashtextextended('app_idem:' || $1 || ':' || $2, 0))",
+                str(actor),
                 key,
             )
 
