@@ -18,7 +18,8 @@ const fixture = {
 }
 
 const params = new URLSearchParams(window.location.search)
-const data = params.get('empty') === '1' ? null : fixture
+// 공개 배포 URL/DTO가 확정되기 전에는 Fixture만 표시합니다.
+const data = params.has('storeId') || params.get('empty') === '1' ? null : { ...fixture, isOpen: params.get('closed') === '1' ? false : fixture.isOpen }
 const page = document.querySelector('#content')
 const emptyState = document.querySelector('#empty-state')
 
@@ -31,7 +32,6 @@ if (!data) {
   emptyState.hidden = false
 } else {
   page.hidden = false
-  text('#hero-emoji', data.heroEmoji)
   text('#store-name', data.name)
   text('#store-description', data.description)
   text('#open-status', data.isOpen ? '영업 중' : '영업 종료')
@@ -66,7 +66,8 @@ if (!data) {
   }
 
   document.querySelector('#map-button').addEventListener('click', () => {
-    window.location.href = `geo:0,0?q=${encodeURIComponent(data.area)}`
+    if (!data.area) { text('#action-message', '검색할 위치 정보가 없습니다.'); return }
+    window.open(`https://map.kakao.com/link/search/${encodeURIComponent(data.area)}`, '_blank', 'noopener,noreferrer')
   })
 
   document.querySelector('#share-button').addEventListener('click', async () => {

@@ -7,6 +7,7 @@ import { Image, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'r
 import { AppCard } from '../../components/AppCard'
 import { AppScreen } from '../../components/AppScreen'
 import { TrukuIllustration } from '../../components/TrukuIllustration'
+import { useAppState } from '../../hooks/useAppState'
 import type { RootStackParamList } from '../../navigation/types'
 import { colors, radius, spacing } from '../../styles/theme'
 
@@ -22,6 +23,8 @@ export function OwnerDashboardScreen() {
   const { width } = useWindowDimensions()
   const heroHeight = Math.max(150, Math.min(260, Math.round((width - 40) / 2.1)))
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
+  const { ownerApplication, profileAlias } = useAppState()
+  const greetingName = ownerApplication?.truckName || profileAlias || '트럭세권 점주'
 
   return (
     <AppScreen hideWinterAccent>
@@ -37,18 +40,18 @@ export function OwnerDashboardScreen() {
           </View>
         </View>
         <View style={styles.heading}>
-          <Text accessibilityRole="header" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.65} style={[styles.title, winter && styles.winterTitle]}>안녕하세요, 쿼카 푸드트럭 님</Text>
+          <Text accessibilityRole="header" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.65} style={[styles.title, winter && styles.winterTitle]}>안녕하세요, {greetingName} 님</Text>
           <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7} style={[styles.subtitle, winter && styles.winterSub]}>운영 현황을 한눈에 확인해 보세요.</Text>
         </View>
       </View>
       <View style={styles.metrics}>
-        <AppCard style={[styles.metric, styles.metricGreen]}><Text style={styles.metricLabel}>오늘 방문 수</Text><Text style={styles.metricValue}>128</Text><Text style={styles.metricUnit}>명</Text></AppCard>
-        <AppCard style={[styles.metric, styles.metricPink]}><Text style={styles.metricLabel}>찜한 수</Text><Text style={styles.metricValue}>42</Text><Text style={styles.metricUnit}>회</Text></AppCard>
+        <AppCard style={[styles.metric, styles.metricGreen]}><Text style={styles.metricLabel}>오늘 방문 수</Text><Text style={styles.metricValue}>–</Text><Text style={styles.metricUnit}>집계 미연동</Text></AppCard>
+        <AppCard style={[styles.metric, styles.metricPink]}><Text style={styles.metricLabel}>찜한 수</Text><Text style={styles.metricValue}>–</Text><Text style={styles.metricUnit}>집계 미연동</Text></AppCard>
       </View>
       <Pressable accessibilityRole="button" onPress={() => navigation.navigate('OwnerProfileSettings')}><AppCard style={styles.profileRow}><Text style={styles.adminTitle}>점주 프로필·설정</Text><MaterialCommunityIcons name="chevron-right" size={22} color={colors.brownSoft} /></AppCard></Pressable>
       <View style={styles.shortcuts}>
         {shortcuts.map((item, index) => (
-          <Pressable key={item.label} style={styles.shortcut} onPress={() => index === 0 ? navigation.navigate('OwnerTabs', { screen: 'OwnerTruck' }) : index === 1 ? navigation.navigate('OwnerTabs', { screen: 'OwnerMenu' }) : navigation.navigate(item.route)}>
+          <Pressable accessibilityRole="button" accessibilityLabel={item.label} key={item.label} style={styles.shortcut} onPress={() => index === 0 ? navigation.navigate('OwnerTabs', { screen: 'OwnerTruck' }) : index === 1 ? navigation.navigate('OwnerTabs', { screen: 'OwnerMenu' }) : navigation.navigate(item.route)}>
             <View style={styles.shortcutIcon}><MaterialCommunityIcons name={item.icon} size={25} color={colors.orange} /></View>
             <Text style={styles.shortcutText}>{item.label}</Text>
           </Pressable>
@@ -56,7 +59,7 @@ export function OwnerDashboardScreen() {
       </View>
       <Pressable accessibilityRole="button" onPress={() => navigation.navigate('OwnerSchedule')}><AppCard style={styles.notice}>
         <View style={styles.noticeIcon}><MaterialCommunityIcons name="calendar-check" size={25} color={colors.green} /></View>
-        <View style={styles.noticeCopy}><Text style={styles.noticeTitle}>내일 영업 일정이 등록되어 있습니다.</Text><Text style={styles.noticeText}>서울숲 가족마당 · 11:00–17:00</Text></View>
+        <View style={styles.noticeCopy}><Text style={styles.noticeTitle}>영업 일정 확인</Text><Text style={styles.noticeText}>일정 화면의 개발용 미리보기를 확인해 주세요.</Text></View>
         <MaterialCommunityIcons name="chevron-right" size={22} color={colors.brownSoft} />
       </AppCard></Pressable>
       {(__DEV__ && process.env.EXPO_PUBLIC_SHOW_DEV_TOOLS === '1') ? <AppCard style={styles.admin}><Text style={styles.adminTitle}>운영 관리</Text><Text style={styles.adminText}>관리자 신청 검토 화면도 함께 확인할 수 있어요.</Text><Pressable onPress={() => navigation.navigate('AdminDashboard')}><Text style={styles.adminLink}>관리자 화면 열기 →</Text></Pressable></AppCard> : null}

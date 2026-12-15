@@ -4,9 +4,10 @@ import { MaterialCommunityIcons } from '@expo/vector-icons'
 import { useIsFocused, useNavigation, useRoute } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { StatusBar } from 'expo-status-bar'
-import { useEffect, useMemo, useState } from 'react'
+import * as Location from 'expo-location'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { normalizeCustomerSearch } from '../../features/seasonal/customerSearchText'
-import { Image, ImageBackground, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native'
+import { Image, ImageBackground, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { categories, foodTrucks } from '../../api/mockData'
@@ -15,11 +16,13 @@ import { useMockPhotography } from '../../features/seasonal/christmasMockPhotogr
 import { getChristmasPose, trukuAssets } from '../../assets/truku'
 import { useSeasonalTheme } from '../../features/seasonal/SeasonalTheme'
 import { StatusView } from '../../components/StatusView'
+import { OfflineBanner } from '../../components/OfflineBanner'
+import { SkeletonCard } from '../../components/SkeletonCard'
 import { useAppState } from '../../hooks/useAppState'
 import { PremiumPublicTruckCard } from '../../components/customer/PremiumPublicTruckCard'
 import { PublicReadStatus } from '../../components/publicRead/PublicReadStatus'
 import { isOfficialPublicReadBackendEnabled } from '../../features/publicRead/runtime'
-import { usePublicStoreList } from '../../features/publicRead/usePublicRead'
+import { usePublicFavoriteStores, usePublicStoreList } from '../../features/publicRead/usePublicRead'
 import type { RootStackParamList } from '../../navigation/types'
 import { premiumColors, premiumShadow } from '../../styles/theme'
 
@@ -33,6 +36,11 @@ const P = {
   paper: '#FFFFFF',
   green: premiumColors.sage,
 } as const
+
+function mockDistanceMetres(distance: string) {
+  const value = Number.parseFloat(distance)
+  return distance.endsWith('km') ? value * 1000 : value
+}
 
 function ResultCard({ truck, onOpen }: { truck: FoodTruck; onOpen: () => void }) {
   const premiumPhotography = useMockPhotography()
@@ -76,20 +84,56 @@ export function CustomerSearchScreen() {
   const [query, setQuery] = useState(params?.initialQuery ?? '')
   const [appliedQuery, setAppliedQuery] = useState(params?.initialQuery ?? '')
   const [category, setCategory] = useState<(typeof categories)[number]>(initial)
-  const publicStores = usePublicStoreList(backendMode, { q: appliedQuery.trim() || undefined, limit: 20 })
+  const [openOnly, setOpenOnly] = useState(false)
+  const [distanceSort, setDistanceSort] = useState(false)
+  const [distanceOrigin, setDistanceOrigin] = useState<{ latitude: number; longitude: number } | null>(null)
+  const [locationChecking, setLocationChecking] = useState(false)
+  const [distanceMessage, setDistanceMessage] = useState<string | null>(null)
+  const distanceRun = useRef(0)
+  useEffect(() => () => { distanceRun.current += 1 }, [])
+  const { recentSearches, addRecentSearch, removeRecentSearch, clearRecentSearches, recentViewedTruckIds } = useAppState()
+  const publicRecentViewed = usePublicFavoriteStores(backendMode, recentViewedTruckIds)
+  const publicStores = usePublicStoreList(backendMode, {
+    q: appliedQuery.trim() || undefined,
+    openNow: openOnly ? true : undefined,
+    sort: distanceSort && distanceOrigin ? 'distance' : undefined,
+    latitude: distanceSort ? distanceOrigin?.latitude : undefined,
+    longitude: distanceSort ? distanceOrigin?.longitude : undefined,
+    limit: 20,
+  })
   useEffect(() => {
     setQuery(params?.initialQuery ?? '')
     setAppliedQuery(params?.initialQuery ?? '')
     setCategory(initial)
   }, [route.key, params?.initialQuery, initial])
   const filtered = useMemo(
-    () => foodTrucks.filter((truck) => (category === '전체' || truck.category === category) && normalizeCustomerSearch(`${truck.name} ${truck.menus.map((menu) => menu.name).join(' ')}`).includes(normalizeCustomerSearch(query))),
-    [category, query],
+    () => foodTrucks.filter((truck) => (category === '전체' || truck.category === category) && (!openOnly || truck.open) && normalizeCustomerSearch(`${truck.name} ${truck.menus.map((menu) => menu.name).join(' ')}`).includes(normalizeCustomerSearch(query))).sort((a, b) => distanceSort ? mockDistanceMetres(a.distance) - mockDistanceMetres(b.distance) : 0),
+    [category, query, openOnly, distanceSort],
   )
+
+  const submitSearch = () => { setAppliedQuery(query); addRecentSearch(query) }
+  const enableDistanceSort = async () => {
+    if (!backendMode) { setDistanceSort(true); return }
+    if (locationChecking) return
+    const run = ++distanceRun.current
+    setLocationChecking(true)
+    setDistanceMessage(null)
+    try {
+      const permission = await Location.requestForegroundPermissionsAsync()
+      if (!permission.granted) throw new Error('permission')
+      const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced })
+      if (run !== distanceRun.current) return
+      const { latitude, longitude } = position.coords
+      if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) throw new Error('coordinate')
+      setDistanceOrigin({ latitude, longitude })
+      setDistanceSort(true)
+    } catch { if (run === distanceRun.current) setDistanceMessage('위치를 확인하지 못해 거리순으로 정렬할 수 없습니다. 권한과 GPS를 확인해 주세요.') }
+    finally { if (run === distanceRun.current) setLocationChecking(false) }
+  }
 
   return <SafeAreaView style={styles.safe} edges={route.name === 'CustomerSearchTab' ? ['top', 'left', 'right'] : ['top', 'left', 'right', 'bottom']}>
     {focused ? <StatusBar style="dark" /> : null}
-    <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.content}>
+    <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.content} refreshControl={backendMode ? <RefreshControl refreshing={publicStores.loading} onRefresh={publicStores.reload} /> : undefined}>
       <View style={styles.top}>
         {route.name === 'CustomerSearch' && navigation.canGoBack() ? <Pressable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={() => navigation.goBack()} style={styles.back}><MaterialCommunityIcons name="arrow-left" size={20} color={P.ink} /></Pressable> : null}
         <Text style={styles.topTitle}>푸드트럭 찾기</Text>
@@ -105,17 +149,28 @@ export function CustomerSearchScreen() {
         <Image accessibilityLabel="트럭세권 공식 트쿠" source={winter ? getChristmasPose('search') : trukuAssets.standard.fullbody} resizeMode="contain" style={[styles.mascot, compact && styles.mascotCompact]} />
       </View> : null}
 
+      <OfflineBanner onRetry={backendMode ? publicStores.reload : undefined} />
       <View style={styles.searchBox}>
         <MaterialCommunityIcons name="magnify" size={23} color={P.orange} />
-        <TextInput accessibilityLabel="푸드트럭과 메뉴 검색어" value={query} onChangeText={setQuery} onSubmitEditing={() => setAppliedQuery(query)} placeholder="메뉴, 푸드트럭을 검색해 봐" placeholderTextColor={P.secondary} returnKeyType="search" style={styles.input} />
-        {query ? <Pressable accessibilityRole="button" accessibilityLabel="검색어 지우기" onPress={() => setQuery('')}><MaterialCommunityIcons name="close-circle" size={19} color={P.secondary} /></Pressable> : null}
+        <TextInput accessibilityLabel="푸드트럭과 메뉴 검색어" value={query} onChangeText={setQuery} onSubmitEditing={submitSearch} placeholder="메뉴, 푸드트럭을 검색해 봐" placeholderTextColor={P.secondary} returnKeyType="search" style={styles.input} />
+        {query ? <Pressable accessibilityRole="button" accessibilityLabel="검색어 지우기" onPress={() => { setQuery(''); setAppliedQuery('') }}><MaterialCommunityIcons name="close-circle" size={19} color={P.secondary} /></Pressable> : null}
       </View>
+      <Pressable accessibilityRole="button" onPress={submitSearch} style={styles.searchSubmit}><Text style={styles.searchSubmitText}>검색</Text></Pressable>
+      {!query && recentSearches.length ? <View><View style={styles.recentHeader}><Text style={styles.recentTitle}>최근 검색어 · 이 기기</Text><Pressable accessibilityRole="button" onPress={clearRecentSearches}><Text style={styles.recentClear}>전체 삭제</Text></Pressable></View><View style={styles.recentItems}>{recentSearches.map((item) => <View key={item} style={styles.recentChip}><Pressable accessibilityRole="button" accessibilityLabel={`${item} 다시 검색`} onPress={() => { setQuery(item); setAppliedQuery(item); addRecentSearch(item) }}><Text style={styles.recentChipText}>{item}</Text></Pressable><Pressable accessibilityRole="button" accessibilityLabel={`${item} 검색어 삭제`} hitSlop={6} onPress={() => removeRecentSearch(item)}><MaterialCommunityIcons name="close" size={14} color={P.secondary} /></Pressable></View>)}</View></View> : null}
+      {!query && (backendMode ? publicRecentViewed.items.length > 0 : recentViewedTruckIds.length > 0) ? <View><Text style={styles.recentTitle}>최근 본 매장 · 이 기기</Text><View style={styles.recentItems}>{backendMode ? publicRecentViewed.items.map((store) => <Pressable key={store.id} accessibilityRole="button" onPress={() => navigation.navigate('TruckDetail', { truckId: store.id })} style={styles.recentChip}><Text style={styles.recentChipText}>{store.name}</Text></Pressable>) : recentViewedTruckIds.map((id) => foodTrucks.find((truck) => truck.id === id)).filter((truck): truck is FoodTruck => Boolean(truck)).map((truck) => <Pressable key={truck.id} accessibilityRole="button" onPress={() => navigation.navigate('TruckDetail', { truckId: truck.id })} style={styles.recentChip}><Text style={styles.recentChipText}>{truck.name}</Text></Pressable>)}</View></View> : null}
 
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
         {categories.map((item) => <Pressable accessibilityRole="button" key={item} disabled={backendMode && item !== '전체'} accessibilityState={{ selected: category === item, disabled: backendMode && item !== '전체' }} onPress={() => setCategory(item)} style={[styles.filter, category === item && styles.filterSelected, backendMode && item !== '전체' && styles.filterDisabled]}>
           <Text style={[styles.filterText, category === item && styles.filterTextSelected]}>{item}</Text>
         </Pressable>)}
       </ScrollView>
+      {backendMode ? <Text style={styles.catalogNotice}>카테고리별 세부 필터는 공개 카테고리 목록 API 연동 후 활성화됩니다.</Text> : null}
+      <View style={styles.quickFilters}>
+        <Pressable accessibilityRole="button" accessibilityState={{ selected: openOnly }} onPress={() => setOpenOnly((value) => !value)} style={[styles.quickFilter, openOnly && styles.quickFilterActive]}><Text style={styles.quickFilterText}>영업 중만</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityState={{ selected: distanceSort, disabled: locationChecking }} disabled={locationChecking} onPress={() => distanceSort ? (distanceRun.current += 1, setDistanceSort(false)) : void enableDistanceSort()} style={[styles.quickFilter, distanceSort && styles.quickFilterActive]}><Text style={styles.quickFilterText}>{locationChecking ? '위치 확인 중…' : '거리순'}</Text></Pressable>
+      </View>
+      {distanceSort ? <Text accessibilityLiveRegion="polite" style={styles.catalogNotice}>{backendMode ? '확인된 현재 위치 기준으로 가까운 푸드트럭부터 정렬했습니다.' : '예시 거리 정보 기준으로 가까운 순 정렬을 적용했습니다.'}</Text> : null}
+      {distanceMessage ? <Text accessibilityLiveRegion="polite" style={styles.catalogNotice}>{distanceMessage}</Text> : null}
 
       <View style={styles.resultHeading}>
         <View style={{ flex: 1, minWidth: 0 }}>
@@ -128,13 +183,13 @@ export function CustomerSearchScreen() {
 
       <View style={styles.list}>
         {backendMode ? <>
-          {publicStores.loading ? <Text style={styles.backendNotice}>공개 푸드트럭을 불러오는 중이에요.</Text> : null}
+          {publicStores.loading ? <View style={styles.list}><Text style={styles.backendNotice}>공개 푸드트럭을 불러오는 중이에요.</Text><SkeletonCard /><SkeletonCard /></View> : null}
           {publicStores.error ? <PublicReadStatus error={publicStores.error} onRetry={publicStores.reload} /> : null}
-          {!publicStores.loading && !publicStores.error && publicStores.items.length === 0 ? <StatusView tone="empty" title="검색 결과가 없어요" description="다른 검색어를 입력해 보세요." actionLabel="검색 초기화" onAction={() => { setQuery(''); setAppliedQuery('') }} /> : null}
+          {!publicStores.loading && !publicStores.error && publicStores.items.length === 0 ? <StatusView tone="empty" title="검색 결과가 없어요" description="다른 검색어를 입력하거나 영업 중 필터를 해제해 보세요." actionLabel="검색 초기화" onAction={() => { setQuery(''); setAppliedQuery(''); setOpenOnly(false); setDistanceSort(false) }} /> : null}
           {publicStores.items.map((store) => <PremiumPublicTruckCard key={store.id} store={store} onPress={() => navigation.navigate('TruckDetail', { truckId: store.id })} />)}
           {publicStores.nextCursor ? <Pressable accessibilityRole="button" disabled={publicStores.loadingMore} onPress={publicStores.loadMore} style={styles.loadMore}><Text style={styles.loadMoreText}>{publicStores.loadingMore ? '불러오는 중…' : '푸드트럭 더 보기'}</Text></Pressable> : null}
         </> : filtered.length ? filtered.map((truck) => <ResultCard key={truck.id} truck={truck} onOpen={() => navigation.navigate('TruckDetail', { truckId: truck.id })} />) :
-          <StatusView tone="empty" title="검색 결과가 없어요" description="다른 메뉴나 푸드트럭 이름을 입력하거나 카테고리를 바꿔 보세요." actionLabel="검색 초기화" onAction={() => { setQuery(''); setCategory('전체') }} />}
+          <StatusView tone="empty" title="검색 결과가 없어요" description="다른 메뉴나 푸드트럭 이름을 입력하거나 필터를 바꿔 보세요." actionLabel="검색 초기화" onAction={() => { setQuery(''); setAppliedQuery(''); setCategory('전체'); setOpenOnly(false); setDistanceSort(false) }} />}
       </View>
       {!backendMode ? <Text style={styles.notice}>매장·영업 정보는 예시입니다.</Text> : null}
     </ScrollView>
@@ -143,7 +198,7 @@ export function CustomerSearchScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex:1, backgroundColor:P.ivory },
-  content: { gap:17, paddingHorizontal:18, paddingBottom:24 },
+  content: { width: '100%', maxWidth: 720, alignSelf: 'center', gap:17, paddingHorizontal:18, paddingBottom:24 },
   top: { minHeight:55, flexDirection:'row', alignItems:'center', justifyContent:'space-between', gap:8 },
   back: { width:44,height:44,alignItems:'center',justifyContent:'center',borderRadius:20,backgroundColor:P.paper },
   topTitle: { flex:1,color:P.ink,fontSize:18,fontWeight:'900',letterSpacing:-0.7 },
@@ -165,6 +220,18 @@ const styles = StyleSheet.create({
   searchBox: { height:58,flexDirection:'row',alignItems:'center',gap:12,paddingHorizontal:17,borderRadius:18,backgroundColor:P.paper,borderWidth:1,borderColor:P.border,...premiumShadow },
   input: { flex:1,minWidth:0,color:P.ink,fontSize:14,fontWeight:'700' },
   filters: { gap:8,paddingVertical:2 },
+  searchSubmit: { alignSelf: 'flex-end', minHeight: 40, justifyContent: 'center', paddingHorizontal: 18, borderRadius: 14, backgroundColor: P.orange },
+  searchSubmitText: { color: P.paper, fontSize: 12, fontWeight: '900' },
+  recentHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  recentTitle: { color: P.ink, fontSize: 12, fontWeight: '900' },
+  recentClear: { color: P.secondary, fontSize: 11 },
+  recentItems: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 8 },
+  recentChip: { flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: 16, borderWidth: 1, borderColor: P.border, backgroundColor: P.paper, paddingHorizontal: 12, paddingVertical: 8 },
+  recentChipText: { color: P.ink, fontSize: 11 },
+  quickFilters: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  quickFilter: { minHeight: 40, justifyContent: 'center', paddingHorizontal: 13, borderRadius: 14, borderWidth: 1, borderColor: P.border, backgroundColor: P.paper },
+  quickFilterActive: { backgroundColor: P.pale, borderColor: P.orange },
+  quickFilterText: { color: P.ink, fontSize: 11, fontWeight: '800' },
   filter: { minHeight:41,justifyContent:'center',paddingHorizontal:18,borderRadius:24,backgroundColor:P.paper,borderWidth:1,borderColor:P.border },
   filterSelected: { backgroundColor:P.orange,borderColor:P.orange },
   filterText: { color:P.secondary,fontSize:12,fontWeight:'800' },

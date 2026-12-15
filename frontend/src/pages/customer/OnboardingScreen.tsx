@@ -72,7 +72,7 @@ export function OnboardingScreen({ navigation }: Props) {
       <ScrollView ref={body} style={styles.body} contentContainerStyle={styles.bodyContent} showsVerticalScrollIndicator={false}>
         <View style={[styles.visual, { height: visualHeight }]}>
           <ChristmasHeroTrim /><ChristmasTrim corner />
-          <View style={styles.mascotLabel}><Text style={styles.mascotText}>tuku</Text></View>
+          <View style={styles.mascotLabel}><Text style={styles.mascotText}>트쿠</Text></View>
           <TrukuIllustration mood={slide.mood} christmasPose={slide.pose} size={Math.max(1, Math.min(210, visualHeight - 18, cardWidth - 20))} />
         </View>
         <View style={styles.copy} accessibilityLiveRegion="polite">

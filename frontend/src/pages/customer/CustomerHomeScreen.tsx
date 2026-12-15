@@ -6,7 +6,7 @@ import { useIsFocused, useNavigation } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { StatusBar } from 'expo-status-bar'
 import { useEffect, useRef, useState } from 'react'
-import { Animated, Easing, Image, ImageBackground, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native'
+import { Animated, Easing, Image, ImageBackground, Keyboard, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { foodTrucks } from '../../api/mockData'
@@ -16,7 +16,9 @@ import { getChristmasPose, trukuAssets } from '../../assets/truku'
 import { useSeasonalTheme } from '../../features/seasonal/SeasonalTheme'
 import { useAppState } from '../../hooks/useAppState'
 import { PremiumPublicTruckCard } from '../../components/customer/PremiumPublicTruckCard'
+import { OfflineBanner } from '../../components/OfflineBanner'
 import { PublicReadStatus } from '../../components/publicRead/PublicReadStatus'
+import { SkeletonCard } from '../../components/SkeletonCard'
 import { isOfficialPublicReadBackendEnabled } from '../../features/publicRead/runtime'
 import { usePublicStoreList } from '../../features/publicRead/usePublicRead'
 import type { RootStackParamList } from '../../navigation/types'
@@ -127,18 +129,21 @@ export function CustomerHomeScreen() {
   const { width: windowWidth } = useWindowDimensions()
   const [layoutWidth, setLayoutWidth] = useState(0)
   const width = layoutWidth || windowWidth
+  const contentWidth = Math.min(width, 720)
   const { season } = useSeasonalTheme()
   const winter = season === 'christmas'
   const truku = winter ? trukuAssets.christmas : trukuAssets.standard
   const compact = width < 360
   const side = compact ? 14 : 19
-  const cardWidth = Math.max(1, (width - side * 2 - 12) / 2)
+  const cardWidth = Math.max(1, (contentWidth - side * 2 - 12) / 2)
   const [query, setQuery] = useState('')
+  const { addRecentSearch } = useAppState()
   const backendMode = isOfficialPublicReadBackendEnabled()
   const publicStores = usePublicStoreList(backendMode, { limit: 2 })
   const openSearch = () => navigation.navigate('CustomerSearch')
   const submitSearch = (value: string) => {
     Keyboard.dismiss()
+    addRecentSearch(value)
     navigation.push('CustomerSearch', { initialQuery: value.trim(), initialCategory: '전체' })
   }
   const openMap = () => navigation.navigate('CustomerTabs', { screen: 'CustomerMap' })
@@ -147,7 +152,7 @@ export function CustomerHomeScreen() {
 
   return <View onLayout={({ nativeEvent: { layout } }) => setLayoutWidth(previous => previous === layout.width ? previous : layout.width)} style={[styles.screen, winter && styles.winterScreen]}>
     {focused ? <StatusBar style="dark" /> : null}
-    <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent} accessibilityLabel="트럭세권 소비자 홈">
+    <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent} refreshControl={backendMode ? <RefreshControl refreshing={publicStores.loading} onRefresh={publicStores.reload} /> : undefined} accessibilityLabel="트럭세권 소비자 홈">
       <SafeAreaView edges={['top', 'left', 'right']} style={winter ? styles.winterSafe : styles.safe}>
         <View style={[styles.topline, { paddingHorizontal: side }]}>
           <View style={styles.brand}>
@@ -161,7 +166,8 @@ export function CustomerHomeScreen() {
         </View>
       </SafeAreaView>
 
-      {winter ? <View style={styles.winterRibbon}><ChristmasTrim /><Text style={styles.winterRibbonText}>tuku와 함께하는 크리스마스 · 2026</Text><MaterialCommunityIcons name="snowflake" size={16} color={P.gold} /></View> : null}
+      {winter ? <View style={styles.winterRibbon}><ChristmasTrim /><Text style={styles.winterRibbonText}>트럭세권 · 트쿠와 함께하는 크리스마스 · 2026</Text><MaterialCommunityIcons name="snowflake" size={16} color={P.gold} /></View> : null}
+      <View style={{ paddingHorizontal: side }}><OfflineBanner onRetry={backendMode ? publicStores.reload : undefined} /></View>
 
       {/* Archive-approved concept: full-bleed food-truck hero, large official Truku and real UI controls. */}
       {winter ? <View style={[styles.winterHeroCard, { marginHorizontal: side }]}>
@@ -233,7 +239,7 @@ export function CustomerHomeScreen() {
           <Text style={[styles.sectionMapLinkText, winter && styles.sectionMapWinter]}>트럭 지도로 둘러보기</Text><MaterialCommunityIcons name="arrow-right" size={16} color={P.orange} />
         </Pressable>
         {backendMode ? <View style={styles.publicTruckList}>
-          {publicStores.loading ? <Text style={styles.backendNotice}>공개 푸드트럭을 불러오는 중이에요.</Text> : null}
+          {publicStores.loading ? <View style={styles.publicTruckList}><Text style={styles.backendNotice}>공개 푸드트럭을 불러오는 중이에요.</Text><SkeletonCard /><SkeletonCard /></View> : null}
           {publicStores.error ? <PublicReadStatus error={publicStores.error} onRetry={publicStores.reload} /> : null}
           {!publicStores.loading && !publicStores.error && publicStores.items.length === 0 ? <Text style={styles.backendNotice}>현재 공개된 푸드트럭이 없어요.</Text> : null}
           {publicStores.items.map((store) => <PremiumPublicTruckCard key={store.id} store={store} onPress={() => navigation.navigate('TruckDetail', { truckId: store.id })} />)}
@@ -344,7 +350,7 @@ const styles = StyleSheet.create({
   approvedSearchText: { color: P.ink, flex: 1, minWidth: 0, paddingVertical: 7, fontSize: 13, fontWeight: '700' },
   screen: { flex: 1, backgroundColor: P.canvas },
   winterScreen: { backgroundColor: P.canvas },
-  scrollContent: { paddingBottom: 36, gap: 16 },
+  scrollContent: { width: '100%', maxWidth: 720, alignSelf: 'center', paddingBottom: 36, gap: 16 },
   safe: { backgroundColor: P.canvas },
   winterSafe: { backgroundColor: P.canvas },
   topline: { minHeight: 59, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 5 },

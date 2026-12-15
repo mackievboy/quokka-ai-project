@@ -1,18 +1,22 @@
+import * as Clipboard from 'expo-clipboard'
 import { ChristmasTrim } from '../../components/ChristmasTrim'
 import { useIsFocused } from '@react-navigation/native'
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { StatusBar } from 'expo-status-bar'
 import { useEffect, useState } from 'react'
-import { Alert, Image, ImageBackground, Linking, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native'
+import { Alert, Image, ImageBackground, Linking, Platform, Pressable, RefreshControl, ScrollView, Share, StyleSheet, Text, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { foodTrucks } from '../../api/mockData'
 import { useMockPhotography } from '../../features/seasonal/christmasMockPhotography'
 import { AppScreen } from '../../components/AppScreen'
+import { OfflineBanner } from '../../components/OfflineBanner'
+import { SkeletonCard } from '../../components/SkeletonCard'
 import { StatusView } from '../../components/StatusView'
 import { TrukuIllustration } from '../../components/TrukuIllustration'
 import { useAppState } from '../../hooks/useAppState'
+import { kakaoDirectionsUrl, kakaoSearchUrl } from '../../features/map/kakaoLinks'
 import type { RootStackParamList } from '../../navigation/types'
 import { premiumColors, premiumRadius, premiumSpacing } from '../../styles/theme'
 import { PublicReadStatus } from '../../components/publicRead/PublicReadStatus'
@@ -27,14 +31,16 @@ const FALLBACK_TRUCK = require('../../assets/christmas/approved-pack/trucks/red_
 
 function BackendTruckDetail({ navigation, storeId }: { navigation: Props['navigation']; storeId: string }) {
   const focused = useIsFocused()
-  const { favoriteIds, toggleFavorite } = useAppState()
+  const { favoriteIds, toggleFavorite, recordViewedTruck } = useAppState()
   const [tab, setTab] = useState<DetailTab>('menu')
   const [imageFailed, setImageFailed] = useState(false)
+  const [shareFeedback, setShareFeedback] = useState('')
   const state = usePublicStoreDetail(true, storeId)
   const detail = state.detail
   useEffect(() => setImageFailed(false), [detail?.imageUrl])
+  useEffect(() => { if (detail?.id) recordViewedTruck(detail.id) }, [detail?.id])
 
-  if (state.loading && !detail) return <AppScreen title="푸드트럭 상세"><Text style={styles.loadingText}>공개 매장 정보를 불러오는 중이에요.</Text></AppScreen>
+  if (state.loading && !detail) return <AppScreen title="푸드트럭 상세"><Text style={styles.loadingText}>공개 매장 정보를 불러오는 중이에요.</Text><SkeletonCard /><SkeletonCard /></AppScreen>
   if (state.error || !detail) return <AppScreen title="푸드트럭 상세"><PublicReadStatus error={state.error ?? 'not-found'} onRetry={state.reload} /></AppScreen>
 
   const liked = favoriteIds.has(detail.id)
@@ -43,14 +49,25 @@ function BackendTruckDetail({ navigation, storeId }: { navigation: Props['naviga
   const hasCoordinates = detail.displayLocation?.latitude !== null && detail.displayLocation?.latitude !== undefined && detail.displayLocation?.longitude !== null && detail.displayLocation?.longitude !== undefined
   const openDirections = async () => {
     if (!hasCoordinates) return
-    const url = `geo:${detail.displayLocation?.latitude},${detail.displayLocation?.longitude}`
-    if (await Linking.canOpenURL(url)) await Linking.openURL(url)
-    else Alert.alert('지도 앱을 열 수 없어요', '외부 지도 앱에서 위치를 확인해 주세요.')
+    const url = kakaoDirectionsUrl(detail.name, { latitude: detail.displayLocation!.latitude!, longitude: detail.displayLocation!.longitude! })
+    if (!url) { Alert.alert('위치 정보 없음', '유효한 영업 위치 좌표가 없습니다.'); return }
+    try { await Linking.openURL(url) } catch { setShareFeedback('카카오맵을 열 수 없습니다. 잠시 후 다시 시도해 주세요.'); if (Platform.OS !== 'web') Alert.alert('카카오맵을 열 수 없어요', '잠시 후 다시 시도해 주세요.') }
+  }
+  const shareStore = async () => {
+    const message = `${detail.name}\nquokkafoodtruck://trucks/${detail.id}`
+    try {
+      if (Platform.OS === 'web') {
+        await Clipboard.setStringAsync(message)
+        setShareFeedback('매장 공유 링크를 클립보드에 복사했습니다.')
+        return
+      }
+      await Share.share({ message })
+    } catch { setShareFeedback('공유를 완료하지 못했습니다.') }
   }
 
   return <SafeAreaView style={styles.screen} edges={['bottom', 'left', 'right']}>
     {focused ? <StatusBar style="light" /> : null}
-    <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
+    <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent} refreshControl={<RefreshControl refreshing={state.loading} onRefresh={state.reload} />}>
       <View style={styles.hero}>
         <Image source={detail.imageUrl && !imageFailed ? { uri: detail.imageUrl } : FALLBACK_TRUCK} resizeMode={detail.imageUrl && !imageFailed ? 'cover' : 'contain'} onError={() => setImageFailed(true)} style={styles.backendHeroImage} accessibilityLabel={detail.imageUrl && !imageFailed ? '푸드트럭 대표 이미지' : '기본 푸드트럭 이미지'} />
         <View style={styles.heroShade} />
@@ -58,11 +75,13 @@ function BackendTruckDetail({ navigation, storeId }: { navigation: Props['naviga
           <Pressable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={() => navigation.goBack()} style={styles.heroButton}><MaterialCommunityIcons name="chevron-left" size={20} color={premiumColors.white} /></Pressable>
           <View style={styles.heroActions}>
             <Pressable accessibilityRole="button" accessibilityLabel={liked ? '찜 해제' : '찜하기'} onPress={() => toggleFavorite(detail.id)} style={styles.heroButton}><MaterialCommunityIcons name={liked ? 'heart' : 'heart-outline'} size={23} color={liked ? '#F29B78' : premiumColors.white} /></Pressable>
-            <Pressable accessibilityRole="button" accessibilityLabel="푸드트럭 공유" onPress={() => void Share.share({ message: `${detail.name}\nquokkafoodtruck://trucks/${detail.id}` })} style={styles.heroButton}><MaterialCommunityIcons name="share-variant-outline" size={22} color={premiumColors.white} /></Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="푸드트럭 공유" onPress={() => void shareStore()} style={styles.heroButton}><MaterialCommunityIcons name="share-variant-outline" size={22} color={premiumColors.white} /></Pressable>
           </View>
         </SafeAreaView>
       </View>
       <View style={styles.sheet}>
+        <OfflineBanner onRetry={state.reload} />
+        {shareFeedback ? <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.shareFeedback}>{shareFeedback}</Text> : null}
         <View style={styles.titleRow}><View style={styles.titleCopy}><Text style={styles.category}>{detail.category.name}</Text><Text style={styles.title}>{detail.name}</Text></View><View style={[styles.statusBadge, detail.isOpen !== true && styles.statusBadgeClosed]}><Text style={[styles.statusText, detail.isOpen !== true && styles.statusTextClosed]}>{publicOpenStatus(detail.isOpen)}</Text></View></View>
         <Text style={styles.description}>{detail.description ?? '등록된 매장 소개가 없습니다.'}</Text>
         {location || distance ? <View style={styles.quickFacts}>
@@ -96,7 +115,9 @@ export function TruckDetailScreen({ navigation, route }: Props) {
   const backendMode = isOfficialPublicReadBackendEnabled()
   const premiumPhotography = useMockPhotography()
   const truck = foodTrucks.find((item) => item.id === route.params.truckId)
-  const { favoriteIds, toggleFavorite } = useAppState()
+  const { favoriteIds, toggleFavorite, recordViewedTruck } = useAppState()
+  const [shareFeedback, setShareFeedback] = useState('')
+  useEffect(() => { if (!backendMode && truck?.id) recordViewedTruck(truck.id) }, [backendMode, truck?.id])
   const [tab, setTab] = useState<DetailTab>('menu')
 
   if (backendMode) return <BackendTruckDetail navigation={navigation} storeId={route.params.truckId} />
@@ -107,9 +128,20 @@ export function TruckDetailScreen({ navigation, route }: Props) {
 
   const liked = favoriteIds.has(truck.id)
   const openDirections = async () => {
-    const url = `geo:0,0?q=${encodeURIComponent(truck.area)}`
-    if (await Linking.canOpenURL(url)) await Linking.openURL(url)
-    else Alert.alert('지도 앱을 열 수 없어요', '주소를 복사해 외부 지도에서 검색해 주세요.')
+    const url = kakaoSearchUrl(truck.area)
+    if (!url) return
+    try { await Linking.openURL(url) } catch { setShareFeedback('카카오맵을 열 수 없습니다. 잠시 후 다시 시도해 주세요.'); if (Platform.OS !== 'web') Alert.alert('카카오맵을 열 수 없어요', '잠시 후 다시 시도해 주세요.') }
+  }
+  const shareMockStore = async () => {
+    const message = `${truck.name}\nquokkafoodtruck://trucks/${truck.id}`
+    try {
+      if (Platform.OS === 'web') {
+        await Clipboard.setStringAsync(message)
+        setShareFeedback('매장 공유 링크를 클립보드에 복사했습니다.')
+        return
+      }
+      await Share.share({ message })
+    } catch { setShareFeedback('공유를 완료하지 못했습니다.') }
   }
 
   return (
@@ -122,13 +154,15 @@ export function TruckDetailScreen({ navigation, route }: Props) {
             <Pressable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={() => navigation.goBack()} style={styles.heroButton}><MaterialCommunityIcons name="chevron-left" size={20} color={premiumColors.white} /></Pressable>
             <View style={styles.heroActions}>
               <Pressable accessibilityRole="button" accessibilityLabel={liked ? '찜 해제' : '찜하기'} onPress={() => toggleFavorite(truck.id)} style={styles.heroButton}><MaterialCommunityIcons name={liked ? 'heart' : 'heart-outline'} size={23} color={liked ? '#F29B78' : premiumColors.white} /></Pressable>
-              <Pressable accessibilityRole="button" accessibilityLabel="푸드트럭 공유" onPress={() => void Share.share({ message: `${truck.name}\nquokkafoodtruck://trucks/${truck.id}` })} style={styles.heroButton}><MaterialCommunityIcons name="share-variant-outline" size={22} color={premiumColors.white} /></Pressable>
+              <Pressable accessibilityRole="button" accessibilityLabel="푸드트럭 공유" onPress={() => void shareMockStore()} style={styles.heroButton}><MaterialCommunityIcons name="share-variant-outline" size={22} color={premiumColors.white} /></Pressable>
             </View>
           </SafeAreaView>
           <View style={styles.photoMeta}><View><Text style={styles.heroLabel}>TRUCKSEKWON · FOOD STORY</Text></View><Text style={styles.photoCount}>1 / 1</Text></View>
         </ImageBackground>
 
         <View style={styles.sheet}>
+          <OfflineBanner />
+          {shareFeedback ? <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.shareFeedback}>{shareFeedback}</Text> : null}
           <View style={styles.titleRow}>
             <View style={styles.titleCopy}>
               <Text style={styles.category}>{truck.category} · 푸드트럭</Text>
@@ -166,7 +200,7 @@ export function TruckDetailScreen({ navigation, route }: Props) {
           )}
 
           <View style={styles.actions}>
-            <Pressable accessibilityRole="button" onPress={() => void openDirections()} style={styles.secondaryButton}><MaterialCommunityIcons name="navigation-variant-outline" size={18} color={premiumColors.ink} /><Text style={styles.secondaryButtonText}>길찾기</Text></Pressable>
+            <Pressable accessibilityRole="button" onPress={() => void openDirections()} style={styles.secondaryButton}><MaterialCommunityIcons name="navigation-variant-outline" size={18} color={premiumColors.ink} /><Text style={styles.secondaryButtonText}>카카오맵에서 위치 검색</Text></Pressable>
             <Pressable accessibilityRole="button" onPress={() => toggleFavorite(truck.id)} style={styles.primaryButton}><MaterialCommunityIcons name={liked ? 'heart' : 'heart-outline'} size={18} color={premiumColors.white} /><Text style={styles.primaryButtonText}>{liked ? '찜 해제' : '찜하기'}</Text></Pressable>
           </View>
           <Pressable accessibilityRole="button" onPress={() => navigation.navigate('PublicLanding', { truckId: truck.id })} style={styles.textButton}><Text style={styles.textButtonText}>매장 공유 화면 보기</Text><MaterialCommunityIcons name="arrow-right" size={17} color={premiumColors.inkMuted} /></Pressable>
@@ -185,7 +219,8 @@ const styles = StyleSheet.create({
   menuHeadingTitleWithTruku: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   menuHeadingCount: {color:'#8D6F5A',fontSize:10,fontWeight:'800'},
   screen: { flex: 1, backgroundColor: premiumColors.canvas },
-  scrollContent: { paddingBottom: premiumSpacing.xxl },
+  scrollContent: { width: '100%', maxWidth: 720, alignSelf: 'center', paddingBottom: premiumSpacing.xxl },
+  shareFeedback: { color: premiumColors.sage, marginBottom: 10, fontSize: 12, fontWeight: '800', textAlign: 'center' },
   hero: { height: 398, justifyContent: 'space-between', backgroundColor: '#42291B' },
   heroPhoto: { width: '100%', height: '100%' },
   backendHeroImage: { position:'absolute',top:0,right:0,bottom:0,left:0,width:'100%',height:'100%',backgroundColor:'#FFF0DF' },

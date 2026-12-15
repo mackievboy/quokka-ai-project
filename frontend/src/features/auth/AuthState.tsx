@@ -22,6 +22,8 @@ interface AuthStateValue {
   authReady: boolean
   authPhase: AuthPhase
   authError: string | null
+  profileAlias: string | null
+  setProfileAlias: (value: string) => Promise<boolean>
   signIn: (provider: SocialProvider, testAccount?: TestAccount, signal?: AbortSignal) => Promise<boolean>
   signInWithEmailCode: (email: string, code: string, signal?: AbortSignal) => Promise<boolean>
   signOut: () => Promise<void>
@@ -34,11 +36,19 @@ const configuredProvider = process.env.EXPO_PUBLIC_AUTH_MODE === 'supabase'
   ? createSupabaseAuthProvider()
   : createMockAuthProvider(AsyncStorage)
 
+function aliasKey(accountId: string) { return `quokka:local-profile-alias:v1:${encodeURIComponent(accountId)}` }
+
+async function restoreAlias(accountId: string) {
+  const value = await AsyncStorage.getItem(aliasKey(accountId)).catch(() => null)
+  return value && Array.from(value).length <= 30 ? value : null
+}
+
 export function AuthStateProvider({ children }: PropsWithChildren) {
   const [account, setAccount] = useState<MockAccount | null>(null)
   const [authReady, setAuthReady] = useState(false)
   const [authPhase, setAuthPhase] = useState<AuthPhase>('restoring')
   const [authError, setAuthError] = useState<string | null>(null)
+  const [profileAlias, setProfileAliasState] = useState<string | null>(null)
   const authRunsRef = useRef(createAuthRunCoordinator())
 
   useEffect(() => {
@@ -46,13 +56,16 @@ export function AuthStateProvider({ children }: PropsWithChildren) {
     const restore = async () => {
       try {
         const stored = await configuredProvider.restoreSession()
+        const alias = stored ? await restoreAlias(stored.id) : null
         if (!authRunsRef.current.accepts(run)) return
         setAccount(stored)
+        setProfileAliasState(alias)
         setAuthPhase(stored ? 'authenticated' : 'anonymous')
       } catch {
         if (!authRunsRef.current.accepts(run)) return
         // Mock 세션 복원 실패가 비로그인 소비자 탐색을 막지 않게 합니다.
         setAccount(null)
+        setProfileAliasState(null)
         setAuthPhase('error')
         setAuthError('세션을 복원하지 못했습니다. 로그인 없이 탐색할 수 있습니다.')
       } finally {
@@ -67,6 +80,7 @@ export function AuthStateProvider({ children }: PropsWithChildren) {
     return configuredProvider.subscribeSessionLoss?.(() => {
       authRunsRef.current.invalidate()
       setAccount(null)
+      setProfileAliasState(null)
       setAuthPhase('expired')
       setAuthError('세션이 만료되었습니다. 다시 로그인해 주세요.')
     })
@@ -77,13 +91,16 @@ export function AuthStateProvider({ children }: PropsWithChildren) {
     const runSignIn = async (operation: () => Promise<AuthSession>, signal?: AbortSignal) => {
       const run = authRunsRef.current.begin()
       setAccount(null)
+      setProfileAliasState(null)
       setAuthPhase('signing-in')
       setAuthError(null)
       try {
         const nextAccount = await operation()
+        const alias = await restoreAlias(nextAccount.id)
         if (!authRunsRef.current.accepts(run)) return false
         if (signal?.aborted) { setAuthPhase('anonymous'); return false }
         setAccount(nextAccount)
+        setProfileAliasState(alias)
         setAuthPhase('authenticated')
         return true
       } catch (error) {
@@ -93,6 +110,7 @@ export function AuthStateProvider({ children }: PropsWithChildren) {
           return false
         }
         setAccount(null)
+        setProfileAliasState(null)
         setAuthPhase('error')
         setAuthError(error instanceof AuthProviderError && error.code === 'configuration'
           ? '인증 설정이 준비되지 않았습니다.'
@@ -106,6 +124,19 @@ export function AuthStateProvider({ children }: PropsWithChildren) {
       authReady,
       authPhase,
       authError,
+      profileAlias,
+      setProfileAlias: async (nextValue) => {
+        if (!account || authPhase !== 'authenticated') return false
+        const trimmed = nextValue.trim()
+        if (trimmed && (Array.from(trimmed).length > 30 || /[\x00-\x1f\x7f-\x9f]/u.test(trimmed))) return false
+        try {
+          if (trimmed) await AsyncStorage.setItem(aliasKey(account.id), trimmed)
+          else await AsyncStorage.removeItem(aliasKey(account.id))
+          if (!authRunsRef.current.accepts(authGeneration)) return false
+          setProfileAliasState(trimmed || null)
+          return true
+        } catch { return false }
+      },
       signIn: (provider, testAccount = 'primary', signal) => runSignIn(() => configuredProvider.signIn(provider, testAccount, signal), signal),
       signInWithEmailCode: (email, code, signal) => runSignIn(() => {
         if (!configuredProvider.signInWithEmailCode) throw new AuthProviderError('configuration')
@@ -114,6 +145,7 @@ export function AuthStateProvider({ children }: PropsWithChildren) {
       signOut: async () => {
         authRunsRef.current.invalidate()
         setAccount(null)
+        setProfileAliasState(null)
         setAuthPhase('anonymous')
         setAuthError(null)
         await configuredProvider.signOut().catch(() => undefined)
@@ -121,6 +153,7 @@ export function AuthStateProvider({ children }: PropsWithChildren) {
       expireSession: async () => {
         authRunsRef.current.invalidate()
         setAccount(null)
+        setProfileAliasState(null)
         setAuthPhase('expired')
         setAuthError('세션이 만료되었습니다. 다시 로그인해 주세요.')
         await configuredProvider.signOut().catch(() => undefined)
@@ -131,7 +164,7 @@ export function AuthStateProvider({ children }: PropsWithChildren) {
         return authRunsRef.current.accepts(authGeneration) ? token : null
       },
     }
-  }, [account, authError, authPhase, authReady, authGeneration])
+  }, [account, authError, authPhase, authReady, authGeneration, profileAlias])
 
   return <AuthStateContext.Provider value={value}>{children}</AuthStateContext.Provider>
 }

@@ -1,7 +1,7 @@
 import { useIsFocused } from '@react-navigation/native'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { useEffect, useState } from 'react'
-import { Image, StyleSheet, Text, View } from 'react-native'
+import { Image, Modal, Pressable, StyleSheet, Text, View } from 'react-native'
 import { archiveReviewFailure, createArchiveReviewRequest, type ArchiveReview } from '../../api/ownerArchiveReview'
 import { AppButton } from '../../components/AppButton'
 import { AppCard } from '../../components/AppCard'
@@ -26,11 +26,14 @@ export function OwnerArchiveReviewScreen({ navigation }: Props) {
   const accountId = authPhase === 'authenticated' && account?.provider === 'email' ? account.id : null
   const [state, setState] = useState<ReviewState | null>(null)
   const [attempt, setAttempt] = useState(0)
+  const [zoomUri, setZoomUri] = useState<string | null>(null)
+  const [zoom, setZoom] = useState(1)
 
-  const retry = () => { setState(null); setAttempt(value => value + 1) }
-  const signIn = () => navigation.replace('OwnerLogin')
+  const retry = () => { setZoomUri(null); setState(null); setAttempt(value => value + 1) }
+  const signIn = () => { setZoomUri(null); navigation.replace('OwnerLogin') }
 
   useEffect(() => {
+    setZoomUri(null)
     setState(null)
     if (!focused || !accountId) return
     const { signal, load, cancel, cancelForImage } = createArchiveReviewRequest()
@@ -75,18 +78,27 @@ export function OwnerArchiveReviewScreen({ navigation }: Props) {
           const uri = view.images[name]
           return <AppCard key={name} style={styles.content}>
             <Text accessibilityRole="header" style={styles.heading}>{image.label}</Text>
-            <View style={styles.imageFrame}>
+            <Pressable accessibilityRole="button" accessibilityLabel={`${image.label} 확대 보기`} onPress={() => { setZoomUri(uri); setZoom(1) }} style={styles.imageFrame}>
               <Image accessibilityLabel={image.label} accessible source={{ uri }} resizeMode="contain"
                 style={[styles.image, { aspectRatio: image.width / image.height }]} onError={() => {
                   if (!view.cancelForImage(uri)) return
+                  setZoomUri(null)
                   setState(current => current?.phase === 'ready' && current.signal === view.signal
                     ? { accountId: current.accountId, attempt: current.attempt, signal: current.signal, phase: 'error', failure: 'failed' }
                     : current)
                 }} />
-            </View>
+            </Pressable>
           </AppCard>
         })}
         <AppButton label="결과 새로고침" variant="secondary" onPress={retry} />
+        <Modal visible={Boolean(zoomUri)} animationType="fade" onRequestClose={() => setZoomUri(null)}><View style={styles.fullscreen}><View style={styles.zoomActions}><AppButton label="닫기" variant="ghost" onPress={() => setZoomUri(null)} /><AppButton label="축소" variant="secondary" disabled={zoom <= 1} onPress={() => setZoom(v => Math.max(1, v - 0.5))} /><AppButton label={`${Math.round(zoom * 100)}%`} variant="ghost" onPress={() => setZoom(1)} /><AppButton label="확대" variant="secondary" disabled={zoom >= 3} onPress={() => setZoom(v => Math.min(3, v + 0.5))} /></View>{zoomUri ? <Image accessibilityLabel="X-024 검토 이미지 확대 보기" source={{ uri: zoomUri }} style={[styles.fullImage, { transform: [{ scale: zoom }] }]} resizeMode="contain" onError={() => {
+          const failedUri = zoomUri
+          setZoomUri(null)
+          if (!view.cancelForImage(failedUri)) return
+          setState(current => current?.phase === 'ready' && current.signal === view.signal
+            ? { accountId: current.accountId, attempt: current.attempt, signal: current.signal, phase: 'error', failure: 'failed' }
+            : current)
+        }} /> : null}</View></Modal>
       </>}
   </AppScreen>
 }
@@ -97,4 +109,7 @@ const styles = StyleSheet.create({
   text: { color: colors.brown, lineHeight: 22 },
   imageFrame: { width: '100%', maxWidth: 540, alignSelf: 'center', overflow: 'hidden', borderRadius: radius.md, backgroundColor: colors.surface },
   image: { width: '100%' },
+  fullscreen: { flex: 1, justifyContent: 'center', backgroundColor: colors.brown, overflow: 'hidden' },
+  fullImage: { width: '100%', height: '75%' },
+  zoomActions: { position: 'absolute', zIndex: 2, top: 56, left: spacing.md, right: spacing.md, flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
 })

@@ -5,6 +5,7 @@ import { StyleSheet, Text, View } from 'react-native'
 import { AppButton } from '../../components/AppButton'
 import { AppCard } from '../../components/AppCard'
 import { AppScreen } from '../../components/AppScreen'
+import { Chip } from '../../components/Chip'
 import { ConfirmModal } from '../../components/ConfirmModal'
 import { FormField } from '../../components/FormField'
 import { StatusBadge } from '../../components/StatusBadge'
@@ -15,6 +16,12 @@ import { colors, radius, spacing } from '../../styles/theme'
 
 type Props = NativeStackScreenProps<RootStackParamList, 'AdminAdReviewDetail'>
 type Decision = 'approve' | 'reject' | null
+const rejectionPresets = [
+  '광고 문구와 이미지 정보를 다시 확인해 주세요.',
+  '가격 또는 메뉴 표기가 실제 정보와 일치하는지 확인해 주세요.',
+  '과장·오인 소지가 있는 표현을 수정해 주세요.',
+] as const
+const historyLabel = { pending: '검토 접수', approved: '승인', rejected: '반려' } as const
 
 export function AdminAdReviewDetailScreen({ navigation, route }: Props) {
   const { adminAdReviews, decideAdminAdReview } = useAppState()
@@ -48,8 +55,10 @@ export function AdminAdReviewDetailScreen({ navigation, route }: Props) {
   return <AppScreen eyebrow="ADMIN AD REVIEW" title={review.title} subtitle="광고 이미지와 문구 배치를 확인합니다.">
     <View style={styles.preview}><Text style={styles.previewTitle}>{review.title}</Text><Text style={styles.previewCopy}>{review.promoCopy}</Text></View>
     <AppCard><Text style={styles.section}>신청 정보</Text><Text style={styles.label}>매장</Text><Text style={styles.value}>{review.storeName}</Text><Text style={styles.label}>광고 ID</Text><Text style={styles.value}>{review.advertisementId}</Text></AppCard>
+    <AppCard><Text style={styles.section}>심사 이력</Text>{(review.history ?? []).slice().reverse().map((entry, index) => <View key={`${entry.status}-${entry.at}-${index}`} style={styles.historyRow}><View style={styles.historyTop}><Text style={styles.historyStatus}>{historyLabel[entry.status]}</Text><Text style={styles.historyTime}>{new Date(entry.at).toLocaleString('ko-KR')}</Text></View>{entry.reason ? <Text style={styles.historyReason}>{entry.reason}</Text> : null}</View>)}</AppCard>
     {review.status === 'pending' ? <>
       {processState === 'failed' ? <StatusView tone="error" title="처리하지 못했어요" description="처리에 실패했습니다. 신청 상태는 변경되지 않았습니다." actionLabel="다시 검토" onAction={() => setProcessState('idle')} /> : null}
+      <View style={styles.presets}>{rejectionPresets.map((preset) => <Chip key={preset} label={preset} selected={reason === preset} onPress={() => setReason(preset)} />)}</View>
       <FormField label="반려 사유" multiline value={reason} onChangeText={setReason} error={decision === 'reject' && !reason.trim() ? '반려 사유를 입력해 주세요.' : undefined} />
       <View style={styles.actions}><AppButton style={styles.button} variant="ghost" label="반려" onPress={() => setDecision('reject')} /><AppButton style={styles.button} label="승인" onPress={() => setDecision('approve')} /></View>
       {(__DEV__ && process.env.EXPO_PUBLIC_SHOW_DEV_TOOLS === '1') ? <AppButton variant="ghost" label={failNext ? '다음 처리: 실패 Fixture' : '개발 모드: 다음 처리 실패'} onPress={() => setFailNext((value) => !value)} /> : null}
@@ -68,6 +77,12 @@ const styles = StyleSheet.create({
   section: { color: colors.brown, marginBottom: spacing.md, fontSize: 16, fontWeight: '900' },
   label: { color: colors.brownSoft, marginTop: spacing.sm, fontSize: 11 },
   value: { color: colors.brown, marginTop: 3, fontSize: 13, fontWeight: '800' },
+  presets: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
+  historyRow: { paddingVertical: spacing.sm, borderBottomWidth: 1, borderBottomColor: colors.line },
+  historyTop: { flexDirection: 'row', justifyContent: 'space-between', gap: spacing.sm },
+  historyStatus: { color: colors.brown, fontSize: 12, fontWeight: '900' },
+  historyTime: { color: colors.brownSoft, fontSize: 10 },
+  historyReason: { color: colors.brownSoft, marginTop: 4, fontSize: 11, lineHeight: 16 },
   actions: { flexDirection: 'row', gap: spacing.sm },
   button: { flex: 1 },
   notice: { gap: spacing.sm, backgroundColor: colors.orangeSoft },

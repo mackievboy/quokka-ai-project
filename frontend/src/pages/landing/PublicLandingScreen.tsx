@@ -1,8 +1,12 @@
 import * as Clipboard from 'expo-clipboard'
+import * as Linking from 'expo-linking'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
-import { Image, Share, StyleSheet, Text, View } from 'react-native'
+import { useState } from 'react'
+import { Image, Platform, Share, StyleSheet, Text, View } from 'react-native'
 
 import { foodTrucks } from '../../api/mockData'
+import { kakaoSearchUrl } from '../../features/map/kakaoLinks'
+import { isOfficialPublicReadBackendEnabled } from '../../features/publicRead/runtime'
 import { useMockPhotography } from '../../features/seasonal/christmasMockPhotography'
 import { AppButton } from '../../components/AppButton'
 import { AppCard } from '../../components/AppCard'
@@ -15,10 +19,31 @@ type Props = NativeStackScreenProps<RootStackParamList, 'PublicLanding'>
 
 export function PublicLandingScreen({ navigation, route }: Props) {
   const premiumPhotography = useMockPhotography()
+  const [feedback, setFeedback] = useState('')
   const truck = foodTrucks.find((item) => item.id === route.params?.truckId)
+  if (isOfficialPublicReadBackendEnabled()) return <AppScreen title="공유 페이지"><StatusView tone="empty" title="공개 랜딩 연동 준비 중" description="실제 공개 랜딩 URL과 응답 계약이 확정되기 전에는 예시 매장이나 링크를 표시하지 않습니다." actionLabel="매장 목록" onAction={() => navigation.replace('CustomerTabs')} /></AppScreen>
   if (route.params?.invalid || !truck) return <AppScreen title="공유 링크"><StatusView tone="error" title="유효하지 않은 링크입니다" description="링크가 잘못됐거나 공개 기간이 끝났을 수 있습니다. " actionLabel="푸드트럭 둘러보기" onAction={() => navigation.replace('CustomerTabs')} /></AppScreen>
-  const url = `https://example.invalid/trucks/${truck.id}`
-  return <AppScreen eyebrow="PUBLIC LANDING" title={truck.name} subtitle="푸드트럭의 메뉴와 영업 정보를 확인하세요."><View style={styles.hero}><Image source={premiumPhotography.truck(truck.id)} style={styles.heroImage} resizeMode="cover" /><View style={styles.heroCopy}><Text style={styles.heroEyebrow}>STREET FOOD</Text><Text style={styles.heroTitle}>{truck.description}</Text></View></View><AppCard><Text style={styles.sectionTitle}>오늘의 메뉴</Text>{truck.menus.map((menu) => <View key={menu.id} style={styles.menu}><Text style={styles.menuName}>{menu.name}</Text><Text style={styles.price}>{menu.price.toLocaleString()}원</Text></View>)}</AppCard><AppCard style={styles.hours}><Text style={styles.sectionTitle}>오늘 영업</Text><Text style={styles.text}>{truck.area} · 11:00–17:00</Text></AppCard><AppButton label="앱에서 상세 보기" variant="secondary" onPress={() => navigation.navigate('TruckDetail', { truckId: truck.id })} /><AppButton label="링크 복사" variant="secondary" onPress={() => void Clipboard.setStringAsync(url)} /><AppButton label="Android 공유" variant="ghost" onPress={() => void Share.share({ message: `${truck.name}\n${url}` })} /><Text style={styles.notice}>매장 정보는 예시입니다.</Text></AppScreen>
+  const url = Linking.createURL(`share/truck/${encodeURIComponent(truck.id)}`)
+  const openMap = async () => {
+    const mapUrl = kakaoSearchUrl(truck.area)
+    if (!mapUrl) { setFeedback('검색할 위치 정보가 없습니다.'); return }
+    try { await Linking.openURL(mapUrl) } catch { setFeedback('카카오맵을 열지 못했습니다. 잠시 후 다시 시도해 주세요.') }
+  }
+  const copyUrl = async () => {
+    await Clipboard.setStringAsync(url).catch(() => undefined)
+    setFeedback('앱 미리보기 링크를 복사했습니다.')
+  }
+  const shareUrl = async () => {
+    try {
+      if (Platform.OS === 'web') {
+        await Clipboard.setStringAsync(`${truck.name} 개발용 미리보기\n${url}`)
+        setFeedback('공유 내용을 클립보드에 복사했습니다.')
+        return
+      }
+      await Share.share({ message: `${truck.name} 개발용 미리보기\n${url}` })
+    } catch { setFeedback('공유를 완료하지 못했습니다.') }
+  }
+  return <AppScreen eyebrow="PUBLIC LANDING" title={truck.name} subtitle="푸드트럭 미리보기입니다. 실제 영업 정보가 아닙니다."><View style={styles.hero}><Image source={premiumPhotography.truck(truck.id)} style={styles.heroImage} resizeMode="cover" /><View style={styles.heroCopy}><Text style={styles.heroEyebrow}>STREET FOOD</Text><Text style={styles.heroTitle}>{truck.description}</Text></View></View><AppCard><Text style={styles.sectionTitle}>오늘의 메뉴</Text>{truck.menus.map((menu) => <View key={menu.id} style={styles.menu}><Text style={styles.menuName}>{menu.name}</Text><Text style={styles.price}>{menu.price.toLocaleString()}원</Text></View>)}</AppCard><AppCard style={styles.hours}><Text style={styles.sectionTitle}>영업 정보 예시</Text><Text style={styles.text}>{truck.area} · 11:00–17:00 (예시)</Text></AppCard>{feedback ? <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.feedback}>{feedback}</Text> : null}<AppButton label="카카오맵에서 위치 보기" variant="secondary" onPress={() => void openMap()} /><AppButton label="앱에서 상세 보기" variant="secondary" onPress={() => navigation.navigate('TruckDetail', { truckId: truck.id })} /><AppButton label="앱 미리보기 링크 복사" variant="secondary" onPress={() => void copyUrl()} /><AppButton label="앱 미리보기 공유" variant="ghost" onPress={() => void shareUrl()} /><Text style={styles.notice}>실제 공개 웹 주소와 배포 기능은 아직 연결되지 않았습니다.</Text></AppScreen>
 }
 
 const styles = StyleSheet.create({
@@ -33,5 +58,6 @@ const styles = StyleSheet.create({
   price: { color: colors.brown, fontWeight: '900' },
   hours: { backgroundColor: colors.greenSoft },
   text: { color: colors.brownSoft, marginTop: spacing.sm, fontSize: 13 },
+  feedback: { color: colors.green, fontSize: 12, fontWeight: '800', textAlign: 'center' },
   notice: { color: colors.brownSoft, fontSize: 10, lineHeight: 15, textAlign: 'center' },
 })

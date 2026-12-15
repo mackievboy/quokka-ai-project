@@ -1,17 +1,24 @@
 {
   "expo": {
-    "name": "Quokka Foodtruck",
+    "name": "트럭세권",
     "slug": "quokka-foodtruck",
     "scheme": "quokkafoodtruck",
     "version": "0.1.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
+    "icon": "./src/assets/brand/trucksekwon-logo.png",
+    "splash": {
+      "image": "./src/assets/brand/trucksekwon-logo.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#FFF8EF"
+    },
     "assetBundlePatterns": [
       "**/*"
     ],
     "android": {
       "package": "com.quokka.foodtruck",
       "adaptiveIcon": {
+        "foregroundImage": "./src/assets/brand/trucksekwon-logo.png",
         "backgroundColor": "#FFF8EF"
       }
     },

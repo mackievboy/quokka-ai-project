@@ -1,5 +1,5 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { StyleSheet, Text, View } from 'react-native'
 
 import { AppButton } from '../../components/AppButton'
@@ -23,6 +23,7 @@ export function AdminApplicationDetailScreen({ navigation, route }: Props) {
   const [reason, setReason] = useState('운영 권한 확인을 위해 상호·영업 정보를 보완해 주세요.')
   const [processing, setProcessing] = useState(false)
   const [failed, setFailed] = useState(false)
+  const processingRef = useRef(false)
   const target = adminApplicationStates.find((state) => state.application?.id === route.params.applicationId)
 
   if (!target?.application) return <AppScreen eyebrow="ADMIN / REVIEW DETAIL" title="신청 상세"><StatusView tone="error" title="신청서를 찾을 수 없어요" description="잘못된 신청 ID이거나 이 계정에 저장된 예외 신청 정보가 없습니다." actionLabel="신청 목록" onAction={() => navigation.replace('AdminApplications')} /></AppScreen>
@@ -32,13 +33,18 @@ export function AdminApplicationDetailScreen({ navigation, route }: Props) {
   const reviewable = canAdminProcess(target.status)
 
   const finish = async (decision: AdminOwnerDecision) => {
-    if ((decision === 'reject' || decision === 'request-supplement') && !reason.trim()) return
+    if (processingRef.current || !reviewable || ((decision === 'reject' || decision === 'request-supplement') && !reason.trim())) return
+    processingRef.current = true
     setAction(null)
     setProcessing(true)
     setFailed(false)
-    await new Promise((resolve) => setTimeout(resolve, 600))
-    await adminDecideOwnerApplication(application.id, decision, decision === 'approve' ? '관리자 예외 심사 승인' : reason.trim())
-    setProcessing(false)
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 600))
+      await adminDecideOwnerApplication(application.id, decision, decision === 'approve' ? '관리자 예외 심사 승인' : reason.trim())
+    } finally {
+      processingRef.current = false
+      setProcessing(false)
+    }
   }
 
   if (processing) return <AppScreen eyebrow="ADMIN / REVIEW DETAIL" title="심사 처리"><StatusView tone="loading" title="심사 결과를 반영하고 있어요" description="중복 처리를 막기 위해 버튼을 잠시 비활성화했습니다." /></AppScreen>

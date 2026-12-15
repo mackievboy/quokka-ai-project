@@ -15,14 +15,14 @@ import { colors, spacing } from '../../styles/theme'
 type Props = NativeStackScreenProps<RootStackParamList, 'OwnerProfileSettings'>
 
 export function OwnerProfileSettingsScreen({ navigation }: Props) {
-  const { account, ownerApplication, ownerApplicationStatus, ownerApprovalSource } = useAppState()
+  const { account, profileAlias, ownerApplication, ownerApplicationStatus, ownerApprovalSource } = useAppState()
   const rows = [
     ['점주 신청 상태', 'OwnerApplicationStatus'],
     ['일반 계정 설정', 'AccountSettings'],
     ['공통 상태 UI 확인', 'UIStateGallery'],
   ] as const
   return <AppScreen eyebrow="OWNER / ACCOUNT" title="점주 프로필·설정" subtitle="계정과 등록 사업자 정보를 확인합니다.">
-    <AppCard style={styles.profile}><View style={styles.avatar}><TrukuIllustration mood="hello" size={62} /></View><View style={styles.flex}><Text style={styles.name}>{account?.displayName.replace('테스트 사용자', '사용자') ?? '로그인 정보 없음'}</Text><Text style={styles.meta}>{ownerApplication?.truckName ?? '등록된 푸드트럭 없음'}</Text></View><StatusBadge tone={ownerStatusPresentation[ownerApplicationStatus].tone} label={ownerStatusPresentation[ownerApplicationStatus].label} /></AppCard>
+    <AppCard style={styles.profile}><View style={styles.avatar}><TrukuIllustration mood="hello" size={62} /></View><View style={styles.flex}><Text style={styles.name}>{profileAlias || account?.displayName.replace('테스트 사용자', '사용자') || '로그인 정보 없음'}</Text><Text style={styles.meta}>{ownerApplication?.truckName ?? '등록된 푸드트럭 없음'}</Text></View><StatusBadge tone={ownerStatusPresentation[ownerApplicationStatus].tone} label={ownerStatusPresentation[ownerApplicationStatus].label} /></AppCard>
     {ownerApplication ? <AppCard style={styles.business}><Text style={styles.businessTitle}>등록 사업자 정보</Text><Text style={styles.meta}>미리보기 정보 · 실제 등록 내역이 아닙니다.</Text>{[
       ['상호명', ownerApplication.businessName],
       ['사업자등록번호', ownerApplication.businessNumber.replace(/(\d{3})(\d{2})(\d{5})/, '$1-$2-$3')],

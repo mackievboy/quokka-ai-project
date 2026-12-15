@@ -7,6 +7,7 @@ import { StatusBar } from 'expo-status-bar'
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
+import { OfflineBanner } from '../../components/OfflineBanner'
 import { TrukuIllustration } from '../../components/TrukuIllustration'
 import { isOwnerApproved } from '../../features/ownerApplication/model'
 import { ownerStatusPresentation } from '../../features/ownerApplication/statusPresentation'
@@ -18,6 +19,7 @@ import { premiumColors, premiumRadius, premiumSpacing } from '../../styles/theme
 
 const items = [
   ['heart-outline', '내가 찜한 푸드트럭'],
+  ['bell-ring-outline', '알림 센터'],
   ['bell-outline', '알림 설정'],
   ['book-open-page-variant-outline', '이용 가이드'],
   ['headset', '고객센터'],
@@ -28,10 +30,28 @@ export function CustomerProfileScreen() {
   const winter = useSeasonalTheme().season === 'christmas'
   const focused = useIsFocused()
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
-  const { account, ownerApplicationStatus } = useAppState()
+  const {
+    account,
+    profileAlias,
+    ownerApplicationStatus,
+    ownerApiMode,
+    hasOwnerAccess,
+    backendOwnerLoading,
+    backendOwnerError,
+    backendOwnerStores,
+    refreshBackendOwnerStores,
+  } = useAppState()
 
   const openOwnerFlow = () => {
     if (!account) { navigation.navigate('OwnerLogin', { intent: 'owner-application' }); return }
+    if (ownerApiMode === 'backend') {
+      if (backendOwnerLoading) return
+      if (hasOwnerAccess) { navigation.navigate('OwnerTabs'); return }
+      if (backendOwnerError === 'authentication') { navigation.navigate('OwnerLogin', { intent: 'owner-application' }); return }
+      if (backendOwnerError) { refreshBackendOwnerStores(); return }
+      navigation.navigate('OwnerRegistration')
+      return
+    }
     if (ownerApplicationStatus === 'not-applied' || ownerApplicationStatus === 'resubmittable' || ownerApplicationStatus === 'supplement-requested' || ownerApplicationStatus === 'verification-failed') { navigation.navigate('OwnerRegistration'); return }
     if (isOwnerApproved(ownerApplicationStatus)) { navigation.navigate('OwnerTabs'); return }
     navigation.navigate('OwnerApplicationStatus')
@@ -39,19 +59,54 @@ export function CustomerProfileScreen() {
 
   const openItem = (label: string) => {
     if (label === '내가 찜한 푸드트럭') navigation.navigate('CustomerTabs', { screen: 'CustomerFavorites' })
+    else if (label === '알림 센터') navigation.navigate('CustomerInfo', { page: 'notifications' })
     else if (label === '알림 설정') navigation.navigate('CustomerInfo', { page: 'notification-settings' })
     else if (label === '이용 가이드') navigation.navigate('CustomerInfo', { page: 'guide' })
     else if (label === '고객센터') navigation.navigate('CustomerInfo', { page: 'support' })
     else navigation.navigate('CustomerInfo', { page: 'app-info' })
   }
 
-  const ownerButtonLabel = ownerApplicationStatus === 'not-applied'
-    ? '점주 등록 신청'
-    : isOwnerApproved(ownerApplicationStatus)
-      ? '점주 대시보드 열기'
-      : ownerApplicationStatus === 'resubmittable' || ownerApplicationStatus === 'supplement-requested' || ownerApplicationStatus === 'verification-failed'
-        ? '정보 수정·재신청'
-        : '신청 상태 확인'
+  const ownerButtonLabel = ownerApiMode === 'backend'
+    ? backendOwnerLoading
+      ? '점주 권한 확인 중…'
+      : hasOwnerAccess
+        ? '점주 스튜디오 열기'
+        : backendOwnerError === 'authentication'
+          ? '다시 로그인'
+          : backendOwnerError
+            ? '매장 권한 다시 조회'
+            : '사업자 확인·점주 등록'
+    : ownerApplicationStatus === 'not-applied'
+      ? '점주 등록 신청'
+      : isOwnerApproved(ownerApplicationStatus)
+        ? '점주 대시보드 열기'
+        : ownerApplicationStatus === 'resubmittable' || ownerApplicationStatus === 'supplement-requested' || ownerApplicationStatus === 'verification-failed'
+          ? '정보 수정·재신청'
+          : '신청 상태 확인'
+
+  const ownerSectionTitle = !account
+    ? '푸드트럭을 운영하고 계신가요?'
+    : ownerApiMode === 'backend'
+      ? backendOwnerLoading
+        ? '매장 관리 권한을 확인하고 있어요'
+        : hasOwnerAccess
+          ? `관리 매장 ${backendOwnerStores.length}곳 권한 확인됨`
+          : backendOwnerError
+            ? '매장 권한을 확인하지 못했어요'
+            : '등록된 관리 매장이 아직 없어요'
+      : ownerStatusPresentation[ownerApplicationStatus].label
+
+  const ownerSectionDescription = !account
+    ? '점주 등록을 시작하고 신청 절차를 확인해 보세요.'
+    : ownerApiMode === 'backend'
+      ? backendOwnerLoading
+        ? '서버에서 현재 계정의 매장 관리 권한을 조회하고 있습니다.'
+        : hasOwnerAccess
+          ? '이미 점주 권한이 확인되어 사업자 등록을 반복하지 않고 바로 점주 화면으로 이동할 수 있어요.'
+          : backendOwnerError
+            ? '네트워크 또는 세션 상태를 확인한 뒤 권한을 다시 조회해 주세요.'
+            : '사업자 진위확인 후 별도 매장 관리 권한 부여가 완료되면 점주 화면이 열립니다.'
+      : ownerStatusPresentation[ownerApplicationStatus].description
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
@@ -64,9 +119,10 @@ export function CustomerProfileScreen() {
           </Pressable>
         </View>
 
+        <OfflineBanner />
         <View style={styles.profile}>
           <View style={styles.avatar}><MaterialCommunityIcons name="account-outline" size={42} color={premiumColors.inkMuted} /></View>
-          <Text style={styles.name}>{account?.displayName.replace('테스트 사용자', '예시 사용자') ?? '소비자 님'}</Text>
+          <Text style={styles.name}>{profileAlias || account?.displayName.replace('테스트 사용자', '예시 사용자') || '소비자 님'}</Text>
           <Text style={styles.caption}>{account?.provider === 'email' ? '테스트 점주 이메일 계정으로 이용 중' : account ? `${account.provider === 'kakao' ? '카카오' : '네이버'} 계정으로 이용 중` : '로그인 없이 둘러보는 중이에요'}</Text>
         </View>
         {isDevArchiveReviewEnabled() && account?.provider === 'email' ? <AppButton label="X-024 비게시 결과 보기" onPress={() => navigation.navigate('OwnerArchiveReview')} /> : null}
@@ -92,9 +148,10 @@ export function CustomerProfileScreen() {
 
         <View style={styles.ownerBox}>
           <Text style={styles.ownerEyebrow}>OWNER ACCESS</Text>
-          <Text style={styles.ownerTitle}>{account ? ownerStatusPresentation[ownerApplicationStatus].label : '푸드트럭을 운영하고 계신가요?'}</Text>
-          <Text style={styles.ownerText}>{account ? ownerStatusPresentation[ownerApplicationStatus].description : '점주 등록을 시작하고 신청 절차를 확인해 보세요.'}</Text>
-          <Pressable accessibilityRole="button" onPress={openOwnerFlow} style={styles.ownerButton}><Text style={styles.ownerButtonText}>{account ? ownerButtonLabel : '카카오 로그인 후 시작'}</Text><MaterialCommunityIcons name="arrow-right" size={18} color={premiumColors.white} /></Pressable>
+          <Text style={styles.ownerTitle}>{ownerSectionTitle}</Text>
+          <Text style={styles.ownerText}>{ownerSectionDescription}</Text>
+          <Pressable accessibilityRole="button" disabled={ownerApiMode === 'backend' && backendOwnerLoading} onPress={openOwnerFlow} style={styles.ownerButton}><Text style={styles.ownerButtonText}>{account ? ownerButtonLabel : '카카오 로그인 후 시작'}</Text><MaterialCommunityIcons name="arrow-right" size={18} color={premiumColors.white} /></Pressable>
+          {account && ownerApiMode === 'backend' && !hasOwnerAccess && !backendOwnerLoading ? <Pressable accessibilityRole="button" onPress={refreshBackendOwnerStores}><Text style={styles.accountLink}>매장 관리 권한 다시 조회</Text></Pressable> : null}
           {account ? <Pressable accessibilityRole="button" onPress={() => navigation.navigate('AccountSettings')}><Text style={styles.accountLink}>계정 설정·로그아웃</Text></Pressable> : null}
         </View>
       </ScrollView>
@@ -108,7 +165,7 @@ const styles = StyleSheet.create({
   winterEyebrow: { color: '#8A5337' },
 
   safeArea: { flex: 1, backgroundColor: premiumColors.canvas },
-  content: { paddingHorizontal: premiumSpacing.lg, paddingBottom: premiumSpacing.xxl, gap: premiumSpacing.xl },
+  content: { width: '100%', maxWidth: 720, alignSelf: 'center', paddingHorizontal: premiumSpacing.lg, paddingBottom: premiumSpacing.xxl, gap: premiumSpacing.xl },
   headerCopy: { flex: 1, minWidth: 0 },
   header: { minHeight: 58, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   eyebrow: { color: premiumColors.accent, fontSize: 9, fontWeight: '900', letterSpacing: 1.4 },

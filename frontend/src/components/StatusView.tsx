@@ -38,7 +38,7 @@ export function StatusView({ actionLabel, description, illustration, onAction, o
   return (
     <View style={[styles.container, christmas && styles.christmasContainer]} accessibilityRole="summary">
       {christmas ? <ChristmasBackdrop scene="status" /> : null}
-      <Text style={[styles.eyebrow, christmas && styles.christmasEyebrow]}>{christmas ? "tuku의 겨울 안내 · ❄" : "TRUCKSEKWON · EXPERIENCE"}</Text>
+      <Text style={[styles.eyebrow, christmas && styles.christmasEyebrow]}>{christmas ? "트럭세권 · 트쿠의 겨울 안내 · ❄" : "TRUCKSEKWON · EXPERIENCE"}</Text>
       <ChristmasTrim corner />
       <TrukuIllustration mood={illustration ?? resolveMood(tone, title)} christmasPose={resolveChristmasStatusPose(tone, title)} size={christmas ? 174 : 150} />
       {tone === 'loading' ? <ActivityIndicator color={colors.orange} style={styles.spinner} /> : null}

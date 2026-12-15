@@ -1,6 +1,6 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { useEffect, useRef, useState } from 'react'
-import { StyleSheet, Text, View } from 'react-native'
+import { Keyboard, StyleSheet, Text, View } from 'react-native'
 
 import { AppButton } from '../../components/AppButton'
 import { AppCard } from '../../components/AppCard'
@@ -19,6 +19,7 @@ import type { RootStackParamList } from '../../navigation/types'
 import { colors, radius, spacing } from '../../styles/theme'
 import { validateBusiness as validateBusinessWithBackend } from '../../api/businessVerification'
 import { ApiClientError } from '../../api/client'
+import { countGraphemes, LLM_AD_LIMITS } from '../../features/advertising/validation'
 
 type Props = NativeStackScreenProps<RootStackParamList, 'OwnerRegistration'>
 type FieldErrors = Partial<Record<'representativeName' | 'businessNumber' | 'openingDate' | 'businessName' | 'truckName' | 'operatingArea', string>>
@@ -65,8 +66,12 @@ export function OwnerRegistrationScreen({ navigation }: Props) {
     return <AppScreen eyebrow="OWNER ONBOARDING" title="점주 등록 신청"><StatusView tone="locked" title="카카오 로그인이 필요합니다" description="소비자 탐색은 로그인 없이 이용할 수 있고, 점주 등록은 로그인 후 진행합니다." actionLabel="카카오 로그인" onAction={() => navigation.replace('OwnerLogin', { intent: 'owner-application' })} /></AppScreen>
   }
 
+  if (ownerApiMode === 'backend' && backendOwnerLoading) {
+    return <AppScreen eyebrow="OWNER ONBOARDING" title="점주 권한 확인"><StatusView tone="loading" title="매장 관리 권한을 확인하고 있어요" description="이미 점주 권한이 있는 계정인지 서버에서 확인 중입니다." /></AppScreen>
+  }
+
   if (ownerApiMode === 'backend' ? hasOwnerAccess : isOwnerApproved(ownerApplicationStatus)) {
-    return <AppScreen eyebrow="OWNER ONBOARDING" title="점주 등록 신청"><StatusView tone="success" title={ownerApiMode === 'backend' ? '관리 권한을 확인했습니다' : '이미 승인된 점주입니다'} description={ownerApiMode === 'backend' ? '서버에서 확인한 관리 매장을 확인할 수 있습니다.' : '점주 대시보드에서 등록 사업자 정보와 매장·광고를 확인할 수 있습니다.'} actionLabel="점주 대시보드" onAction={() => navigation.replace('OwnerTabs')} /></AppScreen>
+    return <AppScreen eyebrow="OWNER ONBOARDING" title="점주 등록 신청"><StatusView tone="success" title={ownerApiMode === 'backend' ? '관리 권한을 확인했습니다' : '이미 승인된 점주입니다'} description={ownerApiMode === 'backend' ? '서버에서 확인한 관리 매장으로 바로 이동할 수 있습니다.' : '점주 대시보드에서 등록 사업자 정보와 매장·광고를 확인할 수 있습니다.'} actionLabel="점주 스튜디오 열기" onAction={() => navigation.replace('OwnerTabs')} /></AppScreen>
   }
 
   const validateBusinessFields = () => {
@@ -88,6 +93,7 @@ export function OwnerRegistrationScreen({ navigation }: Props) {
   }
 
   const goNext = async () => {
+    Keyboard.dismiss()
     if (step === 0 && validateBusinessFields()) {
       if (ownerApiMode === 'backend') {
         const businessKey = [representativeName.trim(), businessNumber, openingDate].join('|')
@@ -120,6 +126,7 @@ export function OwnerRegistrationScreen({ navigation }: Props) {
   }
 
   const submit = () => {
+    Keyboard.dismiss()
     if (submitLockRef.current) return
     if (ownerApiMode === 'backend') { setVerificationMessage('현재 점주 등록 신청을 접수할 수 없습니다.'); return }
     submitLockRef.current = true
@@ -172,7 +179,7 @@ export function OwnerRegistrationScreen({ navigation }: Props) {
         <FormField label="푸드트럭 이름" value={truckName} onChangeText={setTruckName} placeholder="예: 행복 붕어빵 트럭" error={errors.truckName} />
         <View style={styles.group}><Text style={styles.label}>대표 카테고리</Text><View style={styles.chips}>{['한식', '분식', '디저트', '음료'].map((item) => <Chip key={item} label={item} selected={category === item} onPress={() => setCategory(item)} />)}</View></View>
         <FormField label="주요 영업 지역" value={operatingArea} onChangeText={setOperatingArea} placeholder="예: 서울숲·성수동 일대" error={errors.operatingArea} />
-        <FormField label="푸드트럭 소개" optional multiline value={description} onChangeText={setDescription} placeholder="판매 메뉴와 트럭의 특징을 알려주세요." />
+        <FormField label="푸드트럭 한 줄 소개" optional multiline maxLength={LLM_AD_LIMITS.storeIntro} value={description} onChangeText={setDescription} helper={`${countGraphemes(description)}/${LLM_AD_LIMITS.storeIntro}자 · 광고 입력 한 줄 소개 기준`} placeholder="판매 메뉴와 트럭의 특징을 50자 이내로 알려주세요." />
         <View style={styles.policyBox}><Text style={styles.policyTitle}>사업자등록증 원본은 수집하지 않아요</Text><Text style={styles.policyText}>사업자등록증 사진을 제출할 필요가 없습니다.</Text></View>
       </AppCard> : null}
 

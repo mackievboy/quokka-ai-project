@@ -1,8 +1,11 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
+import { useState } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
 
 import { AppCard } from '../../components/AppCard'
 import { AppScreen } from '../../components/AppScreen'
+import { Chip } from '../../components/Chip'
+import { FormField } from '../../components/FormField'
 import { StatusBadge } from '../../components/StatusBadge'
 import { StatusView } from '../../components/StatusView'
 import { useAppState } from '../../hooks/useAppState'
@@ -19,8 +22,14 @@ const statusCopy = {
 
 export function AdminAdReviewsScreen({ navigation }: Props) {
   const { adminAdReviews } = useAppState()
+  const [query, setQuery] = useState('')
+  const [status, setStatus] = useState<'all' | 'pending' | 'approved' | 'rejected'>('all')
+  const [newestFirst, setNewestFirst] = useState(true)
+  const filtered = adminAdReviews.filter((item) => (status === 'all' || item.status === status) && `${item.storeName} ${item.title} ${item.promoCopy}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
+  if (!newestFirst) filtered.reverse()
   return <AppScreen eyebrow="ADMIN AD REVIEW" title="광고 심사 목록" subtitle="광고 초안을 검토합니다. 실제 승인 연동은 준비 중입니다.">
-    {!adminAdReviews.length ? <StatusView tone="empty" title="심사할 광고가 없어요" description="점주가 광고 초안을 저장하면 검토 항목이 생성됩니다." /> : <View style={styles.list}>{adminAdReviews.map((item) => <Pressable accessibilityRole="button" key={item.id} onPress={() => navigation.navigate('AdminAdReviewDetail', { reviewId: item.id })}>
+    <AppCard><FormField label="매장·광고 검색" value={query} onChangeText={setQuery} placeholder="매장명 또는 광고명" /><View style={styles.filters}>{(['all', 'pending', 'approved', 'rejected'] as const).map((value) => <Chip key={value} label={{ all: '전체', pending: '대기', approved: '승인', rejected: '반려' }[value]} selected={status === value} onPress={() => setStatus(value)} />)}</View><View style={styles.filters}><Chip label="최신순" selected={newestFirst} onPress={() => setNewestFirst(true)} /><Chip label="오래된순" selected={!newestFirst} onPress={() => setNewestFirst(false)} /></View><Text style={styles.notice}>대기 {adminAdReviews.filter((item) => item.status === 'pending').length}건 · 승인 {adminAdReviews.filter((item) => item.status === 'approved').length}건 · 반려 {adminAdReviews.filter((item) => item.status === 'rejected').length}건 (개발용 상태)</Text></AppCard>
+    {!filtered.length ? <StatusView tone="empty" title="조건에 맞는 심사 항목이 없어요" description="검색어 또는 상태 필터를 바꿔 보세요." /> : <View style={styles.list}>{filtered.map((item) => <Pressable accessibilityRole="button" key={item.id} onPress={() => navigation.navigate('AdminAdReviewDetail', { reviewId: item.id })}>
       <AppCard style={styles.card}>
         <View style={styles.top}><Text style={styles.store}>{item.storeName}</Text><StatusBadge {...statusCopy[item.status]} /></View>
         <Text style={styles.title}>{item.title}</Text>
@@ -33,6 +42,7 @@ export function AdminAdReviewsScreen({ navigation }: Props) {
 }
 
 const styles = StyleSheet.create({
+  filters: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.sm },
   list: { gap: spacing.md },
   card: { gap: spacing.sm },
   top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.md },

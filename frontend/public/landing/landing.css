@@ -21,7 +21,9 @@ button, .button { min-height: 48px; }
 .skip-link:focus { top: 12px; }
 .topbar { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: max(12px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 12px max(16px, env(safe-area-inset-left)); border-bottom: 1px solid var(--line); background: rgb(255 248 239 / 94%); backdrop-filter: blur(12px); }
 .brand { display: inline-flex; align-items: center; gap: 9px; color: var(--brown); font-weight: 900; text-decoration: none; }
-.brand-mark { display: grid; width: 34px; height: 34px; place-items: center; color: #fff; background: var(--orange); border-radius: 50%; }
+.brand-logo { width: 34px; height: 34px; border-radius: 50%; object-fit: contain; }
+.truku-art { width: min(210px, 64vw); height: auto; object-fit: contain; filter: drop-shadow(0 12px 14px rgb(74 42 28 / 16%)); }
+.empty-art { width: 148px; height: 148px; object-fit: contain; margin-bottom: 12px; }
 .demo-badge { padding: 6px 10px; color: var(--brown-soft); background: var(--orange-soft); border-radius: 999px; font-size: 11px; font-weight: 800; }
 .page { width: min(100%, 1040px); margin: 0 auto; padding: 20px 16px 60px; }
 .hero { display: grid; overflow: hidden; background: var(--surface); border: 1px solid var(--line); border-radius: 28px; box-shadow: 0 16px 48px rgb(74 42 28 / 8%); }

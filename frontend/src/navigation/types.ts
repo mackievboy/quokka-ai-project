@@ -34,6 +34,8 @@ export type RootStackParamList = {
   OwnerAdCreator: undefined
   OwnerAdReview: { draft: import('../hooks/useAppState').AdvertisementDraft }
   OwnerAdGenerating: { draft: import('../hooks/useAppState').AdvertisementDraft; attempt?: number }
+  BackendAdReview: { backendSelection: BackendAdSelection }
+  BackendAdJob: { backendSelection: BackendAdSelection }
   OwnerAdResult: { draft: import('../hooks/useAppState').AdvertisementDraft; failed?: boolean; existingAdId?: string }
   OwnerArchiveReview: undefined
   OwnerAdDetail: { adId: string }
@@ -47,4 +49,11 @@ export type RootStackParamList = {
   AdminApplicationDetail: { applicationId: string }
   AdminAdReviews: undefined
   AdminAdReviewDetail: { reviewId: string }
+}
+
+export interface BackendAdSelection {
+  storeId: string
+  storeName: string
+  input: import('../api/ownerAdJobs').OwnerAdJobCreateInput
+  key: string
 }

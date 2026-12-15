@@ -3,7 +3,7 @@ import { ChristmasBackdrop, ChristmasHeroTrim } from '../../components/Christmas
 import { ChristmasTrim } from '../../components/ChristmasTrim'
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useEffect, useRef, useState } from 'react'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
@@ -52,6 +52,7 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
   }, [navigation])
 
   const continueWith = (start: (signal: AbortSignal) => Promise<boolean>, openNext: () => void, useMockDelay = false) => {
+    Keyboard.dismiss()
     if (phase === 'loading' || loginAbortRef.current || loginRunRef.current?.isPending()) return
     setPhase('loading')
     const controller = new AbortController()
@@ -90,6 +91,7 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
   }
 
   const continueAsGuest = () => {
+    Keyboard.dismiss()
     cancelPendingLogin()
     navigation.replace('CustomerTabs')
   }

@@ -1,13 +1,13 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs'
-import { DefaultTheme, NavigationContainer } from '@react-navigation/native'
+import { DefaultTheme, NavigationContainer, useNavigation } from '@react-navigation/native'
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
 import { StatusBar } from 'expo-status-bar'
 import * as Linking from 'expo-linking'
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context'
 import type { ComponentProps } from 'react'
-import { Pressable, View, StyleSheet, Text } from 'react-native'
-import type { NativeStackHeaderProps } from '@react-navigation/native-stack'
+import { Keyboard, Pressable, View, StyleSheet, Text } from 'react-native'
+import type { NativeStackHeaderProps, NativeStackNavigationProp } from '@react-navigation/native-stack'
 
 import { AppStateProvider, useAppState } from './src/hooks/useAppState'
 import { SeasonalThemeProvider, useSeasonalTheme } from './src/features/seasonal/SeasonalTheme'
@@ -41,6 +41,7 @@ import { AdGeneratingScreen } from './src/pages/owner/AdGeneratingScreen'
 import { AdManagementScreen } from './src/pages/owner/AdManagementScreen'
 import { AdResultScreen } from './src/pages/owner/AdResultScreen'
 import { AdReviewScreen } from './src/pages/owner/AdReviewScreen'
+import { BackendAdCreatorScreen, BackendAdReviewScreen, BackendAdJobScreen } from './src/pages/owner/BackendAdFlowScreens'
 import { OwnerArchiveReviewScreen } from './src/pages/owner/OwnerArchiveReviewScreen'
 import { isDevArchiveReviewEnabled } from './src/features/ownerApi/archiveReviewTarget'
 import { MenuManagementScreen } from './src/pages/owner/MenuManagementScreen'
@@ -52,6 +53,7 @@ import { TruckManagementScreen } from './src/pages/owner/TruckManagementScreen'
 import { UIStateGalleryScreen } from './src/pages/owner/UIStateGalleryScreen'
 import { PublicLandingScreen } from './src/pages/landing/PublicLandingScreen'
 import { AppButton } from './src/components/AppButton'
+import { AppCard } from './src/components/AppCard'
 import { AppScreen } from './src/components/AppScreen'
 import { StatusView } from './src/components/StatusView'
 import { colors, premiumColors } from './src/styles/theme'
@@ -60,7 +62,7 @@ function CompactStackHeader({ navigation, back }: NativeStackHeaderProps) {
   const insets = useSafeAreaInsets()
   return <View style={[headerStyles.safe, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
     <View style={headerStyles.row}>
-      {back ? <Pressable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={() => navigation.goBack()} style={headerStyles.back}><MaterialCommunityIcons name="arrow-left" size={20} color={colors.brown} /></Pressable> : null}
+      {back ? <Pressable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={() => { Keyboard.dismiss(); navigation.goBack() }} style={headerStyles.back}><MaterialCommunityIcons name="arrow-left" size={20} color={colors.brown} /></Pressable> : null}
     </View>
   </View>
 }
@@ -119,11 +121,13 @@ function CustomerTabNavigator() {
 }
 
 function OwnerTabNavigator() {
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
   const { bottom } = useSafeAreaInsets()
-  const { hasOwnerAccess, ownerApiMode, backendOwnerStores, refreshBackendOwnerStores } = useAppState()
+  const { hasOwnerAccess, ownerApiMode, backendOwnerLoading, backendOwnerStores, refreshBackendOwnerStores } = useAppState()
   const { season } = useSeasonalTheme()
+  if (ownerApiMode === 'backend' && backendOwnerLoading) return <AppScreen eyebrow="OWNER STUDIO" title="점주 스튜디오"><StatusView tone="loading" title="매장 관리 권한을 확인하고 있어요" description="서버에서 관리 가능한 매장 정보를 불러오는 중입니다." /></AppScreen>
   if (!hasOwnerAccess) return <OwnerAccessRequiredScreen />
-  if (ownerApiMode === 'backend') return <AppScreen eyebrow="OWNER STUDIO" title="관리 매장" subtitle="관리할 수 있는 매장을 확인하세요.">{backendOwnerStores.map(store => <View key={store.id} style={{ paddingVertical: 12 }}><Text style={{ color: colors.brown, fontWeight: '700' }}>{store.name}</Text></View>)}<StatusView tone="locked" title="광고 접수 연결 준비 중" description="광고 접수와 매장 수정은 아직 이용할 수 없습니다." /><AppButton variant="ghost" label="관리 매장 새로고침" onPress={refreshBackendOwnerStores} /></AppScreen>
+  if (ownerApiMode === 'backend') return <AppScreen eyebrow="OWNER STUDIO" title="관리 매장" subtitle="서버에서 확인된 관리 매장을 확인하세요.">{backendOwnerStores.map(store => <AppCard key={store.id}><Text style={{ color: colors.brown, fontSize: 15, fontWeight: '900' }}>{store.name}</Text><Text style={{ color: colors.brownSoft, marginTop: 4, fontSize: 11 }}>매장 권한 확인 완료 · 카테고리 {store.categoryCode}</Text></AppCard>)}<StatusView tone="info" title="메뉴·영업 회차 선택 API 연동 대기 중" description="실제 매장·메뉴 수정 및 선택형 광고 접수는 Backend 선택 목록 API 확정 후 활성화됩니다." /><AppButton label="광고 작업 접수 안내" onPress={() => navigation.navigate('OwnerAdCreator')} /><AppButton variant="secondary" label="관리 매장 새로고침" onPress={refreshBackendOwnerStores} /><AppButton variant="ghost" label="계정 설정" onPress={() => navigation.navigate('AccountSettings')} /><AppButton variant="ghost" label="소비자 화면으로 돌아가기" onPress={() => navigation.navigate('CustomerTabs')} /></AppScreen>
   return (
     <OwnerTabs.Navigator screenOptions={ownerTabScreenOptions(season === 'christmas', bottom)}>
       <OwnerTabs.Screen name="OwnerDashboard" component={OwnerDashboardScreen} options={{ title: '홈' }} />
@@ -135,9 +139,11 @@ function OwnerTabNavigator() {
 }
 
 function ApprovedSchedule() { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'mock' ? <ScheduleManagementScreen /> : <OwnerAccessRequiredScreen /> }
-function ApprovedAdCreator() { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'mock' ? <AdCreatorScreen /> : <OwnerAccessRequiredScreen /> }
+function ApprovedAdCreator(props: ComponentProps<typeof BackendAdCreatorScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return !hasOwnerAccess ? <OwnerAccessRequiredScreen /> : ownerApiMode === 'backend' ? <BackendAdCreatorScreen {...props} /> : <AdCreatorScreen /> }
 function ApprovedAdReview(props: ComponentProps<typeof AdReviewScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'mock' ? <AdReviewScreen {...props} /> : <OwnerAccessRequiredScreen /> }
 function ApprovedAdGenerating(props: ComponentProps<typeof AdGeneratingScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'mock' ? <AdGeneratingScreen {...props} /> : <OwnerAccessRequiredScreen /> }
+function ApprovedBackendAdReview(props: ComponentProps<typeof BackendAdReviewScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'backend' ? <BackendAdReviewScreen {...props} /> : <OwnerAccessRequiredScreen /> }
+function ApprovedBackendAdJob(props: ComponentProps<typeof BackendAdJobScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'backend' ? <BackendAdJobScreen {...props} /> : <OwnerAccessRequiredScreen /> }
 function ApprovedAdResult(props: ComponentProps<typeof AdResultScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'mock' ? <AdResultScreen {...props} /> : <OwnerAccessRequiredScreen /> }
 function ApprovedAdDetail(props: ComponentProps<typeof AdDetailScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'mock' ? <AdDetailScreen {...props} /> : <OwnerAccessRequiredScreen /> }
 function ApprovedOwnerProfile(props: ComponentProps<typeof OwnerProfileSettingsScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'mock' ? <OwnerProfileSettingsScreen {...props} /> : <OwnerAccessRequiredScreen /> }
@@ -189,6 +195,8 @@ export default function App() {
             <RootStack.Screen name="OwnerAdCreator" component={ApprovedAdCreator} options={{ title: '' }} />
             <RootStack.Screen name="OwnerAdReview" component={ApprovedAdReview} options={{ title: '' }} />
             <RootStack.Screen name="OwnerAdGenerating" component={ApprovedAdGenerating} options={{ title: '' }} />
+            <RootStack.Screen name="BackendAdReview" component={ApprovedBackendAdReview} options={{ title: '' }} />
+            <RootStack.Screen name="BackendAdJob" component={ApprovedBackendAdJob} options={{ title: '' }} />
             <RootStack.Screen name="OwnerAdResult" component={ApprovedAdResult} options={{ title: '' }} />
             {isDevArchiveReviewEnabled() ? <RootStack.Screen name="OwnerArchiveReview" component={OwnerArchiveReviewScreen} options={{ title: 'X-024 비게시 결과' }} /> : null}
             <RootStack.Screen name="OwnerAdDetail" component={ApprovedAdDetail} options={{ title: '' }} />
