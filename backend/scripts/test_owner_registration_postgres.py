@@ -150,7 +150,7 @@ async def run(port: int, password: str, certificate):
             verification_ref=ref1,
             application_type="new_business_store",
             store_name="격리 DB 1호점",
-            category_code="food",
+            category_code="fixture-food",
             operating_area="서울광장",
             description="격리 DB 테스트",
         )
@@ -198,7 +198,7 @@ async def run(port: int, password: str, certificate):
                 application_type="existing_store_access",
                 target_store_id=str(uuid4()),
                 store_name="미존재 대상",
-                category_code="food",
+                category_code="fixture-food",
                 operating_area="서울",
             ),
         )
@@ -210,7 +210,7 @@ async def run(port: int, password: str, certificate):
                 application_type="existing_store_access",
                 target_store_id=str(owner_ad_checks.STORE),
                 store_name="타인 매장 대상",
-                category_code="food",
+                category_code="fixture-food",
                 operating_area="서울",
             ),
         )
@@ -243,7 +243,7 @@ async def run(port: int, password: str, certificate):
                 verification_ref=ref2,
                 application_type="additional_store",
                 store_name="격리 DB 2호점",
-                category_code="food",
+                category_code="fixture-food",
                 operating_area="성수동",
                 description="다중 매장 테스트",
             ),
@@ -286,7 +286,7 @@ async def run(port: int, password: str, certificate):
         async with rev_pool.acquire() as conn:
             await denied_rw(
                 conn,
-                "INSERT INTO public.stores(id,name,category_code,is_public,is_public_eligible) VALUES($1,'Pub','food',true,true)",
+                "INSERT INTO public.stores(id,name,category_code,is_public,is_public_eligible) VALUES($1,'Pub','fixture-food',true,true)",
                 uuid4(),
             )
             await denied_rw(
