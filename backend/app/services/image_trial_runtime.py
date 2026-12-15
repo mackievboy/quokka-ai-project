@@ -1,0 +1,117 @@
+"""Run one operation for a server-approved Image trial."""
+
+import argparse
+import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from importlib import import_module
+import json
+import sys
+from uuid import UUID
+
+from app.core.config import DatabaseSettings
+from app.core.database import close_database, open_database
+from app.services.ad_execution import ExecutionError, RevisionBinding
+from app.services.ad_execution_sql import ExecutionRepository
+from app.services.execution_producer import ExecutionProducer, ImageValidation, PreparedExecution
+from app.services.image_candidate import ImageCandidatePins, ImageTrialApproval
+from app.services.image_client import ImageAccess, ImageClient, ImageRoute
+from app.services.llm_stages import LLMContracts, LLMStages
+from app.services.pipeline import ExecutionWorker
+from app.services.service_http import ServiceHTTP
+from app.services.storage import R2PrivateStore
+
+
+@dataclass(frozen=True, repr=False)
+class ImageTrialRuntime:
+    """Private configuration supplied by a trusted deployment factory."""
+
+    approval: ImageTrialApproval
+    database: DatabaseSettings
+    image_http: ServiceHTTP
+    image_route: ImageRoute
+    image_credentials: Callable[[RevisionBinding, str, float], Awaitable[ImageAccess]]
+    ready_validator: Callable[[RevisionBinding, dict, ImageRoute], object]
+    resolve: Callable[..., Awaitable[PreparedExecution]]
+    image_validation: ImageValidation
+    llm_contracts: LLMContracts
+    storage: R2PrivateStore
+    frozen_brief: dict | None = None
+
+
+async def run_trial(runtime: ImageTrialRuntime, operation: str, *, dispatch_id: UUID | None = None) -> str:
+    if operation not in ("advance", "reconcile-image", "reconcile-channel") or (
+        operation == "reconcile-channel" and not isinstance(dispatch_id, UUID)
+    ) or (operation != "reconcile-channel" and dispatch_id is not None):
+        raise ExecutionError("INVALID_IMAGE_TRIAL_OPERATION")
+
+    if (type(runtime) is not ImageTrialRuntime or type(runtime.approval) is not ImageTrialApproval
+            or type(runtime.database) is not DatabaseSettings
+            or not isinstance(runtime.database.user, str)
+            or runtime.database.user.split(".", 1)[0] != "quokka_ad_executor_login"
+            or type(runtime.image_http) is not ServiceHTTP
+            or type(runtime.storage) is not R2PrivateStore):
+        raise ExecutionError("INVALID_IMAGE_TRIAL_RUNTIME")
+
+    approval = runtime.approval
+    approval.__post_init__()
+    if operation == "advance" and datetime.now(timezone.utc) < approval.expires_at:
+        approval.verify_brief(runtime.frozen_brief)
+
+    pool = await open_database(runtime.database)
+    try:
+        repository = ExecutionRepository(pool)
+        candidate = approval.candidate
+        image = ImageClient(
+            runtime.image_http, runtime.image_route, runtime.image_credentials, runtime.ready_validator,
+            candidates={candidate.binding.image_job_id: candidate},
+            candidate_pins=ImageCandidatePins(repository),
+        )
+        # The trial uses the frozen Brief validator. This separate transport stays closed.
+        llm = LLMStages(ServiceHTTP(runtime.image_http.settings), runtime.llm_contracts, preserve_meta=True)
+        producer = ExecutionProducer(llm, image, runtime.resolve, runtime.image_validation)
+        worker = ExecutionWorker(repository, producer, runtime.storage)
+
+        async with runtime.image_http, runtime.storage:
+            if operation == "advance":
+                advanced = await worker.run_image_trial_once(approval, runtime.frozen_brief)
+                return "advanced" if advanced else "idle"
+            if operation == "reconcile-image":
+                await worker.reconcile_trial_image(approval)
+            else:
+                await worker.reconcile_trial_channel(approval, dispatch_id)
+            return "reconciled"
+    finally:
+        await close_database(pool, runtime.database.connect_timeout)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--factory", required=True, metavar="MODULE:FUNCTION",
+                        help="trusted deployment function returning ImageTrialRuntime")
+    commands = parser.add_subparsers(dest="operation", required=True)
+    commands.add_parser("advance", help="advance one stage for the approved job")
+    commands.add_parser("reconcile-image", help="look up the same approved Image job")
+    channel = commands.add_parser("reconcile-channel", help="recover one dispatch for the approved job")
+    channel.add_argument("dispatch_id", type=UUID)
+    args = parser.parse_args(argv)
+
+    module, separator, name = args.factory.partition(":")
+    if not separator or not name.isidentifier() or not all(part.isidentifier() for part in module.split(".")):
+        parser.error("--factory requires MODULE:FUNCTION")
+
+    try:
+        factory = getattr(import_module(module), name)
+        status = asyncio.run(run_trial(factory(), args.operation, dispatch_id=getattr(args, "dispatch_id", None)))
+    except Exception:
+        print("Image trial failed. Check approved configuration and existing execution state privately.",
+              file=sys.stderr)
+        return 1
+
+    print(json.dumps({"operation": args.operation, "status": status}))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
