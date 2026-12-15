@@ -1,9 +1,10 @@
 # 인스타 게시 계약 (LLM ↔ Backend)
 
 - 상태: **초안**. #74에서 합의한 6단계 계약 가운데 Backend가 응답을 검증할 때 필요한 규칙을 모은다.
+- 버전: **v1 (제안)**. 바꿀 때의 규칙은 9절. Backend와 합의하면 상태를 "v1"로 바꾼다.
 - 생산자: LLM (`llm/app/publishing/`, #76 `/instagram/*`)
 - 소비자: Backend (#73 `SNSHTTPAdapter`)
-- 기준 코드: #76 `65861df` (#75 `618432e` 포함) (`llm/app/publishing/api_schemas.py`, `api.py`, `instagram.py`)
+- 기준 코드: main `3a1ff68` (#75 `d161750`, #76 `3a1ff68` 머지) (`llm/app/publishing/api_schemas.py`, `api.py`, `instagram.py`)
 - 배경과 결정 이유: [`llm/docs/instagram-publish-proposal.md`](../../llm/docs/instagram-publish-proposal.md) (#74). 이 문서와 다르면 이 문서와 코드를 따른다.
 
 ## 1. 공통
@@ -98,7 +99,8 @@
 - 자동 재전송을 끈다는 것은, `/prepare`·`/publish`에서 연결 끊김·timeout·5xx·프록시 오류 등 어떤 경우에도 프록시와 Backend HTTP 클라이언트가 같은 요청을 다시 보내지 않는다는 뜻이다.
 - 다시 부를지는 Backend가 정한다.
   - `/prepare`: 6절의 "자동 1번 다시 준비"에 해당할 때만 새 `prepare_call_id`로 부른다.
-  - `/publish`: 다시 부르지 않는다. Backend 쪽 timeout이나 해석할 수 없는 응답은 `unknown`으로 두고 `/reconcile`로 확인한다.
+  - `/publish`: v1에서는 같은 게시 요청에 대해 **다시 부르지 않는다.** 새 `send_id`를 발급하거나 `CONTAINER_EXPIRED` 뒤 컨테이너를 다시 준비한 경우에도 마찬가지다. Backend 쪽 timeout이나 해석할 수 없는 응답은 `unknown`으로 두고 `/reconcile`로 확인한다.
+  - 미전송 응답(3.4)은 기록과 원인 확인에 쓴다. 다시 올릴지는 Backend가 정하며 자동 재게시는 하지 않는다. 새 `send_id`로 다시 부르는 예외는 다음 버전 후보다(8절).
 - 1,020초·180초는 초기 검증값이며 실측한 뒤 조정한다.
 - Infra 격리 시험 (2026-12-14, 개발 VM과 같은 NGINX 1.30.8 + #73 Backend 어댑터, 실제 Meta 호출 없음. [결과](https://github.com/mackievboy/quokka-ai-project/pull/76#issuecomment-7687578427))
   - 프록시 timeout을 위 "격리 시험값"으로 두고 `nginx -t`가 통과했다. `/reconcile`·`/limit`은 격리 HTTPS에서 200을 받았다.
@@ -224,7 +226,56 @@ code별 뜻은 6절 표를 본다.
   | `PUBLISH_LIMIT_REACHED` | (9, 2207042) 하루 게시 한도 초과 |
   | `PUBLISH_REJECTED` | (4, 2207051) 스팸 판단, (25, 2207050) 계정 제한, (9007, 2207027) 게시할 수 있는 상태 아님, (-2, 2207020) 컨테이너 만료 |
 
-- `media_publish_sent: false`인 4xx를 Backend가 "이번 호출 미전송"으로 받을지, 어느 code부터 받을지는 Backend가 이 표를 보고 정한다 (8절 ②). 정하기 전까지 Backend는 200이 아닌 `/publish` 응답을 모두 결과 불명으로 본다.
+- `media_publish_sent: false`인 4xx를 Backend가 "이번 호출 미전송"으로 받을지, 어느 code부터 받을지는 Backend가 정한다. LLM 초안은 3.4 (8절 ②). 정하기 전까지 Backend는 200이 아닌 `/publish` 응답을 모두 결과 불명으로 본다.
+
+### 3.4 Backend가 믿어도 되는 경우 (8절 ② 초안)
+
+> LLM 초안이다. 받아들일 범위와 상태 이름·전이는 Backend가 정한다. 정하기 전까지는 3.3 마지막 줄대로 200이 아닌 `/publish` 응답을 모두 결과 불명으로 본다.
+
+**공통 조건.** 아래를 모두 만족할 때만 "이번 호출 미전송" 또는 "게시 거절"로 믿는다. 하나라도 아니면 결과 불명이다.
+
+1. HTTP 상태가 6절 표에서 그 code의 상태와 같다.
+2. 본문이 1.3의 LLM 오류 모양 JSON이다. 프록시가 만든 HTML·빈 본문·다른 모양은 결과 불명이다.
+3. `media_publish_sent`가 아래 표의 값과 같다.
+4. 식별자 4개(`account_id`, `container_id`, `plan_hash`, `send_id`)가 **모두 있고** 요청 값과 같다.
+
+**식별자가 없는 응답은 믿지 않는다.** 1.4 표에서 식별자 없이 `media_publish_sent: false`만 있는 응답(요청 해석 실패 400, 401, 토큰 미설정 503)은 어느 요청의 응답인지 본문으로 증명할 수 없다. 또 요청 한 건이 아니라 설정 문제다.
+
+- Backend는 이 응답을 결과 불명(`unknown`)으로 두고 "설정·인증 오류"로 진단 표시한다.
+- `/reconcile`도 같은 서비스 인증(1.2)을 거친다. 그래서 대조는 **인증 설정을 복구한 뒤**, 영속 기록에 있는 `account_id`·`container_id`로 한다.
+
+**이번 호출 미전송 (`media_publish_sent: false`)**
+
+| 묶음 | HTTP·code | 왜 보내지 않았다고 확신하나 |
+|---|---|---|
+| 게시 설정 | 503 `SERVICE_UNAVAILABLE` (Meta 설정 `IG_*` 없음, 식별자 있음) | 게시 설정 확인에서 멈춘다. Meta 클라이언트를 만들기 전이다 |
+| 계정 | 409 `ACCOUNT_MISMATCH` | 게시 계정이 다르면 Meta를 부르지 않는다 |
+| 같은 프로세스 잠금 | 409 `PUBLISH_IN_PROGRESS` | 같은 컨테이너를 게시 중인 다른 호출이 있어 이번 호출은 멈췄다. **다른 호출은 보냈을 수 있다** |
+| 보내기 전 상태 확인 | 409 `CONTAINER_EXPIRED`, 409 `CONTAINER_NOT_READY` | 컨테이너 상태가 `EXPIRED`·`ERROR` 또는 `FINISHED`가 아니어서 게시 요청 전에 멈췄다 |
+| 보내기 전 상태 확인의 Meta 오류 | 424 `META_REJECTED`, 424 `META_UNAVAILABLE` | 상태 조회가 실패했거나, 상태 확인 뒤 남은 시간이 없어 게시 요청 전에 멈췄다. `error.meta`가 있으면 상태 조회의 값이다 |
+
+**게시 거절 (`media_publish_sent: true`)**
+
+| HTTP·code | 믿는 조건 |
+|---|---|
+| 424 `PUBLISH_LIMIT_REACHED` | `error.meta`가 있고 `http_status`가 400, (`code`, `subcode`)가 (9, 2207042) |
+| 424 `PUBLISH_REJECTED` | `error.meta`가 있고 `http_status`가 400, (`code`, `subcode`)가 3.3 표의 4개 중 하나 |
+
+- LLM은 Meta 응답이 HTTP 400이고 일시 장애 표시가 없으며 (code, subcode) 짝이 3.3 표에 있을 때만 이 두 code를 낸다. 그 밖의 거절은 200 `uncertain`이다.
+- 3.3 표가 #73의 `rejection_validator`가 기다리는 "생산자가 확인한 거절 분류"다. Backend는 `error.meta`를 이 표와 대조한다. 표에 없는 짝이면 결과 불명이다.
+
+**상태 이름과 이동 (제안, Backend가 정함)**
+
+| 지금 상태 | 이번 응답 | 다음 상태 (제안) | 다음 행동 |
+|---|---|---|---|
+| `sending` (이 `send_id`로 처음 보냄) | 미전송 (`PUBLISH_IN_PROGRESS` 제외) | `not_sent` | `/publish`를 다시 부르지 않는다(1.5). 새 `send_id`를 발급하거나 `CONTAINER_EXPIRED` 뒤 다시 준비해도 같다. 기록·원인 확인 후 다시 올릴지는 Backend가 정한다(자동 재게시 없음). 이 이동이 구현되기 전에는 지금처럼 `unknown`으로 둔다 |
+| `sending` | 식별자 없는 400·401·503 | `unknown` | "설정·인증 오류"로 표시한다. 인증 설정을 복구한 뒤 영속 기록의 `account_id`·`container_id`로 `/reconcile` |
+| `sending` | 미전송 `PUBLISH_IN_PROGRESS` | `sending` 유지 | 진행 중인 호출의 결과를 기다린다. 결과가 없으면 `unknown`으로 보고 `/reconcile` |
+| `unknown` (앞서 보냈을 수 있음) | 미전송 | `unknown` 유지 | 앞선 호출이 보냈을 수 있으므로 미전송으로 바꾸지 않는다. `/reconcile` |
+| `sending` | 게시 거절 | `rejected` (끝) | 자동으로 다시 게시하지 않는다. `PUBLISH_LIMIT_REACHED`면 한도를 확인한 뒤 새 요청으로 |
+| `unknown` | 게시 거절 | `unknown` 유지 | 앞선 호출이 올라갔을 수 있다. `/reconcile` |
+
+- `media_publish_sent`는 이번 호출만 뜻한다(3.3). 앞선 `sending`·`unknown` 기록이 있으면 미전송·거절 응답으로 그 기록을 지우지 않는다.
 
 ## 4. 대조 (`POST /instagram/reconcile`)
 
@@ -259,11 +310,11 @@ code별 뜻은 6절 표를 본다.
 | HTTP | code | 나는 경로 | 언제 | Backend 다음 행동 (#74 제안) |
 |---|---|---|---|---|
 | 400 | `INVALID_REQUEST` | 모두 | 요청 모양·값이 틀림. `fields`에 칸 이름 | 고쳐서 다시 |
-| 401 | `UNAUTHORIZED` | 모두 | 서비스 토큰이 없거나 틀림 | 설정 확인 |
+| 401 | `UNAUTHORIZED` | 모두 | 서비스 토큰이 없거나 틀림 | 설정 확인. publish: 결과 불명, 인증 복구 뒤 `/reconcile` (3.4) |
 | 409 | `DEADLINE_TOO_CLOSE` | prepare | 받았을 때 새 Meta 요청 마감(`deadline_at` 60초 전)이 지남. Meta를 부르지 않음 | 새 마감으로 다시 준비 (자동 1번) |
 | 409 | `IMAGE_URL_EXPIRING` | prepare | 시작 때 사진 주소가 20분 미만 남았거나 도중에 만료 | 같은 승인 JPEG에 새 주소로 다시 준비 (자동 1번) |
 | 409 | `ACCOUNT_MISMATCH` | publish, reconcile | `account_id`가 LLM 게시 계정과 다름 | 설정 확인 |
-| 409 | `CONTAINER_EXPIRED` | publish | 보내기 전 확인에서 컨테이너가 EXPIRED·ERROR | 새로 준비 |
+| 409 | `CONTAINER_EXPIRED` | publish | 보내기 전 확인에서 컨테이너가 EXPIRED·ERROR | 미전송으로 기록. v1에서는 다시 준비해도 같은 게시 요청에 `/publish`를 다시 부르지 않는다 (1.5) |
 | 409 | `CONTAINER_NOT_READY` | prepare, publish | prepare: 정해진 시간 안에 준비되지 않음(늦은 사진 `indexes`). publish: 보내기 전 확인에서 FINISHED가 아님 | prepare: 자동 1번 다시 준비, 그다음 수동 확인 |
 | 409 | `PUBLISH_IN_PROGRESS` | publish | 같은 프로세스에서 같은 컨테이너를 게시 중 | 진행 중인 호출 결과를 기다림 |
 | 422 | `CAPTION_INVALID` | prepare | 조립한 글이 2,200자·해시태그 5개·@태그 20개를 넘음, 또는 Meta가 글을 거절 | 글을 고친 뒤 다시 준비 |
@@ -275,7 +326,7 @@ code별 뜻은 6절 표를 본다.
 | 424 | `PUBLISH_REJECTED` | publish | 보냈고, 3.3의 거절 code로 거절됨 | 게시 거절. 자동 재게시 없음 |
 | 424 | `PUBLISH_LIMIT_REACHED` | publish | 보냈고, 하루 게시 한도 초과로 거절됨 | 게시 거절. 자동 재게시 없음 |
 | 500 | `INTERNAL_ERROR` | 모두 | 예상 밖 서버 오류 | publish: 결과 불명. 그 밖: 수동 확인 |
-| 503 | `SERVICE_UNAVAILABLE` | 모두 | LLM 서버에 게시 설정(토큰·계정)이 없음 | 운영 확인 |
+| 503 | `SERVICE_UNAVAILABLE` | 모두 | LLM 서버에 게시 설정(토큰·계정)이 없음 | 운영 확인. publish에서 식별자가 없으면(토큰 미설정) 결과 불명, 인증 복구 뒤 `/reconcile` (3.4) |
 
 - 모르는 code나 이 모양이 아닌 응답(프록시 HTML 등)은 `/publish`에서 결과 불명으로 본다.
 - #74 문서와 달라진 점: `UNAUTHORIZED`(401)를 새로 넣었고, `/publish`에 `CONTAINER_NOT_READY`·`PUBLISH_IN_PROGRESS`가 생겼다(둘 다 `media_publish_sent: false`).
@@ -292,9 +343,10 @@ code별 뜻은 6절 표를 본다.
 | # | 내용 | 누구와 |
 |---|---|---|
 | ① | 2.4의 시계 오차 허용 폭과 서버 시계 맞춤 | Backend·Infra |
-| ② | 3.3의 `media_publish_sent: false` 4xx를 "이번 호출 미전송"으로 받을 code 목록, 미전송·거절 상태 이름과 전이 | Backend |
-| ③ | 계약 버전 표기(제안: v1)와 바꿀 때의 하위 호환 규칙 | Backend |
+| ② | 3.3의 `media_publish_sent: false` 4xx를 "이번 호출 미전송"으로 받을 code 목록, 미전송·거절 상태 이름과 전이. **LLM 초안: 3.4** | Backend |
+| ③ | 계약 버전 표기(제안: v1)와 바꿀 때의 하위 호환 규칙. **LLM 초안: 9절** | Backend |
 | ④ | 1.5의 프록시 timeout·자동 재전송 설정 실측, 두 서버 시계 편차 | Infra |
+| 다음 버전 후보 | 3.4의 "이번 호출 미전송"이 확인된 경우 Backend가 새 `send_id`로 `/publish`를 다시 부르는 예외. 켤 때는 9절의 "1.5를 바꿀 때"를 따른다 | Backend·Infra |
 
 ④ 지금 상태 (2026-12-14, Infra [격리 시험](https://github.com/mackievboy/quokka-ai-project/pull/76#issuecomment-7687578427)·[시계 점검](https://github.com/mackievboy/quokka-ai-project/pull/76#issuecomment-7687706851))
 
@@ -304,3 +356,43 @@ code별 뜻은 6절 표를 본다.
 - #76 개발 배포 뒤 할 일
   1. Backend 호출 주체와 #76 LLM 배포 호스트를 확인한다. 같은 VM이면 호스트 시계 공유를 확인하고, 다른 호스트면 양쪽 NTP 상태·참조 소스·오차를 같은 시간대에 반복해 재서 편차를 적는다.
   2. 잰 값으로 Backend와 허용 폭(①)을 정하고, #73 `clock_policy`가 `deadline_at`과 `execution_finished_at`을 맞게 비교하는지 시험한다: 마감 이내·초과, 시계 동기화가 불확실한 경우, 승인된 정책이 없을 때 준비 응답을 거부하는지.
+
+## 9. 버전과 바꿀 때 규칙 (8절 ③ 초안)
+
+> LLM 초안이다. Backend와 합의하면 맨 위 상태를 "v1"로 바꾼다.
+
+- 이 문서의 버전은 **v1**이다. 기준 코드는 맨 위에 적는다.
+- 응답에는 버전 칸을 넣지 않는다. 지금은 LLM과 Backend를 함께 배포하고, 문서 버전과 기준 코드로 맞춘다. 따로 배포하게 되면 다시 정한다.
+
+**v1 그대로 두는 변경** (미리 PR로 알린다)
+
+| 변경 | 그대로여도 되는 이유 |
+|---|---|
+| 준비 성공 응답(`/prepare` 200)에 선택 칸 추가 | Backend는 이 응답의 모르는 칸을 무시한다(2.1) |
+| 새 오류 code 추가 | Backend는 모르는 code를 `/publish`에서 결과 불명으로 본다(6절). 그 밖의 경로에서는 수동 확인으로 보는 것을 제안한다. 안전한 쪽으로 처리된다 |
+| 설명·예시·오타 수정 | 동작이 바뀌지 않는다 |
+
+- **다른 응답은 아직 아니다.** 지금 Backend(#73 `bee5838`)는 `/publish` 응답의 허용 칸 밖 칸, `/reconcile`·`/limit` 응답의 정해진 칸과 다른 칸 구성을 모두 거절한다(맞지 않는 응답, `/publish`면 결과 불명). 그래서 이 경로들에 칸을 더하면 v2와 같이 다룬다.
+- 이 경로들도 "모르는 칸 무시"로 넓히는 것은 제안이다. Backend 소비자를 고치고, 칸을 더한 응답의 회귀 시험을 하고, 배포까지 끝난 **뒤에** 이 표에 옮긴다. 넓힌 뒤에도 오류의 알려진 필수 칸·식별자·`media_publish_sent` 검사는 그대로다.
+
+**v2로 올리는 변경** (생산자·소비자 합의 → 함께 배포)
+
+- 칸을 빼거나, 이름·타입·뜻을 바꾼다.
+- 요청에 필수 칸을 더하거나, 요청 값의 허용 범위를 좁힌다.
+- 3.4의 "미전송"·"게시 거절"로 믿는 code나 3.3의 거절 (code, subcode) 표를 바꾼다. 잘못 바꾸면 중복 게시나 놓친 게시로 이어지기 때문이다.
+- 1.5의 시간 예산·자동 재전송 규칙을 바꾼다(아래 "1.5를 바꿀 때"도 따른다).
+
+**바꾸는 절차**
+
+1. 바꾸는 쪽이 이 문서를 고치는 PR을 올린다. 목적·영향받는 경로·소비자·전환 방법·검증을 적는다.
+2. Backend(소비자)와 LLM(생산자)이 리뷰한다. 시간·프록시가 걸리면 Infra도 리뷰한다.
+3. v2는 두 서비스를 함께 배포한다. 함께 배포할 수 없으면 옛 버전과 새 버전을 함께 받는 기간을 PR에서 정한다.
+
+**1.5를 바꿀 때** (시간 예산·재전송 규칙, Infra 리뷰 필수)
+
+- 변경 PR에 다음을 적는다.
+  - 적용 순서: Backend·LLM 버전과 프록시 설정 가운데 무엇을 먼저 바꾸는지
+  - 옛 버전과 새 버전이 함께 도는 동안 따를 규칙
+  - 되돌리는 기준과 방법
+- 바꾸는 동안에도 `/prepare`·`/publish`의 HTTP 클라이언트·프록시 자동 재전송은 끈 채로 둔다.
+- 개발 경로에서 연결 끊김·읽기 timeout·503을 각각 시험해, 같은 요청이 LLM에 한 번만 전달되는지 확인하고 PR에 적는다.
