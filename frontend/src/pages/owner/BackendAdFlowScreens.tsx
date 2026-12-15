@@ -16,7 +16,13 @@ import { StatusView } from '../../components/StatusView'
 import { createOwnerAdFlow, ownerAdFailure, ownerAdStateLabel, validatedAdSelection } from '../../features/ownerApi/adFlow'
 import { resolveAdLifecycleView, type AdLifecycleTone } from '../../features/ownerApi/adLifecycle'
 import type { OwnerAdJob, OwnerAdJobEvent } from '../../api/ownerAdJobs'
-import { getOwnerAdResult, loadOwnerResultImageSources, type OwnerAdResult, type OwnerResultAssetName } from '../../api/ownerAdResults'
+import type { OwnerAdResult, OwnerResultAssetName } from '../../api/ownerAdResults'
+import {
+  createOwnerAdResultRequest,
+  isAuthOrAccessRevocationError,
+  OWNER_RESULT_ASSET_NAMES,
+  type OwnerResultImageSource,
+} from '../../api/ownerResultAssets'
 import { useAppState } from '../../hooks/useAppState'
 import type { RootStackParamList } from '../../navigation/types'
 import { colors, radius, spacing } from '../../styles/theme'
@@ -107,12 +113,17 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
   const selection = route.params.backendSelection
   const { account, authPhase, getAccessToken, backendOwnerStores, hasOwnerAccess } = useAppState()
   const focused = useIsFocused()
+  const accountId = authPhase === 'authenticated' && account ? account.id : null
+  const boundAccountRef = useRef<string | null>(accountId)
+  if (accountId && boundAccountRef.current === null) boundAccountRef.current = accountId
+  const accountMatches = accountId !== null && accountId === boundAccountRef.current
+  const hasStoreAccess = Boolean(selection && accountMatches && hasOwnerAccess && backendOwnerStores.some(store => store.id === selection.storeId))
+  const accessContext = JSON.stringify([accountId, selection?.key, selection?.storeId, hasStoreAccess, focused])
+  const accessContextRef = useRef(accessContext)
+  accessContextRef.current = accessContext
   const flowRef = useRef<{ key: string; value: ReturnType<typeof createOwnerAdFlow> } | null>(null)
-  const resultAbortRef = useRef<AbortController | null>(null)
-  const disposeImagesRef = useRef<(() => void) | null>(null)
-  const boundAccountRef = useRef<string | null>(null)
-  if (authPhase === 'authenticated' && account && boundAccountRef.current === null) boundAccountRef.current = account.id
-  const accountMatches = authPhase === 'authenticated' && account?.id === boundAccountRef.current
+  const pendingResultRequestRef = useRef<ReturnType<typeof createOwnerAdResultRequest> | null>(null)
+  const displayResultRequestRef = useRef<ReturnType<typeof createOwnerAdResultRequest> | null>(null)
   const [currentJob, setCurrentJob] = useState<OwnerAdJob | null>(null)
   const [events, setEvents] = useState<OwnerAdJobEvent[]>([])
   const [moreEvents, setMoreEvents] = useState(false)
@@ -121,7 +132,7 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
   const [resultError, setResultError] = useState('')
   const [resultFailureKind, setResultFailureKind] = useState<'none' | 'auth' | 'missing' | 'delayed' | 'error'>('none')
   const [selectedAsset, setSelectedAsset] = useState<OwnerResultAssetName>('app_thumbnail')
-  const [imageSources, setImageSources] = useState<Partial<Record<OwnerResultAssetName, { uri: string; headers?: { Authorization: string } }>>>({})
+  const [imageSources, setImageSources] = useState<Partial<Record<OwnerResultAssetName, OwnerResultImageSource>>>({})
   const [imageRevision, setImageRevision] = useState<number | null>(null)
   const [imageFailed, setImageFailed] = useState(false)
   const [expanded, setExpanded] = useState(false)
@@ -132,15 +143,23 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
   const resultBusyRef = useRef(false)
+  const resultAccountIdRef = useRef<string | null>(accountId)
+  const resultSelectionKeyRef = useRef<string | null>(null)
+  const displayedResultRef = useRef<OwnerAdResult | null>(null)
   const alive = useRef(false)
   const epoch = useRef(0)
 
-  const clearProtectedResult = () => {
-    resultAbortRef.current?.abort()
-    resultAbortRef.current = null
-    disposeImagesRef.current?.()
-    disposeImagesRef.current = null
+  const clearDisplayedResult = () => {
+    pendingResultRequestRef.current?.cancel()
+    pendingResultRequestRef.current = null
+    displayResultRequestRef.current?.cancel()
+    displayResultRequestRef.current = null
+    resultBusyRef.current = false
+    resultAccountIdRef.current = null
+    resultSelectionKeyRef.current = null
+    displayedResultRef.current = null
     setResult(null)
+    setResultLoading(false)
     setImageSources({})
     setImageRevision(null)
     setImageFailed(false)
@@ -150,76 +169,85 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
   }
 
   useEffect(() => {
-    if (accountMatches && hasOwnerAccess) return
-    epoch.current += 1
-    resultBusyRef.current = false
-    busyRef.current = false
-    flowRef.current?.value.cancel()
-    clearProtectedResult()
-  }, [accountMatches, hasOwnerAccess])
+    alive.current = focused && hasStoreAccess
+    pendingResultRequestRef.current?.cancel()
+    pendingResultRequestRef.current = null
+    displayResultRequestRef.current?.cancel()
+    displayResultRequestRef.current = null
+    resultAccountIdRef.current = null
+    resultSelectionKeyRef.current = null
+    displayedResultRef.current = null
+    setCurrentJob(null)
+    setEvents([])
+    setMoreEvents(false)
+    setResult(null)
+    setResultLoading(false)
+    setResultError('')
+    setResultFailureKind('none')
+    setImageSources({})
+    setImageRevision(null)
+    setImageFailed(false)
+    setExpanded(false)
+    setZoom(1)
+    setActionFeedback('')
+    setSessionExpired(false)
+    setError('')
+    setBusy(false)
 
-  useEffect(() => {
-    alive.current = focused
-    if (focused && selection && accountMatches && hasOwnerAccess) {
+    if (focused && selection && hasStoreAccess) {
       flowRef.current = { key: selection.key, value: createOwnerAdFlow(selection.storeId, selection.input, selection.key) }
-      setCurrentJob(null)
-      setEvents([])
-      setMoreEvents(false)
-      disposeImagesRef.current?.()
-      disposeImagesRef.current = null
-      setResult(null)
-      setResultLoading(false)
-      setResultError('')
-      setResultFailureKind('none')
-      setImageSources({})
-      setImageRevision(null)
-      setImageFailed(false)
-      setExpanded(false)
-      setZoom(1)
-      setActionFeedback('')
-      setSessionExpired(false)
-      setError('')
-      setBusy(false)
+    } else {
+      flowRef.current?.value.cancel()
+      flowRef.current = null
     }
+
     return () => {
       alive.current = false
       epoch.current += 1
       busyRef.current = false
       resultBusyRef.current = false
-      resultAbortRef.current?.abort()
-      resultAbortRef.current = null
-      disposeImagesRef.current?.()
-      disposeImagesRef.current = null
+      pendingResultRequestRef.current?.cancel()
+      pendingResultRequestRef.current = null
+      displayResultRequestRef.current?.cancel()
+      displayResultRequestRef.current = null
       flowRef.current?.value.cancel()
       flowRef.current = null
     }
-  }, [focused, selection?.key, accountMatches, hasOwnerAccess])
+  }, [focused, selection?.key, accountId, hasStoreAccess])
 
   const run = async (refresh: boolean) => {
-    if (!selection || !accountMatches || !hasOwnerAccess || !backendOwnerStores.some(store => store.id === selection.storeId) || busyRef.current || !focused) return
+    if (!selection || !hasStoreAccess || busyRef.current || !focused) return
     const currentEpoch = epoch.current
+    const currentAccessContext = accessContext
     busyRef.current = true; setBusy(true); setError(''); setSessionExpired(false)
     const flow = flowRef.current?.value
     try {
       const token = await getAccessToken()
-      if (!alive.current || currentEpoch !== epoch.current || !flow || !token || authPhase !== 'authenticated') {
-        if (alive.current && currentEpoch === epoch.current) {
-          clearProtectedResult()
+      if (!alive.current || currentEpoch !== epoch.current || currentAccessContext !== accessContextRef.current
+        || !flow || !token || authPhase !== 'authenticated') {
+        if (alive.current && currentEpoch === epoch.current && currentAccessContext === accessContextRef.current) {
+          clearDisplayedResult()
+          setCurrentJob(null)
+          setEvents([])
+          setMoreEvents(false)
           setSessionExpired(true)
           setError('세션이 만료되었습니다. 다시 로그인해 주세요.')
         }
         return
       }
       const response = refresh && flow.job ? await flow.refresh(token) : await flow.submit(token)
-      if (!alive.current || currentEpoch !== epoch.current || !response) return
+      if (!alive.current || currentEpoch !== epoch.current || currentAccessContext !== accessContextRef.current || !response) return
       const job = 'job' in response ? response.job : response.item
       setCurrentJob(job)
       if ('events' in response) { setEvents(response.events); setMoreEvents(response.nextAfterVersion !== null) }
     } catch (caught) {
-      if (alive.current && currentEpoch === epoch.current) {
-        if (caught instanceof ApiClientError && [401, 403, 404].includes(caught.status ?? 0)) {
-          clearProtectedResult()
-          if (caught.status === 401) setSessionExpired(true)
+      if (alive.current && currentEpoch === epoch.current && currentAccessContext === accessContextRef.current) {
+        if (isAuthOrAccessRevocationError(caught)) {
+          clearDisplayedResult()
+          setCurrentJob(null)
+          setEvents([])
+          setMoreEvents(false)
+          if (caught instanceof ApiClientError && caught.status === 401) setSessionExpired(true)
         }
         setError(ownerAdFailure(caught))
       }
@@ -229,11 +257,15 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
 
   const readResult = async () => {
     const jobId = flowRef.current?.value.job?.id
-    if (!selection || !jobId || resultBusyRef.current || !focused || !accountMatches || !hasOwnerAccess) return
+    if (!selection || !jobId || resultBusyRef.current || !focused || !hasStoreAccess) return
     const currentEpoch = epoch.current
-    clearProtectedResult()
-    const controller = new AbortController()
-    resultAbortRef.current = controller
+    const currentAccessContext = accessContext
+    pendingResultRequestRef.current?.cancel()
+    const request = createOwnerAdResultRequest({
+      useBlobFetch: Platform.OS === 'web',
+      isCurrent: () => accessContextRef.current === currentAccessContext,
+    })
+    pendingResultRequestRef.current = request
     resultBusyRef.current = true
     setResultLoading(true)
     setResultError('')
@@ -242,29 +274,47 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
     setExpanded(false)
     try {
       const token = await getAccessToken()
-      if (!alive.current || currentEpoch !== epoch.current || controller.signal.aborted) return
+      if (!alive.current || currentEpoch !== epoch.current || currentAccessContext !== accessContextRef.current || request.signal.aborted) {
+        request.cancel()
+        return
+      }
       if (!token || authPhase !== 'authenticated') throw new ApiClientError('세션이 만료되었습니다.', 'http', 401)
-      const found = await getOwnerAdResult(selection.storeId, jobId, token, undefined, controller.signal)
-      if (!alive.current || currentEpoch !== epoch.current || controller.signal.aborted) return
-      const loaded = await loadOwnerResultImageSources(found, token, controller.signal, Platform.OS === 'web' ? 'web' : 'native')
-      if (!alive.current || currentEpoch !== epoch.current || controller.signal.aborted) { loaded.dispose(); return }
-      disposeImagesRef.current = loaded.dispose
-      const nextSources = loaded.sources
-      const assetNames: OwnerResultAssetName[] = ['sns_final', 'app_thumbnail', 'landing_image']
-      const confirmedRev = found.confirmedResult?.revision ?? null
-      const firstAvailable = assetNames.find(name => Boolean(nextSources[name])) ?? 'app_thumbnail'
+      const loaded = await request.load(selection.storeId, jobId, token)
+      if (!alive.current || currentEpoch !== epoch.current || currentAccessContext !== accessContextRef.current || request.signal.aborted) {
+        request.cancel()
+        return
+      }
+      // Replace previous displayed Object URLs only after the new revision/assets succeed.
+      displayResultRequestRef.current?.cancel()
+      displayResultRequestRef.current = request
+      if (pendingResultRequestRef.current === request) pendingResultRequestRef.current = null
+      const firstAvailable = OWNER_RESULT_ASSET_NAMES.find(name => Boolean(loaded.imageSources[name])) ?? 'app_thumbnail'
+      resultAccountIdRef.current = accountId
+      resultSelectionKeyRef.current = selection.key
+      displayedResultRef.current = loaded.result
       setSelectedAsset(firstAvailable)
-      setImageSources(nextSources)
-      setImageRevision(confirmedRev)
+      setImageSources(loaded.imageSources)
+      setImageRevision(loaded.confirmedRevision)
       setImageFailed(false)
-      setResult(found)
+      setResult(loaded.result)
     } catch (caught) {
-      if (alive.current && currentEpoch === epoch.current && !controller.signal.aborted) {
-        if (caught instanceof ApiClientError) {
-          if (caught.status === 401) { clearProtectedResult(); setSessionExpired(true); setResultFailureKind('auth') }
-          else if (caught.status === 403 || caught.status === 404) { clearProtectedResult(); setResultFailureKind('missing') }
-          else if (caught.status === 503 || caught.kind === 'timeout' || caught.kind === 'network') setResultFailureKind('delayed')
-          else setResultFailureKind('error')
+      const wasAborted = request.signal.aborted
+      request.cancel()
+      if (alive.current && currentEpoch === epoch.current && currentAccessContext === accessContextRef.current && !wasAborted) {
+        if (isAuthOrAccessRevocationError(caught)) {
+          // 401/403/404 must immediately remove previous copy, images, Object URLs, copy and share controls.
+          clearDisplayedResult()
+          if (caught instanceof ApiClientError && caught.status === 401) {
+            setSessionExpired(true)
+            setResultFailureKind('auth')
+          } else {
+            setResultFailureKind('missing')
+          }
+        } else if (caught instanceof ApiClientError && (caught.status === 503 || caught.kind === 'timeout' || caught.kind === 'network')) {
+          setResultFailureKind('delayed')
+        } else if (caught instanceof ApiClientError && caught.kind === 'invalid-response') {
+          clearDisplayedResult()
+          setResultFailureKind('error')
         } else {
           setResultFailureKind('error')
         }
@@ -272,7 +322,7 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
       }
     }
     finally {
-      if (resultAbortRef.current === controller) resultAbortRef.current = null
+      if (pendingResultRequestRef.current === request) pendingResultRequestRef.current = null
       if (currentEpoch === epoch.current) {
         resultBusyRef.current = false
         if (alive.current) setResultLoading(false)
@@ -281,7 +331,8 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
   }
 
   const copyText = async (label: string, text: string | null) => {
-    if (!result?.confirmedResult || !accountMatches || !text) return
+    if (!text || !hasStoreAccess || !result?.confirmedResult || displayedResultRef.current !== result
+      || resultAccountIdRef.current !== accountId || resultSelectionKeyRef.current !== selection?.key) return
     try {
       await Clipboard.setStringAsync(text)
       setActionFeedback(`${label}을(를) 클립보드에 복사했습니다.`)
@@ -292,7 +343,8 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
 
   const shareConfirmedCopy = async () => {
     const confirmed = result?.confirmedResult
-    if (!confirmed || !accountMatches) return
+    if (!confirmed || !hasStoreAccess || displayedResultRef.current !== result
+      || resultAccountIdRef.current !== accountId || resultSelectionKeyRef.current !== selection?.key) return
     const parts = [
       confirmed.caption,
       ...(confirmed.shortPost ? [`\n[짧은 게시글]\n${confirmed.shortPost}`] : []),
@@ -311,20 +363,32 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
   }
 
   useEffect(() => {
-    if (focused && selection && accountMatches && hasOwnerAccess && backendOwnerStores.some(store => store.id === selection.storeId)) {
+    if (focused && selection && hasStoreAccess) {
       void run(false)
     }
-  }, [focused, selection?.key, hasOwnerAccess, accountMatches])
+  }, [focused, selection?.key, accountId, hasStoreAccess])
 
-  if (!selection || !accountMatches || !hasOwnerAccess || !backendOwnerStores.some(store => store.id === selection.storeId)) {
+  if (!selection || !hasStoreAccess) {
     return <AppScreen title="광고 작업"><StatusView tone="locked" title="매장 관리 권한을 확인할 수 없어요" description="관리 매장 목록을 다시 확인해 주세요." actionLabel="관리 매장으로" onAction={() => navigation.navigate('OwnerTabs')} /></AppScreen>
   }
 
-  const lifecycle = resolveAdLifecycleView(currentJob, result)
-  const availableAssets = (['sns_final', 'app_thumbnail', 'landing_image'] as const).filter(name => Boolean(imageSources[name]))
-  const activeSource = imageSources[selectedAsset] ?? null
-  const confirmed = result?.confirmedResult ?? null
+  const visibleResult = focused && hasStoreAccess && resultAccountIdRef.current === accountId
+    && resultSelectionKeyRef.current === selection.key ? result : null
+  const visibleJob = focused && hasStoreAccess && flowRef.current?.key === selection.key ? currentJob : null
+  const lifecycle = resolveAdLifecycleView(visibleJob, visibleResult)
+  const availableAssets = visibleResult ? OWNER_RESULT_ASSET_NAMES.filter(name => Boolean(imageSources[name])) : []
+  const activeSource = visibleResult ? (imageSources[selectedAsset] ?? null) : null
+  const confirmed = visibleResult?.confirmedResult ?? null
   const confirmedRev = confirmed?.revision ?? null
+
+  const handleImageDecodeError = (failedUri: string) => {
+    const activeDisplay = displayResultRequestRef.current
+    if (!activeDisplay || !activeDisplay.cancelForImage(failedUri)) return
+    displayResultRequestRef.current = null
+    setExpanded(false)
+    setImageSources({})
+    setImageFailed(true)
+  }
 
   return <AppScreen eyebrow="OWNER · AD JOB" title="광고 작업 상태" subtitle="Backend 작업 상태·허용 동작(allowed_actions)·확정 결과를 구분해 표시합니다.">
     <AppCard style={styles.form}>
@@ -333,7 +397,7 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
         <StatusBadge tone={lifecycleBadgeTone(lifecycle.tone)} label={lifecycle.label} />
       </View>
       <Text style={styles.text}>{lifecycle.description}</Text>
-      {currentJob ? <Text style={styles.small}>접수 상태: {ownerAdStateLabel[currentJob.state]} · 버전 {currentJob.version}{result?.currentRevision !== null && result?.currentRevision !== undefined ? ` · 실행 revision ${result.currentRevision}` : ''}</Text> : <Text style={styles.small}>광고 접수를 확인하고 있어요.</Text>}
+      {visibleJob ? <Text style={styles.small}>접수 상태: {ownerAdStateLabel[visibleJob.state]} · 버전 {visibleJob.version}{visibleResult?.currentRevision !== null && visibleResult?.currentRevision !== undefined ? ` · 실행 revision ${visibleResult.currentRevision}` : ''}</Text> : <Text style={styles.small}>광고 접수를 확인하고 있어요.</Text>}
       {lifecycle.reasonLabel ? <Text style={styles.reasonText}>{lifecycle.reasonLabel}</Text> : null}
       <Text style={styles.small}>응답을 받지 못한 경우에도 같은 접수 키와 입력으로만 다시 확인합니다. 새 광고 작업을 자동 생성하지 않습니다.</Text>
     </AppCard>
@@ -407,7 +471,7 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
       />
     </AppCard>
 
-    {events.length ? <AppCard style={styles.form}><Text style={styles.heading}>진행 이력</Text>{events.map(event => <Text key={event.version} style={styles.text}>버전 {event.version} · {ownerAdStateLabel[event.state]} · {event.happenedAt}</Text>)}{moreEvents ? <Text style={styles.small}>추가 이력은 현재 화면에 표시되지 않았습니다.</Text> : null}</AppCard> : null}
+    {visibleJob && events.length ? <AppCard style={styles.form}><Text style={styles.heading}>진행 이력</Text>{events.map(event => <Text key={event.version} style={styles.text}>버전 {event.version} · {ownerAdStateLabel[event.state]} · {event.happenedAt}</Text>)}{moreEvents ? <Text style={styles.small}>추가 이력은 현재 화면에 표시되지 않았습니다.</Text> : null}</AppCard> : null}
     {error ? <StatusView tone="error" title="작업 상태를 확인하지 못했어요" description={error} actionLabel={sessionExpired ? '다시 로그인' : '다시 시도'} onAction={sessionExpired ? () => navigation.replace('OwnerLogin', { intent: 'profile' }) : () => void run(Boolean(flowRef.current?.value.job))} /> : null}
     <AppButton label={flowRef.current?.value.job ? '상태·이벤트 다시 조회' : '같은 접수 키로 다시 확인'} loading={busy} disabled={busy} onPress={() => void run(Boolean(flowRef.current?.value.job))} />
     <AppButton variant="secondary" label={resultLoading ? '확정 결과 불러오는 중…' : '확정 결과 조회'} loading={resultLoading} disabled={busy || resultLoading || !flowRef.current?.value.job} onPress={() => void readResult()} />
@@ -449,9 +513,7 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
             <Image
               source={activeSource}
               style={styles.resultImage}
-              onError={() => {
-                if (imageRevision === confirmedRev) setImageFailed(true)
-              }}
+              onError={() => handleImageDecodeError(activeSource.uri)}
             />
           </Pressable>
         ) : (
@@ -519,10 +581,7 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
             source={activeSource}
             style={[styles.fullImage, { transform: [{ scale: zoom }] }]}
             resizeMode="contain"
-            onError={() => {
-              setExpanded(false)
-              if (imageRevision === confirmedRev) setImageFailed(true)
-            }}
+            onError={() => handleImageDecodeError(activeSource.uri)}
           />
         ) : (
           <Text style={styles.small}>이미지를 불러오지 못했습니다.</Text>

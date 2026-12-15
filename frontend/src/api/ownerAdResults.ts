@@ -1,5 +1,5 @@
 import { ApiClientError } from './client.ts'
-import { requestAuthenticatedAsset, requestAuthenticatedJson, readAuthenticatedApiBaseUrl, type AuthenticatedRequester } from './authenticatedClient.ts'
+import { requestAuthenticatedJson, readAuthenticatedApiBaseUrl, type AuthenticatedRequester } from './authenticatedClient.ts'
 
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u
 const ASSETS = ['sns_final', 'app_thumbnail', 'landing_image'] as const
@@ -234,42 +234,4 @@ export function ownerResultImageSource(asset: OwnerResultAsset, accessToken: str
     throw new ApiClientError('결과 이미지 설정이 올바르지 않습니다.', 'configuration')
   }
   return { uri: `${base}${asset.uri}`, headers: { Authorization: `Bearer ${accessToken}` } }
-}
-
-/** The same authenticated asset GET used by RC2; native keeps its image-header path. */
-export async function loadOwnerResultImageSources(
-  result: OwnerAdResult,
-  accessToken: string,
-  signal: AbortSignal,
-  platform: 'web' | 'native',
-) {
-  const urls: string[] = []
-  const revoke = () => { for (const url of urls.splice(0)) URL.revokeObjectURL(url) }
-  signal.addEventListener('abort', revoke, { once: true })
-  const dispose = () => {
-    signal.removeEventListener('abort', revoke)
-    revoke()
-  }
-  const sources: Partial<Record<OwnerResultAssetName, { uri: string; headers?: { Authorization: string } }>> = {}
-  try {
-    for (const name of ASSETS) {
-      signal.throwIfAborted()
-      const asset = result.confirmedResult?.assets[name]
-      if (!asset) continue
-      if (platform === 'native') {
-        sources[name] = ownerResultImageSource(asset, accessToken)
-      } else {
-        const response = await requestAuthenticatedAsset(asset.uri as `/${string}`, asset.contentType, accessToken, signal)
-        signal.throwIfAborted()
-        const uri = URL.createObjectURL(response.data)
-        urls.push(uri)
-        sources[name] = { uri }
-      }
-    }
-    signal.throwIfAborted()
-    return { sources, dispose }
-  } catch (error) {
-    dispose()
-    throw error
-  }
 }

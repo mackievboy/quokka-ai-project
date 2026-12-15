@@ -318,9 +318,11 @@ const clientMod = require('../src/api/client.ts')
 const adFlowMod = require('../src/features/ownerApi/adFlow.ts')
 const adLifecycleMod = require('../src/features/ownerApi/adLifecycle.ts')
 const ownerAdResultsMod = require('../src/api/ownerAdResults.ts')
+const ownerResultAssetsMod = require('../src/api/ownerResultAssets.ts')
 
 function renderBackendAdJobWithSyntheticResult(syntheticResult) {
   let stateIndex = 0
+  let refIndex = 0
   const copied = []
   const capturedButtons = []
   const origUseState = React.useState
@@ -333,6 +335,12 @@ function renderBackendAdJobWithSyntheticResult(syntheticResult) {
       return origUseState(initial)
     },
     useEffect() {},
+    useRef(initial) {
+      const idx = refIndex++
+      if (idx === 8) return { current: 'frontend:ad:test:0001' }
+      if (idx === 9) return { current: syntheticResult }
+      return React.useRef(initial)
+    },
   }
   const el = (tag) => (props) => React.createElement(tag, null, props?.children)
   const stubs = {
@@ -368,6 +376,7 @@ function renderBackendAdJobWithSyntheticResult(syntheticResult) {
     '../../features/ownerApi/adFlow': adFlowMod,
     '../../features/ownerApi/adLifecycle': adLifecycleMod,
     '../../api/ownerAdResults': ownerAdResultsMod,
+    '../../api/ownerResultAssets': ownerResultAssetsMod,
     '../../hooks/useAppState': {
       useAppState: () => ({
         account: { id: 'synthetic-owner' },

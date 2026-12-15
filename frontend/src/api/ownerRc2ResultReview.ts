@@ -1,9 +1,4 @@
-import {
-  requestAuthenticatedAsset,
-  requestAuthenticatedJson,
-  type AuthenticatedRequester,
-  type AuthenticatedResponse,
-} from './authenticatedClient.ts'
+import type { AuthenticatedRequester } from './authenticatedClient.ts'
 import { ApiClientError } from './client.ts'
 import {
   getOwnerAdResult,
@@ -11,11 +6,16 @@ import {
   type OwnerResultAssetName,
 } from './ownerAdResults.ts'
 import {
-  isDevRc2ResultReviewEnabled,
-  RC2_RESULT_ASSET_NAMES,
-} from '../features/ownerApi/rc2ResultReviewTarget.ts'
+  classifyOwnerResultFailure,
+  createReadOnlyRequester,
+  loadAuthenticatedResultAssets,
+  type OwnerResultAssetFetcher,
+  type OwnerResultAssetSlot,
+  type OwnerResultFailureKind,
+} from './ownerResultAssets.ts'
+import { isDevRc2ResultReviewEnabled } from '../features/ownerApi/rc2ResultReviewTarget.ts'
 
-export type Rc2ReviewFailure = 'authentication' | 'missing' | 'unavailable' | 'configuration' | 'failed'
+export type Rc2ReviewFailure = OwnerResultFailureKind
 
 export type Rc2AssetSlot =
   | { status: 'ready'; uri: string; contentType: 'image/png' | 'image/jpeg'; byteLength: number }
@@ -58,12 +58,7 @@ export type Rc2ReviewOutcome =
       cancelForImage: (uri: string) => boolean
     }
 
-export type Rc2AssetFetcher = (
-  path: `/${string}`,
-  expectedContentType: 'image/png' | 'image/jpeg',
-  accessToken: string,
-  signal: AbortSignal,
-) => Promise<AuthenticatedResponse<Blob>>
+export type Rc2AssetFetcher = OwnerResultAssetFetcher
 
 export interface Rc2ResultReviewDeps {
   requester?: AuthenticatedRequester
@@ -71,29 +66,14 @@ export interface Rc2ResultReviewDeps {
 }
 
 export function rc2ReviewFailure(error: unknown): Rc2ReviewFailure {
-  if (error instanceof ApiClientError) {
-    if (error.status === 401) return 'authentication'
-    if (error.status === 403 || error.status === 404) return 'missing'
-    if (error.status === 503 || error.kind === 'timeout' || error.kind === 'network') return 'unavailable'
-    if (error.kind === 'configuration') return 'configuration'
+  return classifyOwnerResultFailure(error)
+}
+
+function toRc2AssetSlot(slot: OwnerResultAssetSlot): Rc2AssetSlot {
+  if (slot.status === 'ready') {
+    return { status: 'ready', uri: slot.uri, contentType: slot.contentType, byteLength: slot.byteLength ?? 0 }
   }
-  return 'failed'
-}
-
-function assetFailureMessage(failure: Rc2ReviewFailure): string {
-  if (failure === 'missing') return '권한이 없거나 해당 이미지를 서버에서 찾을 수 없습니다 (403/404).'
-  if (failure === 'unavailable') return '이미지 조회가 일시적으로 지연되거나 네트워크 오류가 발생했습니다 (503/네트워크).'
-  if (failure === 'configuration') return 'Backend 주소 또는 이미지 경로 설정을 확인해 주세요.'
-  return '이미지 응답 형식을 확인하지 못했거나 불러오기에 실패했습니다.'
-}
-
-function isAbortError(error: unknown): boolean {
-  return (error instanceof Error && error.name === 'AbortError')
-    || (error instanceof ApiClientError && error.kind === 'cancelled')
-}
-
-function isRevisionPinnedInAssetUri(uri: string, expectedRevision: number): boolean {
-  return uri.includes(`/revisions/${expectedRevision}/`)
+  return slot
 }
 
 /**
@@ -108,16 +88,7 @@ export function createRc2ResultReviewRequest(deps: Rc2ResultReviewDeps = {}) {
   const controller = new AbortController()
   const { signal } = controller
   const urls: string[] = []
-  const baseRequester = deps.requester ?? requestAuthenticatedJson
-  const fetchAsset = deps.fetchAsset ?? requestAuthenticatedAsset
-
-  const readOnlyRequester: AuthenticatedRequester = (path, options) => {
-    const method = (options.method ?? 'GET').toUpperCase()
-    if (method !== 'GET') {
-      throw new ApiClientError('RC2 읽기 전용 결과 조회에서는 변경 요청을 보낼 수 없습니다.', 'configuration')
-    }
-    return baseRequester(path, { ...options, method: 'GET' })
-  }
+  const readOnlyRequester = createReadOnlyRequester(deps.requester)
 
   const revokeImages = () => {
     for (const url of urls.splice(0)) URL.revokeObjectURL(url)
@@ -175,57 +146,16 @@ export function createRc2ResultReviewRequest(deps: Rc2ResultReviewDeps = {}) {
           }
         }
 
-        const assets = {} as Record<OwnerResultAssetName, Rc2AssetSlot>
-        let fetchedAnyAsset = false
-        let allAssetsRevisionPinned = true
-        let failedAssetCount = 0
-        let missingAssetCount = 0
-
-        for (const name of RC2_RESULT_ASSET_NAMES) {
-          const asset = initial.confirmedResult.assets[name]
-          if (!asset) {
-            missingAssetCount += 1
-            allAssetsRevisionPinned = false
-            assets[name] = {
-              status: 'missing',
-              message: '확정 결과 응답에 이 이미지 자산이 포함되지 않았습니다.',
-            }
-            continue
-          }
-
-          if (!isRevisionPinnedInAssetUri(asset.uri, expectedRevision)) {
-            allAssetsRevisionPinned = false
-          }
-
-          fetchedAnyAsset = true
-          try {
-            const response = await fetchAsset(asset.uri as `/${string}`, asset.contentType, accessToken, signal)
-            signal.throwIfAborted()
-            const uri = URL.createObjectURL(response.data)
-            urls.push(uri)
-            assets[name] = {
-              status: 'ready',
-              uri,
-              contentType: asset.contentType,
-              byteLength: response.data.size,
-            }
-          } catch (error) {
-            if (signal.aborted || isAbortError(error)) throw error
-            if (error instanceof ApiClientError && [401, 403, 404].includes(error.status ?? 0)) throw error
-            failedAssetCount += 1
-            const failure = rc2ReviewFailure(error)
-            assets[name] = {
-              status: 'error',
-              failure,
-              message: assetFailureMessage(failure),
-            }
-          }
-        }
+        const loadedAssets = await loadAuthenticatedResultAssets(initial.confirmedResult, accessToken, signal, {
+          useBlobFetch: true,
+          fetchAsset: deps.fetchAsset,
+          onCreatedBlobUrl: url => { urls.push(url) },
+        })
 
         let finalResult = initial
         let revisionRecheckedAfterImages = false
 
-        if (fetchedAnyAsset) {
+        if (loadedAssets.fetchedAnyAsset) {
           const rechecked = await getOwnerAdResult(storeId, jobId, accessToken, readOnlyRequester, signal)
           signal.throwIfAborted()
           revisionRecheckedAfterImages = true
@@ -254,6 +184,12 @@ export function createRc2ResultReviewRequest(deps: Rc2ResultReviewDeps = {}) {
           finalResult = rechecked
         }
 
+        const assets: Record<OwnerResultAssetName, Rc2AssetSlot> = {
+          sns_final: toRc2AssetSlot(loadedAssets.assets.sns_final),
+          app_thumbnail: toRc2AssetSlot(loadedAssets.assets.app_thumbnail),
+          landing_image: toRc2AssetSlot(loadedAssets.assets.landing_image),
+        }
+
         return {
           status: 'ready',
           storeId,
@@ -262,9 +198,9 @@ export function createRc2ResultReviewRequest(deps: Rc2ResultReviewDeps = {}) {
           confirmedRevision: expectedRevision,
           result: finalResult,
           assets,
-          failedAssetCount,
-          missingAssetCount,
-          imageRevisionPinnedByPath: fetchedAnyAsset && allAssetsRevisionPinned,
+          failedAssetCount: loadedAssets.failedAssetCount,
+          missingAssetCount: loadedAssets.missingAssetCount,
+          imageRevisionPinnedByPath: loadedAssets.fetchedAnyAsset && loadedAssets.allAssetsRevisionPinned,
           revisionRecheckedAfterImages,
           cancelForImage,
         }

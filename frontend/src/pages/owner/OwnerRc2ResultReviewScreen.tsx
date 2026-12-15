@@ -136,7 +136,8 @@ export function OwnerRc2ResultReviewScreen({ navigation }: Props) {
   }
 
   const copyField = async (label: string, text: string | null) => {
-    if (!text || !accountId || viewState?.phase !== 'loaded' || viewState.outcome.status !== 'ready'
+    if (!text || !accountId || !selectedStoreAuthorized || viewState?.phase !== 'loaded'
+      || viewState.outcome.storeId !== selectedStoreId || viewState.outcome.status !== 'ready'
       || viewState.signal !== activeRequestRef.current?.signal || viewState.signal.aborted) return
     try {
       await Clipboard.setStringAsync(text)
@@ -213,7 +214,9 @@ export function OwnerRc2ResultReviewScreen({ navigation }: Props) {
     )
   }
 
-  const activeView = focused && viewState?.accountId === accountId && viewState.attempt === attemptRef.current
+  const selectedStoreAuthorized = backendOwnerStores.some(store => store.id === selectedStoreId)
+  const activeView = focused && selectedStoreAuthorized && viewState?.accountId === accountId && viewState.attempt === attemptRef.current
+    && (viewState.phase !== 'loaded' || viewState.outcome.storeId === selectedStoreId)
     && (viewState.phase === 'error' || !viewState.signal.aborted)
     ? viewState
     : null
