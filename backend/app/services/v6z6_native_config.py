@@ -106,6 +106,9 @@ def _binding(data):
         EnginePin(data['engine_version'], data['engine_package_sha256']))
 
 
+KOREAN_WEEKDAYS = ('월', '화', '수', '목', '금', '토', '일')
+
+
 def project_business(current):
     """Derive the approved ko-KR print shape from freshly read menu/session data."""
     try:
@@ -120,8 +123,9 @@ def project_business(current):
             raise ValueError()
         start, end = start.astimezone(ZoneInfo('Asia/Seoul')), end.astimezone(ZoneInfo('Asia/Seoul'))
         return {'mark': current['store']['name'], 'place': today['place'],
-                'price': f'{price:,}원', 'date': start.date().isoformat(),
-                'time': f'{start:%H:%M}~{end:%H:%M} KST'}
+                'price': f'{price:,}원',
+                'date': f'{start.month}월 {start.day}일({KOREAN_WEEKDAYS[start.weekday()]})',
+                'time': f'{start:%H:%M}\u2013{end:%H:%M}'}
     except Exception:
         raise ExecutionError('V6_BUSINESS_INPUT_MISMATCH') from None
 

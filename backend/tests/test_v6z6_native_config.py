@@ -99,10 +99,19 @@ class NativeConfigTests(unittest.IsolatedAsyncioTestCase):
     async def test_business_values_are_derived_not_a_fixed_demo_fixture(self):
         prepared = prepare_input(self.request['snapshot'])
         prepared['today']['featured']['price'] = 7250
+        prepared['today']['start_at'] = '2026-12-16T11:00:00+00:00'
+        prepared['today']['end_at'] = '2026-12-16T14:59:00+00:00'
         expected = project_business(prepared)
         self.assertEqual(expected['price'], '7,250원')
         self.assertEqual(expected['mark'], prepared['store']['name'])
-        self.assertIn('KST',expected['time'])
+        self.assertEqual(expected['date'], '12월 16일(수)')
+        self.assertEqual(expected['time'], '20:00\u201323:59')
+        # Verify dynamic derivation across another date/time (no hardcoded date/time).
+        prepared['today']['start_at'] = '2026-01-05T00:05:00+00:00'
+        prepared['today']['end_at'] = '2026-01-05T03:30:00+00:00'
+        other = project_business(prepared)
+        self.assertEqual(other['date'], '1월 5일(월)')
+        self.assertEqual(other['time'], '09:05\u201312:30')
 
     async def test_current_role_audit_requires_rls_columns_and_no_write(self):
         class Connection:
