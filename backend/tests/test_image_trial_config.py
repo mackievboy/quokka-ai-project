@@ -91,6 +91,7 @@ class TrialConfigTests(unittest.IsolatedAsyncioTestCase):
         value = self.build()
         self.assertEqual(value.approval.candidate.binding, self.binding)
         self.assertEqual(value.database.user, "quokka_ad_executor_login")
+        self.assertEqual(value.database.command_timeout, 10)
         access = await value.image_credentials(self.binding, "submit", 1)
         self.assertEqual((access.store_id, access.scope), (self.binding.store_id, "synthetic-scope"))
         with self.assertRaises(ExecutionError):

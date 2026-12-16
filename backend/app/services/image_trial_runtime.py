@@ -3,7 +3,7 @@
 import argparse
 import asyncio
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from importlib import import_module
 import json
@@ -21,9 +21,11 @@ from app.services.llm_stages import LLMContracts, LLMStages
 from app.services.pipeline import ExecutionWorker
 from app.services.service_http import ServiceHTTP
 from app.services.image_ready_check import check_image_ready
+from app.services.image_trial_db_diagnostics import TrialDBDiagnostics, exception_chain, write_diagnostic
 from app.services.storage import R2PrivateStore
 
 DATABASE_TRANSACTION_SECONDS = 10
+DATABASE_COMMAND_SECONDS = 10
 
 
 @dataclass(frozen=True, repr=False)
@@ -65,10 +67,16 @@ async def run_trial(runtime: ImageTrialRuntime, operation: str, *, dispatch_id: 
     if operation in ("register", "preflight") and datetime.now(timezone.utc) >= approval.expires_at:
         raise ExecutionError("IMAGE_TRIAL_APPROVAL_EXPIRED")
 
-    pool = await open_database(runtime.database)
+    candidate = approval.candidate
+    trace = TrialDBDiagnostics("execution", candidate.binding.job_id, candidate.binding.revision,
+                               command_timeout_seconds=DATABASE_COMMAND_SECONDS)
+    database = replace(runtime.database, command_timeout=DATABASE_COMMAND_SECONDS)
+    with trace.span("connect", connect_timeout_seconds=database.connect_timeout,
+                    command_timeout_seconds=database.command_timeout,
+                    transaction_timeout_seconds=DATABASE_TRANSACTION_SECONDS):
+        pool = await open_database(database)
     try:
-        repository = ExecutionRepository(pool, db_timeout=DATABASE_TRANSACTION_SECONDS)
-        candidate = approval.candidate
+        repository = ExecutionRepository(trace.wrap_pool(pool), db_timeout=DATABASE_TRANSACTION_SECONDS)
         image = ImageClient(
             runtime.image_http, runtime.image_route, runtime.image_credentials, runtime.ready_validator,
             candidates={candidate.binding.image_job_id: candidate},
@@ -116,7 +124,8 @@ async def run_trial(runtime: ImageTrialRuntime, operation: str, *, dispatch_id: 
                 await worker.reconcile_trial_channel(approval, dispatch_id)
             return "reconciled"
     finally:
-        await close_database(pool, runtime.database.connect_timeout)
+        with trace.span("close"):
+            await close_database(pool, database.connect_timeout)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -139,7 +148,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         factory = getattr(import_module(module), name)
         status = asyncio.run(run_trial(factory(), args.operation, dispatch_id=getattr(args, "dispatch_id", None)))
-    except Exception:
+    except Exception as error:
+        write_diagnostic({"component": "rc2_db", "event": "operation_error",
+                          "operation": args.operation, "causes": exception_chain(error)})
         print("Image trial failed. Check approved configuration and existing execution state privately.",
               file=sys.stderr)
         return 1

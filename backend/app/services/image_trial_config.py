@@ -22,7 +22,8 @@ from app.services.ad_execution_sql import ExecutionRepository
 from app.services.execution_producer import ImageValidation, PreparedExecution
 from app.services.image_candidate import ImageCandidate, ImageTrialApproval, image_json_sha256
 from app.services.image_client import ImageAccess, ImageRoute
-from app.services.image_trial_runtime import DATABASE_TRANSACTION_SECONDS, ImageTrialRuntime
+from app.services.image_trial_runtime import DATABASE_COMMAND_SECONDS, DATABASE_TRANSACTION_SECONDS, ImageTrialRuntime
+from app.services.image_trial_db_diagnostics import TrialDBDiagnostics
 from app.services.llm_client import _json
 from app.services.llm_stages import LLMContracts
 from app.services.service_http import ServiceCredential, ServiceHTTP, ServiceHTTPSettings, json_bytes
@@ -172,6 +173,7 @@ def build_runtime(profile_path):
     database = load_database_settings(env_file=None, environ={
         "DATABASE_URL": url, "DATABASE_SSL_ROOT_CERT": profile["database_ca_file"],
         "DATABASE_POOL_MAX_SIZE": "1",
+        "DATABASE_COMMAND_TIMEOUT_SECONDS": str(DATABASE_COMMAND_SECONDS),
     })
     if database.user.split(".", 1)[0] != "quokka_ad_executor_login":
         raise ValueError("The limited executor login is required.")
@@ -188,9 +190,13 @@ def build_runtime(profile_path):
     async def resolve(requested, *, purpose, remaining):
         if requested != binding or purpose not in ("read", "generate"):
             raise ExecutionError("SOURCE_BINDING_REJECTED")
-        pool = await open_database(database)
+        trace = TrialDBDiagnostics("source", binding.job_id, binding.revision,
+                                   command_timeout_seconds=database.command_timeout)
+        with trace.span("connect", connect_timeout_seconds=database.connect_timeout,
+                        command_timeout_seconds=database.command_timeout):
+            pool = await open_database(database)
         try:
-            async with ExecutionRepository(pool, db_timeout=min(DATABASE_TRANSACTION_SECONDS, remaining)).transaction() as connection:
+            async with ExecutionRepository(trace.wrap_pool(pool), db_timeout=min(DATABASE_TRANSACTION_SECONDS, remaining)).transaction() as connection:
                 row = await connection.fetchrow(
                     """
                     SELECT j.input_snapshot, j.created_by, j.state
@@ -207,7 +213,8 @@ def build_runtime(profile_path):
                     raise ExecutionError("SOURCE_BINDING_REJECTED")
             return deepcopy(prepared)
         finally:
-            await close_database(pool, database.connect_timeout)
+            with trace.span("close"):
+                await close_database(pool, database.connect_timeout)
 
     async def image_credentials(requested, purpose, remaining):
         if requested != binding:
