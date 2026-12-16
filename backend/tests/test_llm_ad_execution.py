@@ -139,6 +139,17 @@ class V6ProducerTests(unittest.IsolatedAsyncioTestCase):
         self.bridge.submit.assert_awaited_once_with(value,saved,1)
         self.assertEqual(self.requests,[])
 
+    async def test_same_image_lookup_uses_read_authority_without_new_generation_permission(self):
+        value=lease('image'); saved=result(replace(value,stage='brief'))
+        self.resolve.return_value=replace(context(),can_generate=False)
+        self.repository.saved_result=AsyncMock(return_value=saved)
+        await self.producer.lookup_image(value,1)
+        self.resolve.assert_awaited_once_with(value.binding,purpose='read',remaining=1)
+        self.repository.saved_result.assert_awaited_once_with(value,'brief')
+        self.bridge.lookup.assert_awaited_once_with(value,saved,1)
+        self.bridge.submit.assert_not_awaited()
+        self.assertEqual(self.requests,[])
+
     async def test_post_rehydrates_brief_uses_verified_engine_and_preserves_meta(self):
         value=lease('post'); saved=result(replace(value,stage='brief',post_image=None))
         self.repository.saved_result=AsyncMock(return_value=saved)

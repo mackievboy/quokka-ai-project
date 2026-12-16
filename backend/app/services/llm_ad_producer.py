@@ -14,9 +14,12 @@ from app.services.pipeline import ExecutionWorker
 class V6ImageBridge:
     """Trusted deployment callbacks, NOT a newly defined Image HTTP contract.
 
-    submit/lookup receive (lease, full_saved_brief, remaining); they must enforce
-    approved runtime pins, original-photo/current-authority checks, and equality
-    of job.business with the frozen request. sns_image returns a verifier-backed
+    submit/lookup receive (lease, full_saved_brief, remaining); both enforce
+    approved runtime pins, read authority and the original/stored input binding.
+    submit additionally checks current generation authority and equality of
+    job.business with the frozen request. lookup only reads the same Image ID;
+    business changes or disallowed new generation must not hide its evidence.
+    sns_image returns a verifier-backed
     SNSPostImage with actual engine copy. No legacy design_brief conversion.
     """
     submit: object
@@ -45,12 +48,13 @@ class V6ExecutionProducer:
             raise ExecutionError('V6_IMAGE_GENERATION_NOT_READY')
         self.llm,self.repository,self.resolve,self.image = llm,repository,resolve,image
 
-    async def _source(self, value, remaining):
-        if type(value) is not StageLease:
+    async def _source(self, value, remaining, *, purpose='generate'):
+        if type(value) is not StageLease or purpose not in ('read','generate'):
             raise ExecutionError('INVALID_STAGE')
-        source = await self.resolve(value.binding,purpose='generate',remaining=remaining)
+        source = await self.resolve(value.binding,purpose=purpose,remaining=remaining)
         try:
-            if type(source) is not PreparedExecution or source.can_generate is not True:
+            if (type(source) is not PreparedExecution or type(source.can_generate) is not bool
+                    or (purpose=='generate' and not source.can_generate)):
                 raise ValueError()
             record,photo = source.record,source.photo_asset
             snapshot = record['input_snapshot']
@@ -74,8 +78,8 @@ class V6ExecutionProducer:
         result = await self.llm.call('brief',value.binding,value.prepared_input,remaining)
         return V6StageResult(value.operation_id,result)
 
-    async def _brief(self, value, remaining):
-        await self._source(value,remaining)
+    async def _brief(self, value, remaining, *, purpose='generate'):
+        await self._source(value,remaining,purpose=purpose)
         result = await self.repository.saved_result(value,'brief')
         if self.llm._response('brief',value.prepared_input,result.response).held:
             raise ExecutionError('V6_BRIEF_HELD')
@@ -88,7 +92,7 @@ class V6ExecutionProducer:
         return await self.image.submit(value,brief,remaining)
 
     async def lookup_image(self, value, remaining):
-        brief = await self._brief(value,remaining)
+        brief = await self._brief(value,remaining,purpose='read')
         return await self.image.lookup(value,brief,remaining)
 
     async def post(self, value, body, remaining):

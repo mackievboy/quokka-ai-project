@@ -87,16 +87,16 @@ Image·LLM이 공식 wheel 원본에 맞는 intake manifest와 승인 runtime ch
 
 ## 현재 검증
 
-- Python 3.12.10, 공식 wheel을 설치한 별도 검증 폴더에서 Backend 627개,
+- Python 3.12.10, 공식 wheel을 설치한 별도 검증 폴더에서 Backend 631개,
   ComfyUI Mock 7개, pip check 통과. 공식 LLM 릴리스 벡터 85건도 생략 없이 실행했다.
-- 신규 19개는 실제 합성 PNG와 Image wheel 디코더를 사용한다. 정상 SNS, 랜딩만
+- 실제 검증기 연결 회귀 22개는 합성 PNG와 Image wheel 디코더를 사용한다. 정상 SNS, 랜딩만
   부분 성공, 손상·치수·다른 revision/attempt/dispatch, 현재 영업정보 변경, 취소,
   버전 불일치와 claim 전 차단을 검증했다. LLM HTTP와 권한 조회자는 Mock이다.
-- Linux amd64 준비 이미지 빌드·pip check, 네트워크 차단 패키지 점검과 신규 19개 통과.
+- Linux amd64 준비 이미지 빌드·pip check, 네트워크 차단 패키지 점검과 위 22개 통과.
   기본 출력은 packages_verified=true, live_generation_ready=false다.
 - 실제 인계 manifest를 읽기 전용 마운트한 Linux 컨테이너는 네트워크 없이
   IMAGE_LLM_MODULE_PIN_MISMATCH로 거절됐다. 이를 준비 성공으로 승격하지 않는다.
-- 새 localhost TLS PostgreSQL의 기존 v6z6 회귀에서 제한 executor, 원문·검수 저장,
+- 선행 후보의 localhost TLS PostgreSQL 회귀에서 제한 executor, 원문·검수 저장,
   두 채널 저장·같은 revision 확정·점주 DTO/RLS와 unknown 재호출 차단이 통과했다.
   이 DB 회귀의 AI·Image·R2는 Mock이며 새 HTTP 통합 성공 증거가 아니다.
 - 실제 모델·Image 생성·개발 VM·공유 DB·R2·Frontend E2E는 실행하지 않았다.
@@ -104,6 +104,44 @@ Image·LLM이 공식 wheel 원본에 맞는 intake manifest와 승인 runtime ch
 로컬 검증에는 backend/.venv/validation-deps에 설치한 세 wheel과 승인 Pillow/regex를
 PYTHONPATH로 공급했다. 일반 API 의존성만 설치한 환경에서는 선택 패키지 회귀가
 skip될 수 있으므로 그 결과를 위 실행 결과와 구분한다.
+
+## 동일 Image ID 조회의 읽기·생성 권한 분리
+
+ef9bbad 리뷰에서 lookup_image도 _brief→_source의 generate 검사를 공유하는 문제가
+확인됐다. lookup_image는 purpose=read로 원본·매장·작업/revision·저장 입력 및 저장
+Brief를 대조한다. 실제 읽기 권한은 매번 신뢰된 resolver에서 확인한다. 생성 허용 여부나
+현재 메뉴 가격 변경만으로 응답 유실 작업의 동일 ID 상태 조회를 차단하지 않는다.
+
+Brief 생성·Image 신규 제출·Post는 기존 purpose=generate를 유지해 현재 영업정보와
+신규 생성 권한을 확인한다. 읽기 대조 성공은 새 제출·재생성 승인으로 사용하지 않는다.
+
+추가 회귀 4개는 생성 불허 상태의 읽기, 최초 Image 제출 응답 유실 후 현재 가격 변경,
+같은 ID 조회·저장 Brief 보존 및 새 제출 차단, 읽기 권한 거절과 다른 revision/ID·저장
+입력 변조 차단을 확인했다. 워커 reconcile_image 경로까지 사용했으며 Image·DB·권한
+조회자는 이 추가 회귀에서 Mock이다. SQL·공유 권한·HTTP 계약은 변경하지 않았다.
+
+## Infra 추가 검토: 첫 통합 시험 관측과 전환 조건
+
+#106 Infra 댓글의 /post 전체 소요 시간을 첫 통합 시험 항목에 포함한다. Backend가
+호출을 시작해 정상 응답 또는 오류를 관측할 때까지의 경과와, meta[]의 생성·편집·심사
+각 소요 시간을 구분해 기록한다. 연결·인증 대기·전송 등이 포함된 전체 경과를 세 meta
+값의 합으로 대체하지 않는다. 입력·응답 원문·토큰·서명 URL을 시간 측정 로그에 넣지 않는다.
+
+전체 deadline_at, 호출 ID·execution_finished_at, 응답 유실의 unknown 대조와 워커
+슬롯 반환 조건은 #80의 LLM·Infra·Backend 협의 항목이다. 로컬 timeout이나 연결 취소를
+원격 종료·미과금·슬롯 반환 근거로 해석하지 않는다. 합의 후 Infra가 프록시 timeout,
+자동 재전송 금지, 본문 한도 및 인증 창을 대조한다. 실제 최초 통합 측정은 아직 미실행이다.
+
+실행 전 조건에는 Image HTTPS 접수·동일 ID 조회·회수 인계, 공식 wheel과 intake의
+모듈 pin 일치, 승인된 현재 메뉴·영업 회차 조회 경로를 모두 포함한다. 독립 생성 성공,
+최종 pin과 새 작업·단일 접수 담당 및 실행 승인도 확인해야 한다. 12/17 일정은 제안이며,
+HTTPS·SSH·서비스 인증과 비공개 R2 권한은 생성 이후 자산 회수 종료까지 유효해야 한다.
+
+#105 DB 전환은 구 RC2 worker의 중지 시점과 진행·불명 작업 보존을 먼저 확인하고,
+검토된 원본 Migration 적용 → 새 binary의 제한 executor 실제 로그인·권한 감사 →
+접수 닫힘 preflight → 승인된 새 작업의 활성화 순서를 Infra와 격리 DB에서 검증한다.
+이미 적용한 Migration은 재실행하지 않으며, 이 문서 추가로 공유 DB 적용·구 worker
+중지·새 factory 활성화를 수행하거나 승인한 것은 아니다.
 
 ## 근거
 

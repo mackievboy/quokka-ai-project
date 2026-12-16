@@ -13,14 +13,16 @@ from uuid import uuid4
 
 import httpx
 
-from app.services.ad_execution import Artifact, ExecutionError, prepare_input
+from app.services.ad_execution import Artifact, ExecutionError, StageResult, prepare_input
 from app.services.llm_ad_stages import LLMAdStages
 from app.services.llm_ad_execution_sql import V6ExecutionRepository
-from app.services.llm_ad_producer import V6ImageBridge, assemble_verified_worker
-from app.services.service_http import ServiceHTTP
+from app.services.llm_ad_producer import V6ImageBridge, assemble_verified_worker, assemble_worker
+from app.services.service_http import ServiceHTTP, ServiceHTTPError
 from app.services.v6z6_package_check import check_image_intake_contracts, check_llm_contracts, main, verify_packages
 from app.services.v6z6_validation import ImageLimits, V6SourceResolver, receipt_bound_sns
 from test_service_adapters import BINDING, context, credential, settings
+from test_llm_ad_execution import lease as stage_lease, result as llm_result
+from test_llm_ad_stages import FakeRules
 
 
 AVAILABLE = all(find_spec(n) is not None for n in (
@@ -195,6 +197,84 @@ class V6PackageAndHTTPTests(unittest.IsolatedAsyncioTestCase):
             return self.response
         self.http = await self.enterAsyncContext(ServiceHTTP(settings('https://llm.example.invalid'),
             transport=httpx.MockTransport(transport)))
+
+    def recovery_worker(self):
+        binding, source, _, _ = material()
+        value = replace(stage_lease('image'), binding=binding.revision_binding())
+        saved = llm_result(replace(value, stage='brief'))
+        resolve = AsyncMock(return_value=source)
+        current = AsyncMock(return_value=prepare_input(source.record['input_snapshot']))
+        guard = V6SourceResolver(value.binding, resolve, current, LIMITS)
+        repository = V6ExecutionRepository(AsyncMock(), target_binding=value.binding)
+        repository.saved_result = AsyncMock(return_value=saved)
+        repository.claim_stage = AsyncMock(return_value=value)
+        repository.authorize_stage = AsyncMock(return_value=True)
+        repository.stage_uncertain = AsyncMock()
+        repository.reconcile_image_stage = AsyncMock(return_value=value)
+        repository.finish_stage = AsyncMock()
+        bridge = V6ImageBridge(*(AsyncMock() for _ in range(6)), generation_ready=True)
+        bridge.lookup.return_value = StageResult(value.binding, 'image', value.operation_id, {'accepted': True})
+        llm = LLMAdStages(self.http, FakeRules().contracts(), credentials=AsyncMock(return_value=credential()))
+        worker = assemble_worker(repository, llm, guard, bridge, AsyncMock())
+        return worker, repository, bridge, resolve, current, value, saved, source
+
+    async def test_lost_image_reply_then_price_change_allows_same_id_lookup_but_blocks_submission(self):
+        worker, repo, image, resolve, current, value, saved, source = self.recovery_worker()
+        image.submit.side_effect = ServiceHTTPError('SERVICE_RESULT_UNKNOWN', request_state='unknown')
+        with self.assertRaises(ExecutionError):
+            await worker.run_once()
+        repo.stage_uncertain.assert_awaited_once_with(value)
+        image.submit.assert_awaited_once()
+        original_image_id = image.submit.await_args.args[0].binding.image_job_id
+
+        current.return_value['store']['menus'][0]['price'] = 6000
+        current.return_value['today']['featured']['price'] = 6000
+        resolve.return_value = replace(source, can_generate=False)
+        current_reads = current.await_count
+        await worker.reconcile_image(value.binding.job_id, value.binding.revision)
+        self.assertEqual(resolve.await_args.kwargs['purpose'], 'read')
+        self.assertEqual(current.await_count, current_reads)
+        called, frozen, _ = image.lookup.await_args.args
+        self.assertEqual(called.binding, value.binding)
+        self.assertEqual(called.binding.image_job_id, original_image_id)
+        self.assertEqual(frozen, saved)
+        repo.finish_stage.assert_awaited_once_with(value, image.lookup.return_value)
+
+        # Price mismatch alone must block a new submit even with generation
+        # permission restored; reconciliation must not weaken write checks.
+        resolve.return_value = source
+        with self.assertRaises(ExecutionError):
+            await worker.producer.submit_image(value, 1)
+        self.assertEqual(image.submit.await_count, 1)
+        self.assertEqual(image.lookup.await_count, 1)
+        self.assertEqual(resolve.await_args.kwargs['purpose'], 'generate')
+        self.assertEqual(self.requests, [])
+
+    async def test_image_lookup_still_requires_current_read_permission(self):
+        worker, repo, image, resolve, current, value, _, _ = self.recovery_worker()
+        resolve.side_effect = ExecutionError('SOURCE_BINDING_REJECTED')
+        with self.assertRaises(ExecutionError):
+            await worker.producer.lookup_image(value, 1)
+        resolve.assert_awaited_once_with(value.binding, purpose='read', remaining=1)
+        current.assert_not_awaited()
+        repo.saved_result.assert_not_awaited()
+        image.lookup.assert_not_awaited()
+        image.submit.assert_not_awaited()
+        self.assertEqual(self.requests, [])
+
+    async def test_image_lookup_rejects_different_revision_id_and_changed_stored_input(self):
+        worker, _, image, resolve, _, value, _, source = self.recovery_worker()
+        for binding in (replace(value.binding, revision=2), replace(value.binding, image_job_id=uuid4())):
+            with self.subTest(binding=binding), self.assertRaises(ExecutionError):
+                await worker.producer.lookup_image(replace(value, binding=binding), 1)
+        resolve.assert_not_awaited()
+        changed = deepcopy(source)
+        changed.record['input_snapshot']['menus'][0]['price'] = 6000
+        resolve.return_value = changed
+        with self.assertRaises(ExecutionError):
+            await worker.producer.lookup_image(value, 1)
+        image.lookup.assert_not_awaited()
+        image.submit.assert_not_awaited()
 
     async def test_health_is_one_readonly_get_and_does_not_request_model_credentials(self):
         self.assertTrue(await check_llm_contracts(self.http, 1))
