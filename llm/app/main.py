@@ -21,6 +21,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Match
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from quokka_llm_contracts import VERSION as CONTRACTS_VERSION
+
 from app.generators.ad_copy import (
     AdClient,
     AdGenerationError,
@@ -243,8 +245,12 @@ app.include_router(instagram_router)
 
 @app.get("/health")
 def health() -> dict[str, str]:
-    """Return the service health status."""
-    return {"status": "ok"}
+    """서버가 켜졌는지 확인한다. 인증 없이 부른다.
+
+    contracts_version: 이 서버가 쓰는 검증 패키지(llm/contracts) 버전 (#91 10번).
+    Backend가 설치한 패키지 버전과 같은지 보는 진단용이다. 인증이나 배포 파일이 맞다는 증명이 아니다.
+    """
+    return {"status": "ok", "contracts_version": CONTRACTS_VERSION}
 
 
 @app.post(

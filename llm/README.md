@@ -24,7 +24,7 @@
 
 | 경로 | 하는 일 | 모델 호출 | 서비스 토큰 |
 |---|---|---|---|
-| `GET /health` | 살아 있는지 확인 (`{"status":"ok"}`) | 없음 | 없음 |
+| `GET /health` | 살아 있는지 확인 (`{"status":"ok","contracts_version":"0.1.0"}`, 버전은 검증 패키지 진단용) | 없음 | 없음 |
 | `POST /brief` | 광고 기획서 만들기 | 1번 | 필요 |
 | `POST /post` | 게시글 만들기 (생성 → 편집 → 심사) | 3번 | 필요 |
 | `GET /instagram/limit` | 남은 게시 한도 | Meta 1번 | 필요 |
@@ -78,7 +78,7 @@
 llm/
 ├── app/
 │   ├── main.py              # 앱 조립, /health·/generate·/brief·/post
-│   ├── schemas.py           # 요청·응답 모양, BRIEF_VERSION
+│   ├── schemas.py           # LLM 출력 모양 + 검증 패키지의 계약 모델을 다시 내보냄
 │   ├── generators/
 │   │   ├── ad_copy.py       # OpenAI 호출(시간·재시도), /generate
 │   │   ├── prompt.py        # /brief 기획서
@@ -86,6 +86,11 @@ llm/
 │   │   └── caption.py       # 인스타에 올릴 글 조립 (게시글 + 가게 정보, 길이·태그 검사)
 │   ├── validators/          # 기획서·게시글 코드 검사 (brief, post, post_spots, rules, text)
 │   └── publishing/          # 인스타 게시 (api, api_schemas, instagram, checks)
+├── contracts/               # 검증 패키지 quokka-llm-contracts (#91): /brief·/post 계약 모델, BRIEF_VERSION,
+│   │                        #   Backend가 쓰는 validate_request·validate_response·post_limits
+│   ├── quokka_llm_contracts/
+│   │   └── vectors/         # 테스트 벡터 (wheel에 들어가 Backend 테스트도 같은 파일을 돌린다)
+│   └── make_vectors.py      # 벡터 다시 만들기 (LLM 서버 코드 필요, wheel에 안 들어감)
 ├── prompts/                 # 프롬프트 원문과 CHANGELOG.md
 ├── docs/                    # LLM 쪽 협의안
 ├── tests/                   # pytest (실제 OpenAI·Meta를 부르지 않는 가짜 클라이언트 사용)
@@ -114,6 +119,7 @@ Python 3.12 기준이다. 명령은 `llm/`에서 실행한다.
 # 가상환경과 의존성
 python -m venv .venv
 .venv/Scripts/python -m pip install -r requirements-dev.txt   # Linux·macOS: .venv/bin/python
+.venv/Scripts/python -m pip install -e ./contracts             # 검증 패키지를 고치면서 쓸 때 (편집 모드)
 
 # 로컬 서버
 .venv/Scripts/python -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --env-file .env
@@ -122,6 +128,9 @@ python -m venv .venv
 .venv/Scripts/python -m pytest
 ```
 
+- requirements.txt는 검증 패키지를 `./contracts`로 설치한다. 이렇게 설치하면 그때의 복사본이 들어가서,
+  `contracts/`를 고쳐도 다시 설치하기 전까지 반영되지 않는다. 패키지를 고칠 때는 위의 편집 모드(`-e`)로 설치한다.
+- 테스트 벡터를 다시 만들 때: `PYTHONPATH=. .venv/Scripts/python contracts/make_vectors.py`
 - Docker: `docker build -t quokka-llm .` 뒤 `docker run --env-file .env -p 8001:8001 quokka-llm`.
 - 실제 OpenAI·Meta 호출은 비용이 들고 실제 게시가 될 수 있다. 담당자가 요청한 호출만 한다. 운영 계정으로 게시 시험을 하지 않는다.
 - 개발 서버 주소와 토큰은 비공개 채널로만 주고받는다.

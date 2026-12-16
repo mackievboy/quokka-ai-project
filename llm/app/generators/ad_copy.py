@@ -17,7 +17,6 @@ import os
 import re
 import time
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 from string import Template
 from typing import NamedTuple, Protocol
@@ -29,12 +28,13 @@ import openai
 from openai.lib._parsing._responses import type_to_text_format_param
 from pydantic import BaseModel, ValidationError
 
+# 영업 시간 표기는 검증 패키지(llm/contracts)에 있다. 기획서 hours_text 확인과 같은 함수를 쓴다 (#91)
+from quokka_llm_contracts.facts import format_business_hours  # caption·post·prompt도 여기서 가져간다
+
 from app import schemas
-from app.schemas import KST, AdContent, AdRequest, ImagePrompt, MenuItem, TodayBusiness
+from app.schemas import AdContent, AdRequest, ImagePrompt, MenuItem, TodayBusiness
 
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
-
-WEEKDAYS = "월화수목금토일"
 
 # system.txt의 $빈칸에 채울 값. 숫자와 규칙 단어는 schemas.py 상수 한곳에서만 정한다.
 # 검수기(app/validators/rules.py)도 같은 상수를 쓰므로 프롬프트와 검사가 어긋나지 않는다.
@@ -97,23 +97,6 @@ def _format_menu(menu: MenuItem, *, show_price: bool) -> str:
     if not show_price:
         return f"- {_clean(menu.name)}"
     return f"- {_clean(menu.name)} | {_format_price(menu.price)}"
-
-
-def _format_day(moment: datetime) -> str:
-    return f"{moment.month}월 {moment.day}일({WEEKDAYS[moment.weekday()]})"
-
-
-def format_business_hours(start_at: datetime, end_at: datetime) -> str:
-    """영업 시간 표기 (한국 시간). 프롬프트와 인스타 게시글(caption.py)이 같은 모양을 쓴다.
-
-    예: 11월 27일(금) 17:00~22:00
-        자정을 넘으면 11월 27일(금) 22:00 ~ 11월 28일(토) 02:00
-    """
-    start = start_at.astimezone(KST)
-    end = end_at.astimezone(KST)
-    if start.date() == end.date():
-        return f"{_format_day(start)} {start:%H:%M}~{end:%H:%M}"
-    return f"{_format_day(start)} {start:%H:%M} ~ {_format_day(end)} {end:%H:%M}"
 
 
 def _format_hours(today: TodayBusiness) -> str:

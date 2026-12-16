@@ -104,7 +104,7 @@ def test_토큰은_응답과_로그에_남지_않는다(monkeypatch, made, caplo
 
 def test_health는_토큰_없이_열려_있다(monkeypatch):
     monkeypatch.delenv(SERVICE_TOKEN_ENV, raising=False)
-    assert http.get("/health").json() == {"status": "ok"}
+    assert http.get("/health").json() == {"status": "ok", "contracts_version": "0.1.0"}
 
 
 # ---------------------------------------------------------------------------
