@@ -22,7 +22,7 @@ from app.services.ad_execution_sql import ExecutionRepository
 from app.services.execution_producer import ImageValidation, PreparedExecution
 from app.services.image_candidate import ImageCandidate, ImageTrialApproval, image_json_sha256
 from app.services.image_client import ImageAccess, ImageRoute
-from app.services.image_trial_runtime import ImageTrialRuntime
+from app.services.image_trial_runtime import DATABASE_TRANSACTION_SECONDS, ImageTrialRuntime
 from app.services.llm_client import _json
 from app.services.llm_stages import LLMContracts
 from app.services.service_http import ServiceCredential, ServiceHTTP, ServiceHTTPSettings, json_bytes
@@ -190,7 +190,7 @@ def build_runtime(profile_path):
             raise ExecutionError("SOURCE_BINDING_REJECTED")
         pool = await open_database(database)
         try:
-            async with ExecutionRepository(pool, db_timeout=min(5, remaining)).transaction() as connection:
+            async with ExecutionRepository(pool, db_timeout=min(DATABASE_TRANSACTION_SECONDS, remaining)).transaction() as connection:
                 row = await connection.fetchrow(
                     """
                     SELECT j.input_snapshot, j.created_by, j.state

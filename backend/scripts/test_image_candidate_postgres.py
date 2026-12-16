@@ -2,7 +2,9 @@
 
 Synthetic data/engine approvals, no real Image/LLM/R2 requests or shared DB.
 """
+from contextlib import asynccontextmanager
 from dataclasses import replace
+import asyncio
 import json
 import ssl
 from uuid import UUID,uuid4
@@ -15,6 +17,7 @@ from app.services.ad_jobs_sql import OwnerRepository
 from app.services.ad_execution import StageResult
 from app.services.ad_execution_sql import ExecutionRepository
 from app.services.image_candidate import ImageCandidate,ImageCandidatePins
+from app.services.image_trial_runtime import DATABASE_TRANSACTION_SECONDS
 
 launcher=execution.launcher
 owner=execution.owner_checks
@@ -67,14 +70,32 @@ async def run(port,password,certificate):
         assert await admin.fetchval(
             'SELECT image_job_id FROM ad_execution.workflows WHERE job_id=$1 AND revision=1', job,
         ) == fixed_image_job
-        stage=await repo.claim_stage()
+        class SlowReleasePool:
+            @asynccontextmanager
+            async def acquire(self, **kwargs):
+                async with ep.acquire(**kwargs) as connection:
+                    yield connection
+                # Model a delayed connection return after COMMIT has succeeded.
+                await asyncio.sleep(6)
+
+        await execution.rejects(
+            ExecutionRepository(SlowReleasePool()).claim_stage(), 'EXECUTOR_UNAVAILABLE',
+        )
+        assert await admin.fetchval(
+            "SELECT state='running' AND brief_response IS NULL FROM ad_execution.workflows WHERE job_id=$1 AND revision=1", job,
+        )
+        # No producer was called: the synthetic operator can release this lost claim.
+        await admin.execute("UPDATE ad_execution.workflows SET state='queued',lease_token=NULL,lease_until=NULL "
+                            'WHERE job_id=$1 AND revision=1', job)
+        stage = await ExecutionRepository(SlowReleasePool(), db_timeout=DATABASE_TRANSACTION_SECONDS).claim_stage()
         assert stage is not None and stage.binding.job_id==job and stage.stage=='brief'
         assert stage.binding.image_job_id == fixed_image_job
         print('PASS: approved Image ID persists across registration replay and conflicting IDs are rejected', flush=True)
         approval=ImageCandidate(stage.binding,'https://candidate.example.invalid','synthetic',
             'synthetic-runtime-rc1','c'*64)
         registry=ImageCandidatePins(repo)
-        await registry.ensure(approval)
+        await ImageCandidatePins(ExecutionRepository(SlowReleasePool(), db_timeout=DATABASE_TRANSACTION_SECONDS)).ensure(approval)
+        print('PASS: post-commit connection return reproduces 5-second claim failure; recovered claim and pin verification finish under the RC2 10-second budget', flush=True)
         # JSONB roundtrip preserves nested metadata and actual stage binding.
         meta=dict(model='synthetic',elapsed_seconds=.25,input_tokens=7,output_tokens=11,
             provenance={'release':'synthetic','values':[1,'unchanged']})

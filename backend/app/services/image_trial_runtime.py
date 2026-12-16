@@ -23,6 +23,8 @@ from app.services.service_http import ServiceHTTP
 from app.services.image_ready_check import check_image_ready
 from app.services.storage import R2PrivateStore
 
+DATABASE_TRANSACTION_SECONDS = 10
+
 
 @dataclass(frozen=True, repr=False)
 class ImageTrialRuntime:
@@ -65,7 +67,7 @@ async def run_trial(runtime: ImageTrialRuntime, operation: str, *, dispatch_id: 
 
     pool = await open_database(runtime.database)
     try:
-        repository = ExecutionRepository(pool)
+        repository = ExecutionRepository(pool, db_timeout=DATABASE_TRANSACTION_SECONDS)
         candidate = approval.candidate
         image = ImageClient(
             runtime.image_http, runtime.image_route, runtime.image_credentials, runtime.ready_validator,
