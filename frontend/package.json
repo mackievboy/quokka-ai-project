@@ -21,6 +21,7 @@
     "test:rc2-result-review": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/validate-rc2-result-review.mjs",
     "test:general-ad-result-security": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/validate-general-ad-result-security.mjs",
     "test:owner-registration-backend": "node scripts/validate-owner-registration-backend.cjs",
+    "test:store-description": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/validate-store-description.cjs",
     "test:map-runtime": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/validate-map-runtime.cjs",
     "test:location-search": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/validate-location-search.cjs",
     "test:auth-integration": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/validate-auth-integration.cjs",

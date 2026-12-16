@@ -19,10 +19,10 @@ import type { RootStackParamList } from '../../navigation/types'
 import { colors, radius, spacing } from '../../styles/theme'
 import { validateBusiness as validateBusinessWithBackend } from '../../api/businessVerification'
 import { ApiClientError } from '../../api/client'
-import { countGraphemes, LLM_AD_LIMITS } from '../../features/advertising/validation'
+import { countStoreDescriptionCharacters, normalizeStoreDescription, STORE_DESCRIPTION_MAX_LENGTH, truncateStoreDescription, validateStoreDescription } from '../../features/ownerApplication/storeDescription'
 
 type Props = NativeStackScreenProps<RootStackParamList, 'OwnerRegistration'>
-type FieldErrors = Partial<Record<'representativeName' | 'businessNumber' | 'openingDate' | 'businessName' | 'truckName' | 'operatingArea', string>>
+type FieldErrors = Partial<Record<'representativeName' | 'businessNumber' | 'openingDate' | 'businessName' | 'truckName' | 'operatingArea' | 'description', string>>
 
 const maskBusinessNumber = (value: string) => {
   const digits = value.replace(/\D/g, '')
@@ -89,6 +89,8 @@ export function OwnerRegistrationScreen({ navigation }: Props) {
     if (!businessName.trim()) next.businessName = '상호명을 입력해 주세요.'
     if (!truckName.trim()) next.truckName = '푸드트럭 이름을 입력해 주세요.'
     if (!operatingArea.trim()) next.operatingArea = '주요 영업 지역을 입력해 주세요.'
+    const descriptionError = validateStoreDescription(description)
+    if (descriptionError) next.description = descriptionError
     setErrors(next)
     return Object.keys(next).length === 0
   }
@@ -139,7 +141,7 @@ export function OwnerRegistrationScreen({ navigation }: Props) {
       truckName: truckName.trim(),
       category,
       operatingArea: operatingArea.trim(),
-      description: description.trim(),
+      description: normalizeStoreDescription(description),
     }, scenario)
     navigation.replace('OwnerApplicationStatus')
   }
@@ -180,7 +182,7 @@ export function OwnerRegistrationScreen({ navigation }: Props) {
         <FormField label="푸드트럭 이름" value={truckName} onChangeText={setTruckName} placeholder="예: 행복 붕어빵 트럭" error={errors.truckName} />
         <View style={styles.group}><Text style={styles.label}>대표 카테고리</Text><View style={styles.chips}>{['한식', '분식', '디저트', '음료'].map((item) => <Chip key={item} label={item} selected={category === item} onPress={() => setCategory(item)} />)}</View></View>
         <FormField label="주요 영업 지역" value={operatingArea} onChangeText={setOperatingArea} placeholder="예: 서울숲·성수동 일대" error={errors.operatingArea} />
-        <FormField label="푸드트럭 한 줄 소개" optional multiline maxLength={LLM_AD_LIMITS.storeIntro} value={description} onChangeText={setDescription} helper={`${countGraphemes(description)}/${LLM_AD_LIMITS.storeIntro}자 · 광고 입력 한 줄 소개 기준`} placeholder="판매 메뉴와 트럭의 특징을 50자 이내로 알려주세요." />
+        <FormField label="푸드트럭 한 줄 소개" optional value={description} onChangeText={(value) => setDescription(truncateStoreDescription(value))} error={errors.description} helper={`${countStoreDescriptionCharacters(description)}/${STORE_DESCRIPTION_MAX_LENGTH}자 · 광고 입력 한 줄 소개 기준`} placeholder="판매 메뉴와 트럭의 특징을 50자 이내로 알려주세요." />
         <View style={styles.policyBox}><Text style={styles.policyTitle}>사업자등록증 원본은 수집하지 않아요</Text><Text style={styles.policyText}>사업자등록증 사진을 제출할 필요가 없습니다.</Text></View>
       </AppCard> : null}
 
