@@ -36,7 +36,7 @@ RC2 manifest와 그 안에 등록된 파일 6개, 엔진 및 인계 ZIP의 SHA-2
 | 구분 | 확인된 범위 |
 | --- | --- |
 | X-024 Archive | 지정 개발 웹에서 승인 점주의 저장된 비게시 결과와 이미지 3장 표시를 확인했다. 첫 조회 지연 뒤 수동 재조회로 성공했다. [X-024 개발 웹 QA](https://github.com/mackievboy/quokka-ai-project/pull/79#issuecomment-7697224480) |
-| 12월 14일 인증 사전 점검 | 읽기 전용 후보의 인증 GET이 실제 HTTPS에서 통과했다. 같은 날 승인 RC2 기반 인증 GET도 통과했고 신규 접수는 닫혀 있었다. [readiness-only 기록](https://github.com/mackievboy/quokka-ai-project/pull/69#issuecomment-7692475714) · [RC2 인증 인수 기록](https://github.com/mackievboy/quokka-ai-project/pull/69#issuecomment-7694665785) |
+| 12월 14일 인증 사전 점검 | 읽기 전용 후보의 인증 GET이 실제 HTTPS에서 통과했다. 같은 날 20:05 KST에 별도 승인 RC2 인증 GET도 HTTP 200으로 기록됐고 신규 접수는 닫혀 있었다. 이 기록은 승인된 내부 시험 증빙에 보존돼 있다. [readiness-only 기록](https://github.com/mackievboy/quokka-ai-project/pull/69#issuecomment-7692475714) · [RC2 인계 버전과 pin](https://github.com/mackievboy/quokka-ai-project/pull/69#issuecomment-7694665785) |
 | 12월 16일 RC2 신규 생성 공동 시험 | 승인된 단일 작업 202 → 독립 SNS·랜딩 생성 → OCR 및 512 JPEG·manifest 회수 → Backend 실제 디코딩·MIME·길이·SHA-256 대조 → 비공개 R2 저장 및 인증 GET 검증 → 인가된 동일 revision 점주 화면 대조가 예정 범위다. 인증 창·시험 바인딩과 실제 조회 경로는 최종 확인이 필요하다. Post 검수 등 확정 조건이 없으면 `confirmed_result: null`로 기록하며 이미지 저장과 화면 확정을 별도로 평가한다. 시험 범위는 비게시다. [Backend 통합 후보 #97](https://github.com/mackievboy/quokka-ai-project/pull/97#issuecomment-7729292405) · [Frontend 확인 범위 #70](https://github.com/mackievboy/quokka-ai-project/pull/70#pullrequestreview-6347546013) |
 
 ## 후처리와 카피 검증
