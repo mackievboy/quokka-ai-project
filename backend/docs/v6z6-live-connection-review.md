@@ -72,7 +72,8 @@ Image·LLM이 공식 wheel 원본에 맞는 intake manifest와 승인 runtime ch
   generate와 read는 구분한다. 이미 인가된 동일 입력의 읽기 전용 회수는 신규 생성
   허용 여부만으로 막지 않으며, 실제 read 권한은 신뢰된 resolver가 확인한다.
 - `receipt_bound_sns`는 이미 검증된 Image 영수증과 현재 승인 binding을 공급받아
-  실제 SNS 디코더를 구성한다. callback은 호출별로 독립적이며 타 작업 전역 캐시는 없다.
+  실제 SNS 디코더를 구성하고 ReceiptBoundSNS를 반환한다. callback은 호출별로 독립적이며
+  타 작업 전역 캐시는 없다. 기존 image, verifier 분해 사용도 유지한다.
   이 함수가 영수증 진위·현재 권한·엔진 카피 출처를 새로 증명하는 것은 아니다.
 - `assemble_verified_worker`는 지정 단건 binding과 승인된 Image bridge를 요구하고,
   공식 패키지·LLM health 버전을 확인한 뒤 source guard와 기존 v6z6 worker를 조립한다.
@@ -87,18 +88,20 @@ Image·LLM이 공식 wheel 원본에 맞는 intake manifest와 승인 runtime ch
 
 ## 현재 검증
 
-- Python 3.12.10, 공식 wheel을 설치한 별도 검증 폴더에서 Backend 631개,
+- Python 3.12.10, 공식 wheel을 설치한 별도 검증 폴더에서 Backend 636개,
   ComfyUI Mock 7개, pip check 통과. 공식 LLM 릴리스 벡터 85건도 생략 없이 실행했다.
-- 실제 검증기 연결 회귀 22개는 합성 PNG와 Image wheel 디코더를 사용한다. 정상 SNS, 랜딩만
+- 실제 검증기 연결 회귀 25개는 합성 PNG와 Image wheel 디코더를 사용한다. 정상 SNS, 랜딩만
   부분 성공, 손상·치수·다른 revision/attempt/dispatch, 현재 영업정보 변경, 취소,
   버전 불일치와 claim 전 차단을 검증했다. LLM HTTP와 권한 조회자는 Mock이다.
-- Linux amd64 준비 이미지 빌드·pip check, 네트워크 차단 패키지 점검과 위 22개 통과.
+- Linux amd64 준비 이미지 빌드·pip check, 네트워크 차단 패키지 점검과 위 25개 통과.
   기본 출력은 packages_verified=true, live_generation_ready=false다.
 - 실제 인계 manifest를 읽기 전용 마운트한 Linux 컨테이너는 네트워크 없이
   IMAGE_LLM_MODULE_PIN_MISMATCH로 거절됐다. 이를 준비 성공으로 승격하지 않는다.
-- 선행 후보의 localhost TLS PostgreSQL 회귀에서 제한 executor, 원문·검수 저장,
+- 새 localhost TLS PostgreSQL 회귀에서 제한 executor, 원문·검수 저장,
   두 채널 저장·같은 revision 확정·점주 DTO/RLS와 unknown 재호출 차단이 통과했다.
   이 DB 회귀의 AI·Image·R2는 Mock이며 새 HTTP 통합 성공 증거가 아니다.
+  이번에는 전송 전 Brief 입력 거절과 현재 가격 변경의 held·슬롯 반환, 다음 정상 작업 실행,
+  응답 유실 unknown의 슬롯 유지와 다음 작업 차단도 max_active=1에서 확인했다.
 - 실제 모델·Image 생성·개발 VM·공유 DB·R2·Frontend E2E는 실행하지 않았다.
 
 로컬 검증에는 backend/.venv/validation-deps에 설치한 세 wheel과 승인 Pillow/regex를
@@ -142,6 +145,36 @@ HTTPS·SSH·서비스 인증과 비공개 R2 권한은 생성 이후 자산 회�
 접수 닫힘 preflight → 승인된 새 작업의 활성화 순서를 Infra와 격리 DB에서 검증한다.
 이미 적용한 Migration은 재실행하지 않으며, 이 문서 추가로 공유 DB 적용·구 worker
 중지·새 factory 활성화를 수행하거나 승인한 것은 아니다.
+
+## 워커 조립 이후 SNS 영수증 연결과 전송 전 거절
+
+첫 시험은 기존 원화 반환 계약을 유지한다. 정확한 4:5 파생본과 새 출처 증빙은 별도
+후속이며 이 구현에서 기존 Image 검증 wheel·반환 형식·pin을 바꾸지 않았다.
+
+assemble_verified_worker는 미리 만든 SNS verifier를 받지 않는다. 조립 시에는 Post를
+거절하는 기본 callback으로 Brief용 어댑터를 만들고, 생성·회수 후 sns_image callback이
+현재 승인 SNS 영수증으로 receipt_bound_sns를 호출해 ReceiptBoundSNS를 반환한다.
+Post 직전 동일 binding·artifact·PNG를 확인하고 그 호출만의 LLMAdStages를 구성한다.
+공식 요청/응답 검증 함수·HTTP pool·credentials는 재사용하되 공유 callback은 수정하지 않는다.
+검증된 배포 조립은 ReceiptBoundSNS가 없는 Post를 전송 전에 거절한다. 낮은 수준의
+assemble_worker는 기존 Mock/독립 어댑터 회귀용 주입을 유지한다.
+
+하나의 실제 wheel/합성 PNG/Mock 통합 테스트가 조립 시 SNS 영수증 없음 → Brief 저장 →
+Image 생성 대역 → 같은 SNS 영수증 회수 → 동일 PNG·전체 Brief를 사용한 Post 1회와
+공유 verifier 불변을 확인했다. Image HTTP·DB·현재 입력 조회는 이 테스트에서 Mock이다.
+
+StageInputRejected는 내부 producer가 해당 stage의 외부 호출 전에 확인한 거절만
+표현한다. 공식 LLM 입력 검증 실패, 완료된 현재 입력 조회의 불일치 또는 검증된 배포
+조립에서 영수증 기반 Post 입력이 누락된 경우에 발급하고
+작업·revision·stage·operation/token을 대조한다. 워커는 신규 실행이며 아직 결과를
+받지 않은 경우에만 기존 hold_stage(None)로 해당 workflow를 held로 바꾼다. 별도 공개
+reason code나 상태 enum, SQL·권한 정책은 추가하지 않는다.
+
+동일 문자열의 일반 오류, 다른 lease의 표식, 결과 수신 후 DB 오류, 읽기 대조 실패,
+소스 I/O 실패·취소·응답 유실은 이 근거로 슬롯을 반환하지 않는다. 특히 다른 채널의
+unknown은 그대로 유지한다. 실제 제한 DB 회귀는 잘못된 Brief를 인증·HTTP·Image 호출
+없이 held로 보존하고 max_active=1에서 다음 정상 Brief를 실행했으며, 응답 유실은
+unknown으로 실행 용량을 점유해 다음 queued 작업을 막는 것을 확인했다.
 
 ## 근거
 

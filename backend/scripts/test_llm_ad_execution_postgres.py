@@ -22,6 +22,7 @@ from app.services.execution_producer import PreparedExecution
 from app.services.llm_ad_execution_sql import V6ExecutionRepository
 from app.services.llm_ad_producer import V6ImageBridge,assemble_worker
 from app.services.llm_ad_stages import LLMAdStages,SNSPostImage
+from app.services.v6z6_validation import CurrentInputChanged
 from app.services.storage import R2PrivateStore,WriteCredentials
 from app.services.service_http import ServiceHTTP
 from test_llm_ad_stages import BRIEF,POST,FakeRules
@@ -92,7 +93,7 @@ async def run(port,password,certificate):
         assert await legacy.claim_stage() is None and await legacy.claim() is None
         print('PASS: existing RC2 pin catalog upgrade, migration rollback/missing-store gate, legacy/v6 isolation and exact one-job claim',flush=True)
 
-        requests=[]; image_calls=[]; replies={'brief':deepcopy(BRIEF),'post':deepcopy(POST)}
+        requests=[]; image_calls=[]; token_calls=[]; replies={'brief':deepcopy(BRIEF),'post':deepcopy(POST)}
         replies['post']['issues']=[dict(field='post',code='LENGTH',message='synthetic style warning')]
         replies['brief']['meta']['future']['large']=1e20
         replies['post']['meta'][0]['future']['large']=1e20
@@ -103,7 +104,9 @@ async def run(port,password,certificate):
             if loss['stage']==request.url.path[1:]:
                 raise httpx.ReadTimeout('synthetic response loss',request=request)
             return httpx.Response(200,json=replies[request.url.path[1:]])
-        async def token(stage,remaining):return credential()
+        async def token(stage,remaining):
+            token_calls.append(stage)
+            return credential()
         async def resolve(binding,*,purpose,remaining):
             raw=await admin.fetchval('SELECT input_snapshot FROM public.ad_jobs WHERE id=$1',binding.job_id)
             return PreparedExecution(dict(id=str(binding.job_id),store_id=str(binding.store_id),input_snapshot=json.loads(raw)),
@@ -201,6 +204,51 @@ async def run(port,password,certificate):
             print('PASS: hard Post failure with empty issues is durably held; stored SNS bytes remain and result is unconfirmed',flush=True)
 
             rules.limits_pass=True
+            await admin.execute('UPDATE ad_execution.control SET max_active=1')
+            rejected=await job('local-input-rejected');await enqueue(rejected)
+            next_job=await job('after-local-rejection');await enqueue(next_job)
+            previous_requests,previous_tokens,previous_images=len(requests),len(token_calls),len(image_calls)
+            original_contracts=adapter.contracts
+            adapter.contracts=replace(original_contracts,validate_request=lambda *args:False)
+            assert await worker.run_once()
+            saved=await repo.workflow_status(rejected,1)
+            assert saved['state']=='held' and saved['stage']=='brief' and saved['lease_token'] is None
+            assert saved['brief_response'] is None and not saved['image_submitted']
+            assert (len(requests),len(token_calls),len(image_calls))==(previous_requests,previous_tokens,previous_images)
+            async with repo.transaction() as c:assert await repo._active(c)==0
+            assert await admin.fetchval('SELECT count(*) FROM ad_execution.llm_stage_results WHERE job_id=$1',rejected)==0
+            adapter.contracts=original_contracts
+            assert await worker.run_once()
+            assert (await repo.workflow_status(next_job,1))['stage']=='image'
+            assert len(requests)==previous_requests+1
+            next_image=await repo.claim_stage()
+            assert next_image.binding.job_id==next_job
+            await repo.hold_stage(next_image,None)
+            print('PASS: known pre-send Brief rejection is held without auth/HTTP/Image, releases max_active=1 and admits the next valid job',flush=True)
+
+            # Current input is read from this synthetic local fixture only; no
+            # new production source grants or shared DB policy are introduced.
+            price_job=await job('current-price-changed');await enqueue(price_job)
+            snapshot=json.loads(await admin.fetchval('SELECT input_snapshot FROM public.ad_jobs WHERE id=$1',price_job))
+            menu=next(m for m in snapshot['menus'] if m['id']==snapshot['featured_menu_id'])
+            menu_id=UUID(menu['id'])
+            original_price=await admin.fetchval('SELECT price FROM public.menus WHERE id=$1',menu_id)
+            await admin.execute('UPDATE public.menus SET price=$2 WHERE id=$1',menu_id,(original_price or 0)+1)
+            async def current_source(binding,*,purpose,remaining):
+                source=await resolve(binding,purpose=purpose,remaining=remaining)
+                actual=await admin.fetchval('SELECT price FROM public.menus WHERE id=$1 AND store_id=$2',menu_id,binding.store_id)
+                if purpose=='generate' and actual!=menu['price']:raise CurrentInputChanged()
+                return source
+            price_worker=assemble_worker(repo,adapter,current_source,bridge,storage)
+            previous_requests,previous_tokens,previous_images=len(requests),len(token_calls),len(image_calls)
+            try:assert await price_worker.run_once()
+            finally:await admin.execute('UPDATE public.menus SET price=$2 WHERE id=$1',menu_id,original_price)
+            saved=await repo.workflow_status(price_job,1)
+            assert saved['state']=='held' and saved['lease_token'] is None and not saved['image_submitted']
+            assert (len(requests),len(token_calls),len(image_calls))==(previous_requests,previous_tokens,previous_images)
+            async with repo.transaction() as c:assert await repo._active(c)==0
+            print('PASS: completed current-price read rejects before generation, holds the same revision and releases only its local workflow slot',flush=True)
+
             lost=await job('lost-post');await enqueue(lost)
             assert await worker.run_once()  # Brief
             assert await worker.run_once()  # Image
@@ -211,11 +259,15 @@ async def run(port,password,certificate):
             saved=await repo.workflow_status(lost,1)
             assert saved['stage']=='post' and saved['state']=='unknown' and saved['post_response'] is None
             assert json.loads(saved['brief_response'])==BRIEF
+            blocked=await job('queued-after-unknown');await enqueue(blocked)
             assert await repo.claim_stage() is None
+            assert (await repo.workflow_status(blocked,1))['stage']=='brief'
+            assert (await repo.workflow_status(blocked,1))['state']=='queued'
+            async with repo.transaction() as c:assert await repo._active(c)==1
             assert sum(path=='/post' for path,_ in requests)==previous_posts+1
             assert await admin.fetchval('SELECT count(*) FROM ad_execution.llm_stage_results WHERE job_id=$1',lost)==1
             assert (await reader.owner_status(owner.A,owner.STORE,lost))['confirmed_result'] is None
-            print('PASS: real DB Post response loss stays unknown with saved Brief/SNS and no automatic Post re-call',flush=True)
+            print('PASS: real DB Post response loss stays unknown, retains max_active=1 slot, blocks the next queued job and never re-calls Post',flush=True)
 
         async with repo.transaction() as c:
             await owner.denied(c,'UPDATE ad_execution.llm_stage_results SET record=record WHERE job_id=$1',identity)

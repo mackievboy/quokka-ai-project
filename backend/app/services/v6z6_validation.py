@@ -10,6 +10,29 @@ from app.services.llm_ad_stages import SNSPostImage
 from app.services.service_http import budget, json_bytes
 
 
+class CurrentInputChanged(ExecutionError):
+    """A completed current-source read proved a difference, not an I/O failure."""
+    def __init__(self):
+        super().__init__('V6_CURRENT_INPUT_CHANGED')
+
+
+@dataclass(frozen=True, repr=False)
+class ReceiptBoundSNS:
+    """A request-owned Post image and producer verifier created after receipt."""
+    image: SNSPostImage
+    verify_image: object
+
+    def __post_init__(self):
+        if type(self.image) is not SNSPostImage or not callable(self.verify_image):
+            raise ExecutionError('POST_IMAGE_NOT_ELIGIBLE')
+
+    def __iter__(self):
+        # Preserve existing explicit image, verifier unpacking without a global
+        # mutable receipt registry or verifier shared between worker operations.
+        yield self.image
+        yield self.verify_image
+
+
 @dataclass(frozen=True, repr=False)
 class ImageLimits:
     max_width: int
@@ -82,7 +105,7 @@ class V6SourceResolver:
                     # Encoding preserves int/bool distinctions. No normalization,
                     # truncation, synthetic business data or stale-input fallback.
                     if json_bytes(current, 32768, sort_keys=True) != json_bytes(frozen, 32768, sort_keys=True):
-                        raise ValueError()
+                        raise CurrentInputChanged()
                 # A trusted resolver must separately authorize reads. Disallowing
                 # new generation does not erase evidence or prohibit recovery of
                 # the same immutable input under an approved read-only window.
@@ -96,6 +119,8 @@ class V6SourceResolver:
                     raise TimeoutError()
                 return source
         except asyncio.CancelledError:
+            raise
+        except CurrentInputChanged:
             raise
         except Exception:
             raise ExecutionError('SOURCE_BINDING_REJECTED') from None
@@ -134,6 +159,6 @@ def receipt_bound_sns(binding, artifact, body, engine, receipt, *, owner_sha256,
                 return True
             except Exception:
                 raise ExecutionError('POST_IMAGE_NOT_ELIGIBLE') from None
-        return SNSPostImage(deepcopy(binding), deepcopy(artifact), body, deepcopy(engine)), verify_image
+        return ReceiptBoundSNS(SNSPostImage(deepcopy(binding), deepcopy(artifact), body, deepcopy(engine)), verify_image)
     except Exception:
         raise ExecutionError('POST_IMAGE_NOT_ELIGIBLE') from None

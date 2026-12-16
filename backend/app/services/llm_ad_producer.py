@@ -1,13 +1,14 @@
 """v6z6 worker assembly. Image wire/decoder are supplied by an approved bridge."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 
-from app.services.ad_execution import ExecutionError, StageLease, StageResult, prepare_input, snapshot_hash
+from app.services.ad_execution import ExecutionError, StageInputRejected, StageLease, StageResult, prepare_input, snapshot_hash
 from app.services.execution_producer import PreparedExecution
 from app.services.llm_ad_execution_sql import V6ExecutionRepository
 from app.services.llm_ad_results import V6StageResult
 from app.services.llm_ad_stages import LLMAdStages, SNSPostImage
 from app.services.pipeline import ExecutionWorker
+from app.services.v6z6_validation import CurrentInputChanged, ReceiptBoundSNS
 
 
 @dataclass(frozen=True, repr=False)
@@ -19,8 +20,10 @@ class V6ImageBridge:
     submit additionally checks current generation authority and equality of
     job.business with the frozen request. lookup only reads the same Image ID;
     business changes or disallowed new generation must not hide its evidence.
-    sns_image returns a verifier-backed
-    SNSPostImage with actual engine copy. No legacy design_brief conversion.
+    sns_image resolves the current verified SNS receipt and returns ReceiptBoundSNS
+    with actual engine copy. Low-level tests may inject SNSPostImage explicitly;
+    verified deployment assembly requires a receipt-bound result after generation.
+    No legacy design_brief conversion.
     """
     submit: object
     lookup: object
@@ -39,19 +42,26 @@ class V6ImageBridge:
 class V6ExecutionProducer:
     mode = 'live'
 
-    def __init__(self, llm, repository, resolve, image):
+    def __init__(self, llm, repository, resolve, image, *, require_receipt=False):
         if (type(llm) is not LLMAdStages or type(repository) is not V6ExecutionRepository
-                or not callable(resolve) or type(image) is not V6ImageBridge):
+                or not callable(resolve) or type(image) is not V6ImageBridge
+                or type(require_receipt) is not bool):
             raise ExecutionError('INVALID_V6_PRODUCER')
         image.__post_init__()
         if not image.generation_ready:
             raise ExecutionError('V6_IMAGE_GENERATION_NOT_READY')
         self.llm,self.repository,self.resolve,self.image = llm,repository,resolve,image
+        self.require_receipt = require_receipt
 
     async def _source(self, value, remaining, *, purpose='generate'):
         if type(value) is not StageLease or purpose not in ('read','generate'):
             raise ExecutionError('INVALID_STAGE')
-        source = await self.resolve(value.binding,purpose=purpose,remaining=remaining)
+        try:
+            source = await self.resolve(value.binding,purpose=purpose,remaining=remaining)
+        except CurrentInputChanged:
+            if purpose == 'generate':
+                raise StageInputRejected(value) from None
+            raise
         try:
             if (type(source) is not PreparedExecution or type(source.can_generate) is not bool
                     or (purpose=='generate' and not source.can_generate)):
@@ -75,8 +85,19 @@ class V6ExecutionProducer:
 
     async def brief(self, value, remaining):
         await self._source(value,remaining)
-        result = await self.llm.call('brief',value.binding,value.prepared_input,remaining)
+        result = await self._call_llm(value,'brief',remaining)
         return V6StageResult(value.operation_id,result)
+
+    async def _call_llm(self, value, stage, remaining, *, adapter=None, **kwargs):
+        try:
+            llm = self.llm if adapter is None else adapter
+            return await llm.call(stage,value.binding,value.prepared_input,remaining,**kwargs)
+        except ExecutionError as error:
+            # LLMAdStages emits this exact local error before credentials/HTTP.
+            # Do not infer not-sent from provider errors or transport subclasses.
+            if type(error) is ExecutionError and error.code == 'LLM_INPUT_REJECTED':
+                raise StageInputRejected(value) from None
+            raise
 
     async def _brief(self, value, remaining, *, purpose='generate'):
         await self._source(value,remaining,purpose=purpose)
@@ -98,10 +119,22 @@ class V6ExecutionProducer:
     async def post(self, value, body, remaining):
         brief = await self._brief(value,remaining)
         binding,artifact = value.post_image
-        image = await self.image.sns_image(binding,artifact,body,remaining)
+        received = await self.image.sns_image(binding,artifact,body,remaining)
+        llm = self.llm
+        if type(received) is ReceiptBoundSNS:
+            received.__post_init__()
+            image = received.image
+            # A fresh adapter owns this operation's receipt verifier. The shared
+            # HTTP pool and credentials are reused; no global callback is changed.
+            llm = LLMAdStages(self.llm.http,
+                replace(self.llm.contracts,verify_image=received.verify_image),credentials=self.llm.credentials)
+        elif self.require_receipt:
+            raise StageInputRejected(value)
+        else:
+            image = received
         if type(image) is not SNSPostImage or (image.binding,image.artifact,image.body) != (binding,artifact,body):
             raise ExecutionError('POST_IMAGE_NOT_ELIGIBLE')
-        result = await self.llm.call('post',value.binding,value.prepared_input,remaining,brief=brief,image=image)
+        result = await self._call_llm(value,'post',remaining,adapter=llm,brief=brief,image=image)
         return V6StageResult(value.operation_id,result)
 
     async def lookup_channel(self, binding, remaining):
@@ -114,19 +147,19 @@ class V6ExecutionProducer:
         return await self.image.fetch(binding,artifact,remaining)
 
 
-def assemble_worker(repository, llm, resolve, image, storage):
+def assemble_worker(repository, llm, resolve, image, storage, *, require_receipt=False):
     """No settings reads, model calls, DB connections or default activation."""
-    producer = V6ExecutionProducer(llm,repository,resolve,image)
+    producer = V6ExecutionProducer(llm,repository,resolve,image,require_receipt=require_receipt)
     return ExecutionWorker(repository,producer,storage)
 
 
 async def assemble_verified_worker(repository, llm_http, credentials, resolve, current_input,
-                                   image, storage, *, limits, verify_image, remaining,
+                                   image, storage, *, limits, remaining,
                                    image_intake_manifest, image_intake_sha256):
     """Single-job assembly after an approved Image bridge is supplied.
 
     Checks packages/LLM version before any DB claim. The Image bridge and its
-    current receipt-bound verify_image callback are trusted deployment inputs;
+    current receipt resolver are trusted deployment inputs;
     this function cannot approve or manufacture the missing Image HTTP handoff.
     The caller owns transport/storage lifetimes and DB configuration.
     """
@@ -138,7 +171,9 @@ async def assemble_verified_worker(repository, llm_http, credentials, resolve, c
         raise ExecutionError('V6_APPROVED_SINGLE_JOB_BRIDGE_REQUIRED')
     image.__post_init__()
     guard = V6SourceResolver(repository.target_binding, resolve, current_input, limits)
-    llm = LLMAdStages.from_official_wheel(llm_http, credentials=credentials, verify_image=verify_image)
+    def no_unbound_post(*args):
+        raise ExecutionError('POST_IMAGE_NOT_ELIGIBLE')
+    llm = LLMAdStages.from_official_wheel(llm_http, credentials=credentials, verify_image=no_unbound_post)
     check_image_intake_contracts(image_intake_manifest, image_intake_sha256)
     await check_llm_contracts(llm_http, remaining)
-    return assemble_worker(repository, llm, guard, image, storage)
+    return assemble_worker(repository, llm, guard, image, storage,require_receipt=True)

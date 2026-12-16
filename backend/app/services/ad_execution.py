@@ -314,6 +314,23 @@ class StageLease:
     image_parent_job_id: UUID | None = None
 
 
+class StageInputRejected(ExecutionError):
+    """Trusted producer evidence of rejection before THIS stage's outbound call.
+
+    Never construct this from a provider code, timeout, cancellation or lost
+    response. Binding the live operation/token prevents releasing another lease.
+    """
+    def __init__(self, value):
+        if type(value) is not StageLease:
+            raise ExecutionError('INVALID_STAGE')
+        super().__init__('STAGE_INPUT_REJECTED')
+        self._identity = (value.binding, value.stage, value.operation_id, value.token)
+
+    def matches(self, value):
+        return type(value) is StageLease and self._identity == (
+            value.binding, value.stage, value.operation_id, value.token)
+
+
 @dataclass(frozen=True, repr=False)
 class StageResult:
     binding: RevisionBinding

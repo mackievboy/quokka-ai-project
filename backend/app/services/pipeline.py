@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from typing import Protocol
 
 from app.services.ad_execution import (Artifact, Binding, CHANNEL_HOLD_REASONS, ExecutionError,
-    Observation, StageLease, StageResult)
+    Observation, StageInputRejected, StageLease, StageResult)
 
 
 class Producer(Protocol):
@@ -122,6 +122,12 @@ class ExecutionWorker:
             await self._stage_unknown(value)
             raise
         except ExecutionError as error:
+            if (type(error) is StageInputRejected and error.matches(value)
+                    and not reconcile and not result_received):
+                # Only a bound, producer-issued pre-send rejection releases this
+                # workflow lease. Other channels/unknown work are unchanged.
+                await self.repository.hold_stage(value, None)
+                return
             if (error.code == 'LLM_AUTH_REJECTED' and not result_received
                     and (value.stage == 'brief' or post_started)):
                 # Stop this revision without exposing an internal credential failure in the owner DTO.

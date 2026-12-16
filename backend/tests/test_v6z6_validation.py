@@ -1,5 +1,6 @@
 """Actual producer wheels/PNG decoder with synthetic authority and Mock HTTP."""
 import asyncio
+import base64
 from copy import deepcopy
 from dataclasses import replace
 import hashlib
@@ -13,13 +14,13 @@ from uuid import uuid4
 
 import httpx
 
-from app.services.ad_execution import Artifact, ExecutionError, StageResult, prepare_input
+from app.services.ad_execution import Artifact, ExecutionError, StageResult, prepare_input, snapshot_hash
 from app.services.llm_ad_stages import LLMAdStages
 from app.services.llm_ad_execution_sql import V6ExecutionRepository
 from app.services.llm_ad_producer import V6ImageBridge, assemble_verified_worker, assemble_worker
 from app.services.service_http import ServiceHTTP, ServiceHTTPError
 from app.services.v6z6_package_check import check_image_intake_contracts, check_llm_contracts, main, verify_packages
-from app.services.v6z6_validation import ImageLimits, V6SourceResolver, receipt_bound_sns
+from app.services.v6z6_validation import ImageLimits, ReceiptBoundSNS, V6SourceResolver, receipt_bound_sns
 from test_service_adapters import BINDING, context, credential, settings
 from test_llm_ad_execution import lease as stage_lease, result as llm_result
 from test_llm_ad_stages import FakeRules
@@ -210,6 +211,7 @@ class V6PackageAndHTTPTests(unittest.IsolatedAsyncioTestCase):
         repository.claim_stage = AsyncMock(return_value=value)
         repository.authorize_stage = AsyncMock(return_value=True)
         repository.stage_uncertain = AsyncMock()
+        repository.hold_stage = AsyncMock()
         repository.reconcile_image_stage = AsyncMock(return_value=value)
         repository.finish_stage = AsyncMock()
         bridge = V6ImageBridge(*(AsyncMock() for _ in range(6)), generation_ready=True)
@@ -276,6 +278,111 @@ class V6PackageAndHTTPTests(unittest.IsolatedAsyncioTestCase):
         image.lookup.assert_not_awaited()
         image.submit.assert_not_awaited()
 
+    async def test_price_change_is_held_before_image_submission_but_source_io_failure_is_unknown(self):
+        worker, repo, image, resolve, current, value, _, _ = self.recovery_worker()
+        current.return_value['today']['featured']['price'] = 6000
+        self.assertTrue(await worker.run_once())
+        repo.hold_stage.assert_awaited_once_with(value, None)
+        repo.stage_uncertain.assert_not_awaited()
+        image.submit.assert_not_awaited()
+        self.assertEqual(self.requests, [])
+
+        repo.hold_stage.reset_mock()
+        resolve.side_effect = TimeoutError('synthetic source read timeout')
+        with self.assertRaises(ExecutionError):
+            await worker.run_once()
+        repo.hold_stage.assert_not_awaited()
+        repo.stage_uncertain.assert_awaited_once_with(value)
+
+    async def test_verified_worker_receives_sns_receipt_after_assembly_and_calls_post_once(self):
+        binding, source, artifact, receipt = material()
+        cases = json.loads((files('quokka_llm_contracts')/'vectors'/'validate_response.json').read_text('utf-8'))['cases']
+        brief_case, post_case = (deepcopy(next(c for c in cases if c['stage'] == stage
+            and c['expected'] and not c['response']['issues'])) for stage in ('brief', 'post'))
+        prepared = brief_case['request']
+        prepared['store'].pop('intro', None)
+        prepared['today']['featured'].pop('description', None)
+        brief_case['response']['brief']['store']['intro'] = None
+        snapshot = deepcopy(source.record['input_snapshot'])
+        snapshot['store'].update(name=prepared['store']['name'], category_name=prepared['store']['category'])
+        snapshot['menus'] = [dict(id=str(uuid4()), name=v['name'], price=v['price'], currency='KRW',
+            is_sold_out=False) for v in prepared['store']['menus']]
+        snapshot['featured_menu_id'] = next(v['id'] for v in snapshot['menus']
+            if v['name'] == prepared['today']['featured']['name'])
+        for name in ('start_at', 'end_at'):
+            snapshot['session'][name] = prepared['today'][name]
+        snapshot['session']['place_name'] = prepared['today']['place']
+        snapshot.update(mood=prepared['today']['mood'], promotion=prepared['today']['promotion'])
+        binding = replace(binding, snapshot_sha256=snapshot_hash(snapshot))
+        source = replace(source, record={**source.record, 'input_snapshot': snapshot})
+        self.assertEqual(prepare_input(snapshot), prepared)
+        values = [replace(stage_lease(stage), binding=binding.revision_binding(), prepared_input=prepared,
+            post_image=(binding, artifact) if stage == 'post' else None) for stage in ('brief', 'image', 'post')]
+        repo = V6ExecutionRepository(AsyncMock(), target_binding=binding.revision_binding())
+        repo.claim_stage = AsyncMock(side_effect=[*values, None])
+        repo.claim = AsyncMock(return_value=None)
+        repo.authorize_stage = AsyncMock(return_value=True)
+        saved, events = {}, []
+        async def finish(value, commit):
+            if value.stage != 'image':
+                saved[value.stage] = commit.result
+            events.append('saved-' + value.stage)
+        repo.finish_stage = AsyncMock(side_effect=finish)
+        repo.saved_result = AsyncMock(side_effect=lambda *args: saved['brief'])
+        available = {'receipt': None}
+        async def generate(value, brief, remaining):
+            self.assertEqual(brief, saved['brief'])
+            events.append('image-generation')
+            available['receipt'] = deepcopy(receipt)
+            return StageResult(value.binding, 'image', value.operation_id, {'accepted': True})
+        async def receive(actual_binding, actual_artifact, body, remaining):
+            self.assertIsNotNone(available['receipt'])
+            events.append('sns-receipt')
+            bound = receipt_bound_sns(actual_binding, actual_artifact, body, post_case['request']['engine'],
+                available['receipt'], owner_sha256='a'*64, limits=LIMITS)
+            self.assertIs(type(bound), ReceiptBoundSNS)
+            return bound
+        bridge = V6ImageBridge(AsyncMock(side_effect=generate), AsyncMock(), AsyncMock(), AsyncMock(),
+            AsyncMock(return_value=(source.photo_bytes, 'image/png')), AsyncMock(side_effect=receive), generation_ready=True)
+        worker = await assemble_verified_worker(repo, self.http, AsyncMock(return_value=credential()),
+            AsyncMock(return_value=source), AsyncMock(return_value=prepared), bridge, AsyncMock(),
+            limits=LIMITS, remaining=1, **intake_manifest())
+        original_verifier = worker.producer.llm.contracts.verify_image
+        self.assertIsNone(available['receipt'])
+        self.assertTrue(worker.producer.require_receipt)
+        self.response = httpx.Response(200, json=brief_case['response'])
+        self.assertTrue(await worker.run_once())
+        self.assertTrue(await worker.run_once())
+        self.response = httpx.Response(200, json=post_case['response'])
+        self.assertTrue(await worker.run_once())
+        self.assertFalse(await worker.run_once())
+        self.assertEqual(events, ['saved-brief', 'image-generation', 'saved-image', 'sns-receipt', 'saved-post'])
+        self.assertEqual([r.url.path for r in self.requests], ['/health', '/brief', '/post'])
+        payload = json.loads(self.requests[-1].content)
+        self.assertEqual(base64.b64decode(payload['image']['data'], validate=True), source.photo_bytes)
+        self.assertEqual(payload['brief'], saved['brief'].response['brief'])
+        self.assertEqual(saved['post'].artifact_sha256, artifact.sha256)
+        self.assertEqual(saved['post'].sns_binding, binding)
+        self.assertEqual(saved['post'].response, post_case['response'])
+        self.assertIs(worker.producer.llm.contracts.verify_image, original_verifier)
+        bridge.submit.assert_awaited_once()
+        bridge.sns_image.assert_awaited_once()
+
+    async def test_verified_post_requires_receipt_bound_result_without_reusing_unbound_callback(self):
+        worker, repo, bridge, _, _, value, saved, source = self.recovery_worker()
+        binding, _, artifact, _ = material()
+        value = replace(value, stage='post', post_image=(binding, artifact))
+        repo.claim_stage.return_value = value
+        worker.producer.require_receipt = True
+        bridge.fetch.return_value = source.photo_bytes, 'image/png'
+        from app.services.llm_ad_stages import SNSPostImage
+        bridge.sns_image.return_value = SNSPostImage(binding, artifact, source.photo_bytes,
+            {'sns_copy': 'copy', 'sns_concept': 'concept'})
+        self.assertTrue(await worker.run_once())
+        repo.hold_stage.assert_awaited_once_with(value, None)
+        repo.stage_uncertain.assert_not_awaited()
+        self.assertEqual(self.requests, [])
+
     async def test_health_is_one_readonly_get_and_does_not_request_model_credentials(self):
         self.assertTrue(await check_llm_contracts(self.http, 1))
         self.assertEqual([(r.method, r.url.path) for r in self.requests], [('GET', '/health')])
@@ -312,17 +419,14 @@ class V6PackageAndHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.response['meta'], post['response']['meta'])
 
     async def test_verified_assembly_requires_approved_single_job_and_never_claims(self):
-        binding, source, artifact, receipt = material()
-        _, verify = receipt_bound_sns(binding, artifact, source.photo_bytes,
-            {'sns_copy': 'Engine copy', 'sns_concept': 'Engine scene'}, receipt,
-            owner_sha256='a'*64, limits=LIMITS)
+        binding, source, _, _ = material()
         pool = AsyncMock()
         repository = V6ExecutionRepository(pool, target_binding=binding.revision_binding())
         bridge = V6ImageBridge(*(AsyncMock() for _ in range(6)), generation_ready=False)
         async def assemble(repo, image):
             return await assemble_verified_worker(repo, self.http, AsyncMock(return_value=credential()),
                 AsyncMock(return_value=source), AsyncMock(return_value=prepare_input(source.record['input_snapshot'])),
-                image, AsyncMock(), limits=LIMITS, verify_image=verify, remaining=1, **intake_manifest())
+                image, AsyncMock(), limits=LIMITS, remaining=1, **intake_manifest())
         with self.assertRaises(ExecutionError):
             await assemble(repository, bridge)
         with self.assertRaises(ExecutionError):
@@ -342,7 +446,7 @@ class V6PackageAndHTTPTests(unittest.IsolatedAsyncioTestCase):
         bridge = V6ImageBridge(*(AsyncMock() for _ in range(6)), generation_ready=True)
         with self.assertRaises(ExecutionError):
             await assemble_verified_worker(repository, self.http, AsyncMock(), AsyncMock(), AsyncMock(),
-                bridge, AsyncMock(), limits=LIMITS, verify_image=lambda *a: True, remaining=1, **intake_manifest())
+                bridge, AsyncMock(), limits=LIMITS, remaining=1, **intake_manifest())
         pool.acquire.assert_not_called()
 
     def test_exact_intake_module_pins_pass_but_line_normalization_cannot_bypass_them(self):
@@ -361,7 +465,7 @@ class V6PackageAndHTTPTests(unittest.IsolatedAsyncioTestCase):
         bridge = V6ImageBridge(*(AsyncMock() for _ in range(6)), generation_ready=True)
         with self.assertRaises(ExecutionError) as caught:
             await assemble_verified_worker(repository, self.http, AsyncMock(), AsyncMock(), AsyncMock(),
-                bridge, AsyncMock(), limits=LIMITS, verify_image=lambda *a: True, remaining=1,
+                bridge, AsyncMock(), limits=LIMITS, remaining=1,
                 **intake_manifest(normalize_lines=True))
         self.assertEqual(caught.exception.code, 'IMAGE_LLM_MODULE_PIN_MISMATCH')
         self.assertEqual(self.requests, [])
