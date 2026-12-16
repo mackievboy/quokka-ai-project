@@ -176,6 +176,59 @@ unknown은 그대로 유지한다. 실제 제한 DB 회귀는 잘못된 Brief를
 없이 held로 보존하고 max_active=1에서 다음 정상 Brief를 실행했으며, 응답 유실은
 unknown으로 실행 용량을 점유해 다음 queued 작업을 막는 것을 확인했다.
 
+## 전달받은 native HTTP 후보 대조
+
+12/16 인계된 x051-v6z6-http-rc1-native-handoff.zip의 SHA-256은
+c5c06a4ceb3c68d90bd38d023944c8f88dcab49b37e29472a3a1a352e5f95531이다.
+내부 release.json 및 파일 체크섬을 대조했다. release의 approval_status는
+isolated-candidate, wire는 local-draft다. 수령·해시 일치와 시험 실행 승인은 별개다.
+
+Backend 전용 V6ImageHTTP를 추가했으며 기존 RC2 factory에는 연결하지 않았다.
+다음 후보 경계를 소비한다.
+
+- 닫힌 상태 preflight: GET /stores/{scope}/readyz
+- 단건 POST 및 같은 ID GET: /stores/{scope}/internal/research/image-operations/v1/jobs/{image_id}
+- 자산 GET: 같은 작업 경로 뒤 /assets/{physical-name}
+- 요청·응답 모두 매장·엔진 버전·엔진 SHA·personal-live·HTTP revision·HTTP SHA 6개 pin 대조
+- 요청 외피는 request와 brief_body_base64 두 필드. 저장된 전체 Brief 바이트를 재직렬화하지 않는다.
+- 성공 응답 no-store, 자산 MIME·길이·ETag·SHA 및 주입된 실제 바이트 검증기 대조
+- 응답 유실·409에 자동 POST 재시도 없음. 상태 GET은 reconcile 자격증명 경계 사용
+
+HTTP 헤더 runtime SHA는
+daceae41e15af672f9360cc83c957b4797e974fd95d5443928886f041f0b4c5f이며,
+결과 본문의 하위 worker SHA는
+475c6e715d8ebb241df6b2004fe07ea65296aaa4c9117879c3b675518f786bf9다.
+둘을 혼용하지 않는다. native_return_v1만 허용하며 파생 프로필은 활성화하지 않았다.
+readiness는 launcher_ready=true와 비재생 모드를 요구한다. generation_ready=false는
+후보 서버의 시작 시 진단값이므로 이것만으로 readiness를 거절하지 않는다. 이 진단값을
+실제 생성 성공이나 비용 승인으로 해석하지 않는다.
+
+후보 서버는 한 서비스 Bearer만 검증한다. 첫 시험은 그 계약을 유지하는 소비 코드를
+준비했다. 별도 GET 자격증명 callback이 서버의 조회 전용 권한을 만들어 주지는 않는다.
+실제 조회 전용 Bearer 분리는 Image/Infra의 별도 지원과 합의가 필요하다.
+
+검증: Backend 651개, ComfyUI Mock 7개 및 pip check 통과. 새 HTTP 회귀 15개 포함.
+Linux 격리 컨테이너(--network none)에서 제공된 serve_http.py와 해당 ZIP의 HTTP wheel
+5개를 임시 경로로 로딩해 scoped readiness, pin 6개, 전체 Brief 전달, 접수 응답 유실 후
+동일 ID 조회, 중복·입력 충돌 거절, 다른 ID 차단, PNG 회수와 실제 디코딩 및 서버 재시작
+후 조회를 대조했다. 엔진·입력 승인·영수증은 합성 대역이며 실제 모델은 호출하지 않았다.
+이 검증으로 실제 Image 생성·intake 검증·공유 DB·R2·Frontend를 검증한 것은 아니다.
+
+최종 워커 조립 전 남은 조건:
+
+- Image 실행본 승인 및 새 intake manifest 원문 확보. release에는 intake SHA
+  dfd508e6f6eaac1780ec7ff214e6e0e71452c898fa0ac4ba883a76dbcbb9003b만 있고,
+  해당 원문과 하위 worker 원문 manifest는 HTTP ZIP에 없다. 공식 wheel 모듈 pin 대조 필요.
+- 저장 Brief·prepared·owner 지문과 native SNS receipt·copy 출처를 검증하는 실제
+  validate_status 및 V6ImageBridge 연결. 현재 모듈은 필수 검증 callback을 요구하는 전송 계층이다.
+- 현재 메뉴·영업정보의 승인된 조회 경로와 business 인쇄값 확정. 기존 executor 권한을
+  임의 확대하거나 동결 입력을 현재값으로 재사용하지 않는다.
+- 새 Backend/Image ID·revision·입력 승인·시험 창 확정 후 DB 전환·제한 로그인 감사,
+  최종 실행 이미지 빌드/digest·객체 키·DB 마감 인계. 현재 준비 이미지 digest로 대체하지 않는다.
+
+이번 변경으로 공유 DB 등록·마감 갱신·VM 배포·접수 개방을 수행하지 않았다.
+일반 API, 기존 RC2 요청 헤더 기본값, 공통 계약 파일 및 다른 pipeline 소스는 유지했다.
+
 ## 근거
 
 - https://github.com/mackievboy/quokka-ai-project/pull/84#issuecomment-7726775238
