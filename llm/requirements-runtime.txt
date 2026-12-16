@@ -1,0 +1,6 @@
+fastapi
+uvicorn[standard]
+openai>=3.60,<4
+regex>=2024.11.6
+httpx2>=2.16,<3
+pydantic>=2.7,<3
