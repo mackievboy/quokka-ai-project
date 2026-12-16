@@ -463,6 +463,13 @@ class InMemoryOwnerRegistrationStore:
                 now = self.clock()
                 if proof.expires_at <= now:
                     raise OwnerRegistrationError("VERIFICATION_REF_EXPIRED")
+                _, accepted_versions = normalize_hmac_key_policy(
+                    self.active_hmac_key_version, self.transition_hmac_key_versions
+                )
+                proof_versions = (proof.primary_hmac.key_version,
+                                  proof.secondary_hmac.key_version if proof.secondary_hmac else None)
+                if accepted_versions and accepted_versions.isdisjoint(proof_versions):
+                    raise OwnerRegistrationError("VERIFICATION_REF_INVALID")
 
                 # 3. Registration runtime does NOT query businesses/HMACs; duplicate detection
                 #    happens exclusively inside the isolated reviewer role during review/approval.

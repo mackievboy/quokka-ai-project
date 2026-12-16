@@ -6,6 +6,7 @@ Never loads .env, contacts Supabase/NTS, or modifies shared/production databases
 """
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import ssl
 import sys
@@ -26,6 +27,7 @@ from app.security.business_crypto import (
     BusinessCryptoBundle,
     BusinessNumberCipher,
     BusinessNumberHmac,
+    hash_verification_ref,
 )
 from app.security.jwt import JwtVerifier
 from app.services.ad_jobs import OwnerRuntime
@@ -60,6 +62,45 @@ async def denied_rw(connection, sql: str, *args, error_type=asyncpg.PostgresErro
     except error_type:
         return
     raise AssertionError("Forbidden write operation succeeded")
+
+
+async def approve_during_detail_read(database, actor, application_id, approve):
+    item_read = asyncio.Event()
+    approval_committed = asyncio.Event()
+
+    class PausedConnection:
+        def __init__(self, connection):
+            self.connection = connection
+
+        async def fetchrow(self, sql, *args):
+            row = await self.connection.fetchrow(sql, *args)
+            item_read.set()
+            await approval_committed.wait()
+            return row
+
+        async def fetch(self, sql, *args):
+            return await self.connection.fetch(sql, *args)
+
+    class PausedDatabase:
+        @asynccontextmanager
+        async def transaction(self, user, **kwargs):
+            async with database.transaction(user, **kwargs) as connection:
+                yield PausedConnection(connection)
+
+    repo = SQLOwnerRegistrationRepository(PausedDatabase(), active_hmac_key_version="hmac-v2")
+    async with asyncio.TaskGroup() as tasks:
+        detail = tasks.create_task(repo.get_application_detail(actor, application_id))
+        await asyncio.wait_for(item_read.wait(), timeout=3)
+        try:
+            approved = await approve()
+        finally:
+            approval_committed.set()
+    item, events = detail.result()
+    assert item.status == "submitted" and item.version == 0
+    assert [(event.version, event.action) for event in events] == [(0, "submitted")]
+    current, events = await repo.get_application_detail(actor, application_id)
+    assert current.status == "approved" and current.version == 1 and events[-1].action == "approved"
+    return approved
 
 
 async def run(port: int, password: str, certificate):
@@ -121,6 +162,7 @@ async def run(port: int, password: str, certificate):
                     "public.business_verification_proofs",
                     "public.owner_applications",
                     "public.owner_application_events",
+                    "public.owner_store_membership_revocations",
                 ):
                     await owner_ad_checks.denied(conn, f"SELECT count(*) FROM {restricted_table}")
         # Verify public/image reader roles remain completely isolated from new tables.
@@ -136,7 +178,10 @@ async def run(port: int, password: str, certificate):
 
         # 4. Issue proof (v1) + concurrent verification_ref consumption + idempotent replay + cross-user isolation.
         verif_store = SQLVerificationProofStore(ScopedRoleDatabase(verif_pool, "quokka_verification_api_login"))
-        reg_repo = SQLOwnerRegistrationRepository(ScopedRoleDatabase(reg_pool, "quokka_owner_registration_api_login"))
+        reg_db = ScopedRoleDatabase(reg_pool, "quokka_owner_registration_api_login")
+        reg_repo = SQLOwnerRegistrationRepository(
+            reg_db, active_hmac_key_version="hmac-v2", transition_hmac_key_versions=("hmac-v1",)
+        )
         # Final check 2: SQLOwnerReviewRepository MUST fail closed on missing or malformed active_hmac_key_version.
         rev_db = ScopedRoleDatabase(rev_pool, "quokka_owner_reviewer_login")
         for bad_ver in (None, "", "   ", "hmac v2", "v" * 33):
@@ -329,10 +374,28 @@ async def run(port: int, password: str, certificate):
         # 6B. P1: Delayed approval of unreviewed v1-only proof AFTER hmac-v1 retirement!
         #     `idem_app` was submitted earlier with v1-only proof (not yet reviewed).
         #     Retire hmac-v1 from business_number_hmacs and enforce active_hmac_key_version='hmac-v2'.
+        unused_v1_ref, _ = await issuer_v1.issue(USER_A, SYNTHETIC_BN, "active")
+        unused_v1_hash = hash_verification_ref(unused_v1_ref)
+        unused_v1_input = app1_in.model_copy(update={"verification_ref": unused_v1_ref})
         await admin.execute("DELETE FROM public.business_number_hmacs WHERE hmac_key_version = 'hmac-v1'")
+        reg_repo_v2 = SQLOwnerRegistrationRepository(reg_db, active_hmac_key_version="hmac-v2")
         rev_repo_v2 = SQLOwnerReviewRepository(
             ScopedRoleDatabase(rev_pool, "quokka_owner_reviewer_login"),
             active_hmac_key_version="hmac-v2",
+        )
+        try:
+            await reg_repo_v2.submit_application(USER_A, "pg-late-v1-proof-001", unused_v1_input)
+            raise AssertionError("A retired proof should not create an application")
+        except OwnerRegistrationError as err:
+            assert err.code == "VERIFICATION_REF_INVALID"
+        assert await admin.fetchval(
+            "SELECT consumed_at IS NULL FROM public.business_verification_proofs WHERE ref_hash = $1",
+            unused_v1_hash,
+        )
+        assert not await admin.fetchval(
+            "SELECT EXISTS(SELECT 1 FROM public.owner_applications WHERE applicant_user_id = $1 AND idempotency_key = $2)",
+            USER_A,
+            "pg-late-v1-proof-001",
         )
         # Check unreviewed-proof backfill gate detects idem_app's unbackfilled v1 proof (> 0).
         unbackfilled_before = await admin.fetchval(
@@ -362,6 +425,20 @@ async def run(port: int, password: str, certificate):
         v2_digest = crypto_v2.hmac_lookup.digest_for_version(SYNTHETIC_BN, "hmac-v2").digest
         await admin.execute(
             """
+            UPDATE public.business_verification_proofs
+            SET secondary_business_number_hmac = $1, secondary_hmac_key_version = 'hmac-v2'
+            WHERE ref_hash = $2
+            """,
+            v2_digest,
+            unused_v1_hash,
+        )
+        recovered_app, replayed = await reg_repo_v2.submit_application(
+            USER_A, "pg-late-v1-proof-001", unused_v1_input
+        )
+        assert recovered_app.status == "submitted" and not replayed
+        print("PASS: retired unused proof is rejected before consumption and can be submitted after backfill", flush=True)
+        await admin.execute(
+            """
             UPDATE public.business_verification_proofs p
             SET secondary_business_number_hmac = $1, secondary_hmac_key_version = 'hmac-v2'
             FROM public.owner_applications a
@@ -382,11 +459,17 @@ async def run(port: int, password: str, certificate):
         )
         assert unbackfilled_after == 0
         # Now delayed approval succeeds AFTER hmac-v1 retirement and links to the SINGLE existing business!
-        r3 = await rev_repo_v2.approve_application(
-            REVIEWER,
+        r3 = await approve_during_detail_read(
+            reg_db,
+            USER_A,
             UUID(idem_app.id),
-            OwnerReviewDecisionInput(decision_idempotency_key="pg-delayed-v1-app1", owner_identity_verified=True),
+            lambda: rev_repo_v2.approve_application(
+                REVIEWER,
+                UUID(idem_app.id),
+                OwnerReviewDecisionInput(decision_idempotency_key="pg-delayed-v1-app1", owner_identity_verified=True),
+            ),
         )
+        print("PASS: approval between detail reads keeps the item and events on the same snapshot", flush=True)
         assert r3.business_id == r1.business_id
         assert r3.store_id not in {r1.store_id, r2.store_id}
         assert await admin.fetchval("SELECT count(*) FROM public.businesses") == 1
@@ -660,13 +743,56 @@ async def run(port: int, password: str, certificate):
             await jwks_http.aclose()
         print("PASS: revocation immediately blocks JWT, blocks direct-SQL resurrection, and approval replay reports inactive without resurrection", flush=True)
 
+        # 8B. Legacy memberships have no application event stream. Audit failure must roll back the revocation.
+        legacy_store = owner_ad_checks.STORE
+        try:
+            await rev_repo.revoke_store_membership(REVIEWER, legacy_store, USER_A, safe_reason_code="invalid")
+            raise AssertionError("A failed audit insert should roll back the revocation")
+        except OwnerRegistrationError as err:
+            assert err.code == "SERVICE_UNAVAILABLE"
+        assert await admin.fetchval(
+            "SELECT revoked_at IS NULL FROM public.store_memberships WHERE store_id = $1 AND user_id = $2",
+            legacy_store,
+            USER_A,
+        )
+        assert await rev_repo.revoke_store_membership(REVIEWER, legacy_store, USER_A, request_id="pg-legacy-revoke")
+        assert not await rev_repo.revoke_store_membership(REVIEWER, legacy_store, USER_A)
+        audit = await admin.fetchrow(
+            """
+            SELECT a.reviewer_id, a.safe_reason_code, a.request_id, a.revoked_at = m.revoked_at AS matches_revocation
+            FROM public.owner_store_membership_revocations a
+            JOIN public.store_memberships m USING (store_id, user_id)
+            WHERE a.store_id = $1 AND a.user_id = $2
+            """,
+            legacy_store,
+            USER_A,
+        )
+        assert dict(audit) == dict(
+            reviewer_id=REVIEWER,
+            safe_reason_code="ACCESS_REVOKED",
+            request_id="pg-legacy-revoke",
+            matches_revocation=True,
+        )
+        assert await admin.fetchval(
+            "SELECT count(*) FROM public.owner_store_membership_revocations WHERE store_id = $1 AND user_id = $2",
+            legacy_store,
+            USER_A,
+        ) == 1
+        async with rev_pool.acquire() as conn:
+            async with conn.transaction(readonly=True):
+                await owner_ad_checks.denied(conn, "SELECT * FROM public.owner_store_membership_revocations")
+        print("PASS: legacy membership revocation is audited once and audit failure rolls back", flush=True)
+
         # 9. Single-connection pool reuse isolates USER_A and USER_B transaction-local quokka.user_id cleanly!
         single_reg_pool = await asyncpg.create_pool(user="quokka_owner_registration_api_login", min_size=1, max_size=1, **options)
         pools.append(single_reg_pool)
-        single_reg_repo = SQLOwnerRegistrationRepository(ScopedRoleDatabase(single_reg_pool, "quokka_owner_registration_api_login"))
+        single_reg_repo = SQLOwnerRegistrationRepository(
+            ScopedRoleDatabase(single_reg_pool, "quokka_owner_registration_api_login"),
+            active_hmac_key_version="hmac-v2",
+        )
         list_a, _ = await single_reg_repo.list_applications(USER_A)
         list_b, _ = await single_reg_repo.list_applications(USER_B)
-        assert len(list_a) == 4 and all(a.id in {app1.id, app2.id, idem_app.id, app_fc1.id} for a in list_a)
+        assert {a.id for a in list_a} == {app1.id, app2.id, idem_app.id, app_fc1.id, recovered_app.id}
         assert len(list_b) == 2 and all(b.id in {oracle_nonexistent.id, oracle_existing_foreign.id} for b in list_b)
         assert set(a.id for a in list_a).isdisjoint(set(b.id for b in list_b))
         print("PASS: single-connection pool reuse maintains strict transaction-local actor isolation under FORCE RLS", flush=True)

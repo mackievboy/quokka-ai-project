@@ -817,6 +817,32 @@ class OwnerRegistrationEndToEndTests(unittest.IsolatedAsyncioTestCase):
         # Final check 3: Retired hmac-v1 digest MUST NOT be re-persisted into business_number_hmacs after delayed approval!
         self.assertEqual([k for k in self.store.business_hmacs if k[0] == "hmac-v1"], [])
 
+    async def test_retired_proof_is_not_consumed_before_backfill(self):
+        ref, _ = await self.proof_issuer.issue(USER_A, SYNTHETIC_BN, "active")
+        proof = next(iter(self.store.proofs_by_id.values()))
+        self.store.active_hmac_key_version = "hmac-v2"
+        headers = {**self._auth_header(), "idempotency-key": "retired-unused-proof-01"}
+        payload = {
+            "verification_ref": ref,
+            "store_name": "합성 테스트 매장",
+            "category_code": "snack",
+            "operating_area": "서울광장",
+        }
+
+        rejected = await self.client.post("/owner/applications", headers=headers, json=payload)
+        self.assertEqual(rejected.status_code, 422)
+        self.assertEqual(rejected.json()["error"]["code"], "VERIFICATION_REF_INVALID")
+        self.assertIsNone(self.store.proofs_by_id[proof.id].consumed_at)
+        self.assertEqual(len(self.store.applications), 0)
+
+        hmac_v2 = BusinessNumberHmac("hmac-v2", {"hmac-v2": HMAC_V2})
+        await self.store.backfill_proof_secondary_hmac(
+            proof.id, hmac_v2.digest_for_version(SYNTHETIC_BN, "hmac-v2")
+        )
+        accepted = await self.client.post("/owner/applications", headers=headers, json=payload)
+        self.assertEqual(accepted.status_code, 202)
+        self.assertIsNotNone(self.store.proofs_by_id[proof.id].consumed_at)
+
     async def test_final_check2_active_hmac_key_version_fail_closed_on_runtime_activation(self):
         # Missing or invalid active_hmac_key_version MUST fail closed when activating OwnerReviewService or SQLOwnerReviewRepository!
         unconfigured_store = InMemoryOwnerRegistrationStore(clock=self.clock)

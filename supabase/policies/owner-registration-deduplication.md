@@ -15,6 +15,8 @@
 - `PUBLIC`, `anon`, `authenticated`, `service_role`에는 모든 신규 테이블 및 함수 권한을 명시적으로 `REVOKE`한다.
 - 모든 신규 테이블에 `ENABLE ROW LEVEL SECURITY` + `FORCE ROW LEVEL SECURITY`를 적용한다.
 - 기존 `quokka_owner_api` 및 `quokka_public_read` 역할에는 사업자번호 암호문·HMAC·신청 증빙 접근 권한을 부여하지 않는다.
+- 신청 접수 역할은 본인 증빙의 키 버전 이름을 읽어 소비 전 허용 여부를 확인한다. HMAC 다이제스트 및 암호문 접근은 계속 차단한다.
+- 매장 권한 회수 감사 테이블 `owner_store_membership_revocations`에는 심사 역할의 제한된 INSERT만 허용한다. RLS는 현재 심사자와 실제 회수된 매장·사용자·시각이 일치하는지 확인한다.
 
 ## 2. 원자성·불변성 트리거
 
@@ -32,6 +34,7 @@
 5. 심사자 신뢰 경계 (DB 강제 vs 신뢰된 심사자 서비스):
    - **DB 계층 강제**: 증빙↔사업자 HMAC 일치, 사업자↔매장 활성 연결, `existing_store_access`의 `target_store_id` 일치, `reviewer_store_memberships_insert`/`reviewer_business_memberships_insert`의 승인 신청 존재 및 비자가(`user_id <> quokka_actor_id()`) 검증, `UPDATE` 회수 전용(`USING (revoked_at IS NULL) WITH CHECK (revoked_at IS NOT NULL)`), 커밋 시 감사 이력 필수.
    - **신뢰된 심사자 서비스 전용**: 관리자 신원·권한 검증 및 `quokka.user_id` 설정, 실제 사업주 확인(`owner_identity_verified`), `active_hmac_key_version` Fail-Closed 검증 및 폐기 키 버전 `business_number_hmacs` 재저장 차단. 따라서 `quokka_owner_reviewer_login`은 신뢰된 심사자 서비스 외 직접 SQL 노출을 금지한다.
+   - 심사자 서비스는 신청 연결이 없는 기존 매장 권한도 회수와 감사 INSERT를 한 트랜잭션에 묶는다. 신청과 연결된 권한은 점주용 신청 이력에도 회수를 기록한다.
 
 ## 3. 롤백 및 적용 전 검증 절차
 

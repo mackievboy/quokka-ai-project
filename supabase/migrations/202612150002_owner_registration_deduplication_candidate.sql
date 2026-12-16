@@ -151,9 +151,21 @@ CREATE TABLE public.owner_application_events (
     PRIMARY KEY (application_id, version)
 );
 
+-- A store membership can predate owner applications. Keep its audit independent of them.
+CREATE TABLE public.owner_store_membership_revocations (
+    store_id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    reviewer_id uuid NOT NULL,
+    revoked_at timestamptz NOT NULL,
+    safe_reason_code varchar(64) NOT NULL CHECK (safe_reason_code ~ '^[A-Z0-9_]{1,64}$'),
+    request_id varchar(128) CHECK (request_id IS NULL OR request_id ~ '^[A-Za-z0-9._:-]{1,128}$'),
+    PRIMARY KEY (store_id, user_id, revoked_at)
+);
+
 -- Strict revoke & FORCE RLS on all new tables.
 REVOKE ALL ON public.businesses, public.business_number_hmacs, public.business_verification_proofs,
-    public.business_stores, public.business_memberships, public.owner_applications, public.owner_application_events
+    public.business_stores, public.business_memberships, public.owner_applications, public.owner_application_events,
+    public.owner_store_membership_revocations
     FROM PUBLIC, anon, authenticated, service_role, quokka_public_read, quokka_owner_api, quokka_ad_job_worker;
 
 ALTER TABLE public.businesses ENABLE ROW LEVEL SECURITY;
@@ -170,6 +182,8 @@ ALTER TABLE public.owner_applications ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.owner_applications FORCE ROW LEVEL SECURITY;
 ALTER TABLE public.owner_application_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.owner_application_events FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.owner_store_membership_revocations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.owner_store_membership_revocations FORCE ROW LEVEL SECURITY;
 
 -- RLS Policies: Verification runtime (actor-scoped proofs only).
 CREATE POLICY verification_proofs_insert ON public.business_verification_proofs
@@ -302,6 +316,17 @@ CREATE POLICY reviewer_store_memberships_update ON public.store_memberships
     FOR UPDATE TO quokka_owner_reviewer
     USING (revoked_at IS NULL)
     WITH CHECK (revoked_at IS NOT NULL);
+CREATE POLICY reviewer_store_membership_revocations_insert ON public.owner_store_membership_revocations
+    FOR INSERT TO quokka_owner_reviewer
+    WITH CHECK (
+        reviewer_id = public.quokka_actor_id()
+        AND EXISTS (
+            SELECT 1 FROM public.store_memberships m
+            WHERE m.store_id = owner_store_membership_revocations.store_id
+              AND m.user_id = owner_store_membership_revocations.user_id
+              AND m.revoked_at = owner_store_membership_revocations.revoked_at
+        )
+    );
 
 -- Explicit standalone column-level least-privilege grants (never combine privilege types with one column list).
 GRANT INSERT (id, ref_hash, user_id, purpose, idempotency_key, request_hash,
@@ -314,7 +339,7 @@ GRANT SELECT (id, user_id, purpose, idempotency_key, request_hash, verified_stat
 
 -- Registration API CANNOT read business_number_ciphertext, business_number_hmac, businesses, or business_number_hmacs!
 GRANT SELECT (id, ref_hash, user_id, purpose, masked_business_number, verified_state, verified_at, expires_at,
-              consumed_at, consumed_by_application_id)
+              consumed_at, consumed_by_application_id, hmac_key_version, secondary_hmac_key_version)
     ON public.business_verification_proofs TO quokka_owner_registration_api;
 GRANT UPDATE (consumed_at, consumed_by_application_id)
     ON public.business_verification_proofs TO quokka_owner_registration_api;
@@ -370,6 +395,8 @@ GRANT INSERT (store_id, user_id)
     ON public.store_memberships TO quokka_owner_reviewer;
 GRANT UPDATE (revoked_at)
     ON public.store_memberships TO quokka_owner_reviewer;
+GRANT INSERT (store_id, user_id, reviewer_id, revoked_at, safe_reason_code, request_id)
+    ON public.owner_store_membership_revocations TO quokka_owner_reviewer;
 GRANT SELECT (id, applicant_user_id, verification_proof_id, idempotency_key, request_hash, application_type,
               target_store_id, business_id, duplicate_business_detected, requested_store_name, requested_category_code,
               requested_operating_area, requested_description, masked_business_number, status, version, safe_reason_code,
