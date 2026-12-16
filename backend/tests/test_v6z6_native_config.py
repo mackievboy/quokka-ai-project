@@ -219,3 +219,136 @@ class NativeConfigTests(unittest.IsolatedAsyncioTestCase):
             audit.assert_awaited_once_with(current, self.profile['current_read_login'])
             self.assertEqual(close_db.await_count, 2)
             self.assertEqual(assemble.await_count, 1)
+
+    async def test_brief_only_operations_isolate_image_readyz_and_preserve_approval_gates(self):
+        # Set allow_purchased_credits=False to prove brief-only ops never require Image cost approval,
+        # while Image-touching ops remain strictly fail-closed.
+        no_credit_approval = json.loads(Path(self.profile['approval_file']).read_text(encoding='utf-8'))
+        no_credit_approval['allow_purchased_credits'] = False
+        save(self.root, 'approval.json', no_credit_approval)
+
+        runtime = NativeRuntime(self.path)
+        runtime.source = AsyncMock(return_value=self.source)
+        runtime.current = AsyncMock(return_value=prepare_input(self.request['snapshot']))
+        runtime.llm = object()
+        runtime.llm_credentials = AsyncMock(return_value=ServiceCredential(
+            'synthetic-llm-token', datetime.now(timezone.utc) + timedelta(hours=1)))
+        runtime.image = type('Image', (), {'request': AsyncMock(side_effect=AssertionError('Image HTTP must not run'))})()
+        runtime.worker = type('Worker', (), {
+            'run_once': AsyncMock(side_effect=AssertionError('run_once must not run in advance-brief')),
+            'run_brief_once': AsyncMock(side_effect=[True, False]),
+        })()
+        runtime.repository = type('Repository', (), {
+            'enqueue': AsyncMock(return_value=1),
+            'workflow_status': AsyncMock(return_value={'synthetic': 'row'}),
+        })()
+
+        with patch('app.services.v6z6_native_config.check_llm_contracts', new_callable=AsyncMock) as llm_chk:
+            self.assertEqual(await runtime.operate('preflight-brief'), 'ready_brief')
+            llm_chk.assert_awaited_once()
+        runtime.llm_credentials.assert_awaited_once_with('brief', 10)
+        runtime.image.request.assert_not_awaited()
+        self.assertTrue(runtime._require_image_approval)
+
+        # register-brief still requires explicit allow_register=True + registration config
+        with self.assertRaises(ExecutionError):
+            await runtime.operate('register-brief')
+        runtime.profile['registration'] = dict(
+            budgets=dict(total_seconds=900, generation_seconds=300, storage_seconds=120, max_attempts=1),
+            plan=dict(brief_seconds=90, image_submit_seconds=60, post_seconds=200),
+            request_key=str(uuid4()),
+        )
+        with patch('app.services.v6z6_native_config.check_llm_contracts', new_callable=AsyncMock), \
+             patch('app.services.v6z6_native_config.revision_binding', return_value=runtime.binding):
+            self.assertEqual(await runtime.operate('register-brief', allow_register=True), 'registered_brief')
+        self.assertEqual(runtime.repository.enqueue.await_args.kwargs['image_job_id'],
+                         runtime.binding.image_job_id)
+
+        # advance-brief invokes ONLY run_brief_once and restores approval requirement afterward
+        self.assertEqual(await runtime.operate('advance-brief'), 'advanced_brief')
+        self.assertEqual(await runtime.operate('advance-brief'), 'idle')
+        self.assertEqual(runtime.worker.run_brief_once.await_count, 2)
+        runtime.worker.run_once.assert_not_awaited()
+        self.assertTrue(runtime._require_image_approval)
+
+        # Existing full-pipeline operations stay fail-closed without Image cost approval
+        for blocked_op in ('preflight', 'advance', 'reconcile-image'):
+            with self.subTest(op=blocked_op), self.assertRaises(ExecutionError) as err:
+                await runtime.operate(blocked_op)
+            self.assertEqual(err.exception.code, 'V6_IMAGE_APPROVAL_REQUIRED')
+
+    async def test_run_brief_once_claims_brief_atomically_and_never_claims_dispatches(self):
+        from app.services.llm_ad_execution_sql import V6ExecutionRepository
+        from app.services.pipeline import ExecutionWorker
+
+        captured_sql = []
+
+        class FakeConn:
+            def transaction(self, *, isolation='read_committed'): return self
+            async def __aenter__(self): return self
+            async def __aexit__(self, *_): pass
+            async def fetchrow(self, query, *args):
+                if 'ad_execution.control' in query:
+                    return {'paused': False, 'max_active': 4}
+                if 'FROM ad_execution.workflows w' in query:
+                    captured_sql.append(query)
+                    return None
+                return None
+            async def fetchval(self, query, *args):
+                return 0
+            async def execute(self, query, *args):
+                return 'UPDATE 0'
+
+        class FakePool:
+            def acquire(self, *, timeout=None): return FakeConn()
+
+        repo = V6ExecutionRepository(FakePool(), target_binding=self.binding)
+        repo._sweep = AsyncMock()
+        repo._control = AsyncMock(return_value={'paused': False, 'max_active': 4})
+        repo._active = AsyncMock(return_value=0)
+        repo.claim = AsyncMock(side_effect=AssertionError('channel dispatch claim must not run'))
+
+        worker = ExecutionWorker(repo, object(), object())
+        with patch('app.services.ad_execution_sql.audit_executor', new_callable=AsyncMock):
+            self.assertFalse(await worker.run_brief_once())
+        repo.claim.assert_not_awaited()
+        self.assertEqual(len(captured_sql), 1)
+        self.assertIn("AND w.stage IN ('brief')", captured_sql[0])
+        self.assertIn('FOR UPDATE OF w SKIP LOCKED', captured_sql[0])
+
+        # Reject invalid stage filter values fail-closed before DB access
+        for bad in ((), ('unknown',), ('brief', 'drop')):
+            with self.subTest(bad=bad), self.assertRaises(ExecutionError) as err:
+                await repo.claim_stage(allowed_stages=bad)
+            self.assertEqual(err.exception.code, 'INVALID_STAGE')
+
+        # Defense-in-depth: refuse non-brief lease if a repository ever returned one
+        bad_lease = type('Lease', (), {'stage': 'image'})()
+        repo.claim_stage = AsyncMock(return_value=bad_lease)
+        with self.assertRaises(ExecutionError) as err:
+            await worker.run_brief_once()
+        self.assertEqual(err.exception.code, 'INVALID_STAGE')
+
+    def test_cli_runner_accepts_brief_operations_and_gates_allow_register(self):
+        from scripts.run_v6z6_native_once import main as cli_main
+
+        with patch('scripts.run_v6z6_native_once.run_operation',
+                   new_callable=AsyncMock, return_value='ready_brief') as run_op:
+            rc = cli_main(['--factory', 'app.services.v6z6_native_config:create_runtime', 'preflight-brief'])
+            self.assertEqual(rc, 0)
+            run_op.assert_awaited_once_with(
+                'app.services.v6z6_native_config:create_runtime',
+                'preflight-brief', dispatch_id=None, allow_register=False)
+
+        with patch('scripts.run_v6z6_native_once.run_operation',
+                   new_callable=AsyncMock, return_value='registered_brief') as run_op:
+            rc = cli_main(['--factory', 'app.services.v6z6_native_config:create_runtime',
+                           '--allow-register', 'register-brief'])
+            self.assertEqual(rc, 0)
+            run_op.assert_awaited_once_with(
+                'app.services.v6z6_native_config:create_runtime',
+                'register-brief', dispatch_id=None, allow_register=True)
+
+        with self.assertRaises(SystemExit):
+            cli_main(['--factory', 'app.services.v6z6_native_config:create_runtime',
+                      '--allow-register', 'advance-brief'])

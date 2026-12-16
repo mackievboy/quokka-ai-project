@@ -287,10 +287,16 @@ class ExecutionRepository:
             json.loads(row['prepared_input']),json.loads(row['brief_response']) if row['brief_response'] else None,
             post_image,row['image_parent_job_id'])
 
-    async def claim_stage(self, *, trial_binding=None):
+    async def claim_stage(self, *, trial_binding=None, allowed_stages=None):
         trial_filter, args = _job_filter(trial_binding, 'w')
         trial_filter += self._format_filter()
-        if trial_binding is not None and self.llm_format == 'legacy':
+        if allowed_stages is not None:
+            stages = tuple(allowed_stages)
+            if not stages or any(stage not in ('brief', 'image', 'post') for stage in stages):
+                raise ExecutionError('INVALID_STAGE')
+            quoted = ','.join(f"'{stage}'" for stage in stages)
+            trial_filter += f" AND w.stage IN ({quoted})"
+        elif trial_binding is not None and self.llm_format == 'legacy':
             trial_filter += " AND w.stage IN ('brief','image')"
         async with self.transaction() as c:
             control=await self._control(c)

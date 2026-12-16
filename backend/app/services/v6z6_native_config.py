@@ -216,6 +216,8 @@ class NativeRuntime:
         if self.current_settings.user == self.executor_settings.user:
             raise ExecutionError('V6_DATABASE_ROLE_REJECTED')
         self.worker = self.repository = None
+        self.llm_credentials = None
+        self._require_image_approval = True
         self.stack = None
 
     def approval(self):
@@ -238,7 +240,6 @@ class NativeRuntime:
         stack = AsyncExitStack()
         self.stack = stack
         try:
-            self.approval()
             executor = await open_database(self.executor_settings)
             stack.push_async_callback(close_database, executor, self.executor_settings.connect_timeout)
             current_pool = await open_database(self.current_settings)
@@ -284,7 +285,7 @@ class NativeRuntime:
             async def source_reader(binding, *, purpose, remaining):
                 if binding != self.binding or purpose not in ('read', 'generate'):
                     raise ExecutionError('SOURCE_BINDING_REJECTED')
-                if purpose == 'generate':
+                if purpose == 'generate' and self._require_image_approval:
                     self.approval()
                 async with self.repository.transaction() as connection:
                     row = await connection.fetchrow(
@@ -334,6 +335,7 @@ class NativeRuntime:
                 return project_business(current)
 
             self.source = source_reader
+            self.llm_credentials = llm_credentials
             self.image_credentials = image_credentials
             self.worker = await assemble_native_worker(self.repository, self.llm, llm_credentials,
                 self.image, self.route, image_credentials, source_reader, self.current,
@@ -347,6 +349,22 @@ class NativeRuntime:
 
     async def __aexit__(self, exc_type, exc, tb):
         await self.stack.__aexit__(exc_type, exc, tb)
+
+    async def preflight_brief(self):
+        """No admission or model POST: verify DB/input/business/LLM without Image readyz or cost approval."""
+        previous = self._require_image_approval
+        self._require_image_approval = False
+        try:
+            guarded = V6SourceResolver(self.binding, self.source, self.current, self.limits)
+            await guarded(self.binding, purpose='generate', remaining=10)
+            current = await self.current(self.binding, purpose='generate', remaining=10)
+            checked_business(self.request, current, project_business(current))
+            await check_llm_contracts(self.llm, 10)
+            if self.llm_credentials is not None:
+                await self.llm_credentials('brief', 10)
+            return 'ready_brief'
+        finally:
+            self._require_image_approval = previous
 
     async def preflight(self):
         """No admission or model POST: verify input and closed Image readyz."""
@@ -377,33 +395,50 @@ class NativeRuntime:
             raise ExecutionError('IMAGE_NOT_READY')
         return 'ready_closed'
 
+    async def _register(self, *, allow_register=False, brief_only=False):
+        if allow_register is not True or type(self.profile['registration']) is not dict:
+            raise ExecutionError('V6_REGISTER_NOT_APPROVED')
+        if brief_only:
+            await self.preflight_brief()
+        else:
+            await self.preflight()
+        registration = self.profile['registration']
+        if set(registration) != {'budgets', 'plan', 'request_key'}:
+            raise ExecutionError('V6_REGISTER_NOT_APPROVED')
+        budgets = Budgets(**registration['budgets'])
+        plan = WorkflowPlan(self.binding.engine, **registration['plan'])
+        if budgets.max_attempts != 1:
+            raise ExecutionError('V6_REGISTER_NOT_APPROVED')
+        revision = await self.repository.enqueue(self.binding.store_id, self.binding.job_id,
+            self.binding.source_asset_id, self.binding.source_sha256, budgets,
+            UUID(registration['request_key']), plan=plan, image_job_id=self.binding.image_job_id)
+        if revision != self.binding.revision:
+            raise ExecutionError('V6_REGISTER_BINDING_REJECTED')
+        row = await self.repository.workflow_status(self.binding.job_id, revision)
+        if row is None or revision_binding(row) != self.binding:
+            raise ExecutionError('V6_REGISTER_BINDING_REJECTED')
+        return 'registered_brief' if brief_only else 'registered'
+
     async def operate(self, operation, *, dispatch_id=None, allow_register=False):
         if self.worker is None or self.repository is None:
             raise ExecutionError('V6_NATIVE_FACTORY_NOT_APPROVED')
+        if dispatch_id is not None and operation != 'reconcile-channel':
+            raise ExecutionError('V6_NATIVE_OPERATION_REJECTED')
+        if operation == 'preflight-brief':
+            return await self.preflight_brief()
+        if operation == 'register-brief':
+            return await self._register(allow_register=allow_register, brief_only=True)
+        if operation == 'advance-brief':
+            previous = self._require_image_approval
+            self._require_image_approval = False
+            try:
+                return 'advanced_brief' if await self.worker.run_brief_once() else 'idle'
+            finally:
+                self._require_image_approval = previous
         if operation == 'preflight':
             return await self.preflight()
         if operation == 'register':
-            if allow_register is not True or type(self.profile['registration']) is not dict:
-                raise ExecutionError('V6_REGISTER_NOT_APPROVED')
-            await self.preflight()
-            registration = self.profile['registration']
-            if set(registration) != {'budgets', 'plan', 'request_key'}:
-                raise ExecutionError('V6_REGISTER_NOT_APPROVED')
-            budgets = Budgets(**registration['budgets'])
-            plan = WorkflowPlan(self.binding.engine, **registration['plan'])
-            if budgets.max_attempts != 1:
-                raise ExecutionError('V6_REGISTER_NOT_APPROVED')
-            revision = await self.repository.enqueue(self.binding.store_id, self.binding.job_id,
-                self.binding.source_asset_id, self.binding.source_sha256, budgets,
-                UUID(registration['request_key']), plan=plan, image_job_id=self.binding.image_job_id)
-            if revision != self.binding.revision:
-                raise ExecutionError('V6_REGISTER_BINDING_REJECTED')
-            row = await self.repository.workflow_status(self.binding.job_id, revision)
-            if row is None or revision_binding(row) != self.binding:
-                raise ExecutionError('V6_REGISTER_BINDING_REJECTED')
-            return 'registered'
-        if dispatch_id is not None and operation != 'reconcile-channel':
-            raise ExecutionError('V6_NATIVE_OPERATION_REJECTED')
+            return await self._register(allow_register=allow_register, brief_only=False)
         self.approval()
         if operation == 'advance':
             # One run_once call advances at most one stage/dispatch.

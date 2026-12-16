@@ -46,6 +46,16 @@ class ExecutionWorker:
         await self._execute(value, reconcile=False)
         return True
 
+    async def run_brief_once(self):
+        """Atomically claim and execute at most one brief stage; never claim image/post/dispatches."""
+        stage = await self.repository.claim_stage(allowed_stages=('brief',))
+        if stage is None:
+            return False
+        if stage.stage != 'brief':
+            raise ExecutionError('INVALID_STAGE')
+        await self._stage(stage)
+        return True
+
     async def run_image_trial_once(self, approval, frozen_brief):
         """Advance one approved Image trial; never call either LLM endpoint."""
         await self.producer.bind_image_trial(approval)

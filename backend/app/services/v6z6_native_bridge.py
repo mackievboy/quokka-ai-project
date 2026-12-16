@@ -85,8 +85,10 @@ class NativeImageBridge:
                     or type(resolved.expected_attempts) is not dict
                     or resolved.expected_attempts != {'sns': 1, 'landing': 1}):
                 raise ExecutionError('V6_NATIVE_SOURCE_REQUIRED')
-            if brief is None:
-                brief = await self.saved_brief(binding, max(0, end-asyncio.get_running_loop().time()))
+            saved = await self.saved_brief(binding, max(0, end-asyncio.get_running_loop().time()))
+            if brief is not None and saved != brief:
+                raise ExecutionError('V6_NATIVE_BRIEF_REQUIRED')
+            brief = saved
             if (type(brief) is not LLMAdResult or brief.stage != 'brief' or brief.binding != binding
                     or brief.held or type(brief.body) is not bytes
                     or brief.prepared_sha256 != hashlib.sha256(

@@ -51,13 +51,14 @@ def main(argv=None):
                         help='compatibility alias for one advance step')
     parser.add_argument('--allow-register', action='store_true',
                         help='separate explicit gate; private registration settings also required')
-    parser.add_argument('operation', nargs='?', choices=('preflight','register','advance',
+    parser.add_argument('operation', nargs='?', choices=('preflight','preflight-brief',
+                        'register','register-brief','advance','advance-brief',
                         'reconcile-image','reconcile-channel'))
     parser.add_argument('dispatch_id', nargs='?')
     args = parser.parse_args(argv)
     operation = args.operation or ('advance' if args.run_once else None)
     if (operation is None or (args.run_once and args.operation is not None)
-            or (args.allow_register and operation != 'register')
+            or (args.allow_register and operation not in ('register', 'register-brief'))
             or (operation == 'reconcile-channel') != (args.dispatch_id is not None)):
         parser.error('Choose exactly one operation; reconcile-channel needs one dispatch ID')
     try:

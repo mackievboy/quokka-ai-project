@@ -152,9 +152,27 @@ class NativeBridgeTests(unittest.IsolatedAsyncioTestCase):
         value = replace(lease('image'), binding=self.route.binding)
         self.assertEqual((await self.bridge.submit(value, self.brief, 2)).response, {'accepted': True})
         self.assertEqual(sum(request.method == 'POST' for request in self.calls), 1)
+        self.saved_brief.assert_awaited()
         with self.assertRaises(ExecutionError):
             await self.bridge.retry_channel(replace(self.binding, attempt=2), 2)
         self.assertEqual(sum(request.method == 'POST' for request in self.calls), 1)
+
+    async def test_submit_requires_approved_saved_brief_match_before_image_http(self):
+        value = replace(lease('image'), binding=self.route.binding)
+        # Case 1: approval brief_body_sha256 missing or mismatched -> saved_brief raises
+        self.saved_brief.side_effect = ExecutionError('V6_NATIVE_BRIEF_REQUIRED')
+        with self.assertRaises(ExecutionError) as err:
+            await self.bridge.submit(value, self.brief, 2)
+        self.assertEqual(err.exception.code, 'V6_NATIVE_BRIEF_REQUIRED')
+        self.assertEqual(len(self.calls), 0)
+
+        # Case 2: saved brief raw bytes differ from passed brief -> fail closed with 0 Image HTTP calls
+        self.saved_brief.side_effect = None
+        self.saved_brief.return_value = replace(self.brief, body=self.brief.body + b' ')
+        with self.assertRaises(ExecutionError) as err:
+            await self.bridge.submit(value, self.brief, 2)
+        self.assertEqual(err.exception.code, 'V6_NATIVE_BRIEF_REQUIRED')
+        self.assertEqual(len(self.calls), 0)
 
     async def test_business_check_rejects_frozen_current_and_printed_mismatch(self):
         checked_business(self.request, self.prepared, self.business)

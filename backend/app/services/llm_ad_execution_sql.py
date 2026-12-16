@@ -25,8 +25,9 @@ class V6ExecutionRepository(ExecutionRepository):
             raise ExecutionError('INVALID_V6_TRIAL_BINDING')
         return self.target_binding if self.target_binding is not None else requested
 
-    async def claim_stage(self, *, trial_binding=None):
-        return await super().claim_stage(trial_binding=self._scope(trial_binding))
+    async def claim_stage(self, *, trial_binding=None, allowed_stages=None):
+        return await super().claim_stage(trial_binding=self._scope(trial_binding),
+                                         allowed_stages=allowed_stages)
 
     async def claim(self, *, trial_binding=None):
         return await super().claim(trial_binding=self._scope(trial_binding))
