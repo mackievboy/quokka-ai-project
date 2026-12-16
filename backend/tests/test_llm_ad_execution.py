@@ -1,0 +1,169 @@
+"""Versioned durable record and opt-in producer checks; no live services."""
+from copy import deepcopy
+from dataclasses import replace
+from datetime import datetime,timedelta,timezone
+import hashlib
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import httpx
+
+from app.services.ad_execution import Artifact,ExecutionError,StageLease,StageResult,prepare_input
+from app.services.llm_ad_execution_sql import V6ExecutionRepository
+from app.services.llm_ad_producer import V6ImageBridge,V6ExecutionProducer,assemble_worker
+from app.services.llm_ad_results import V6StageResult,encode_result,decode_result
+from app.services.llm_ad_stages import LLMAdStages,LLMAdResult,SNSPostImage
+from app.services.llm_issue_policy import classify_issues
+from app.services.service_http import ServiceHTTP,json_bytes
+from test_llm_ad_stages import BRIEF,POST,FakeRules
+from test_service_adapters import BINDING,FINAL,SNAPSHOT,context,settings,credential
+
+
+def lease(stage='brief'):
+    artifact=Artifact('sns_final','image/png',len(FINAL),hashlib.sha256(FINAL).hexdigest())
+    return StageLease(BINDING.revision_binding(),stage,uuid4(),uuid4(),
+        datetime.now(timezone.utc)+timedelta(seconds=10),prepare_input(SNAPSHOT),None,
+        (BINDING,artifact) if stage=='post' else None)
+
+
+def result(value,response=None,*,passed=True):
+    response=deepcopy((BRIEF if value.stage=='brief' else POST) if response is None else response)
+    return LLMAdResult(value.stage,value.binding,
+        hashlib.sha256(json_bytes(value.prepared_input,32768,sort_keys=True)).hexdigest(),
+        'e'*64,json_bytes(response,65536),classify_issues(value.stage,response,required_checks_passed=passed),
+        value.post_image[0] if value.post_image else None,value.post_image[1].sha256 if value.post_image else None)
+
+
+class V6ResultTests(unittest.TestCase):
+    def test_record_roundtrip_preserves_complete_json_meta_and_private_binding(self):
+        for stage in ('brief','post'):
+            with self.subTest(stage=stage):
+                value=lease(stage); original=result(value)
+                response,record=encode_result(value,V6StageResult(value.operation_id,original))
+                restored=decode_result(value,stage,response,record)
+                self.assertEqual(restored.response,original.response)
+                self.assertEqual(restored.binding,original.binding)
+                self.assertEqual(restored.decision,original.decision)
+                self.assertEqual(restored.sns_binding,original.sns_binding)
+                self.assertNotIn('Synthetic',repr(restored))
+
+    def test_commit_rejects_wrong_operation_binding_input_and_image(self):
+        value=lease('post'); original=result(value)
+        for altered in (replace(original,prepared_sha256='a'*64),
+                replace(original,binding=replace(original.binding,revision=2)),
+                replace(original,artifact_sha256='a'*64),replace(original,sns_binding=replace(BINDING,attempt=2)),
+                replace(original,stage='brief'),replace(original,body=b'not-json')):
+            with self.subTest(altered=altered),self.assertRaises(ExecutionError):
+                encode_result(value,V6StageResult(value.operation_id,altered))
+        with self.assertRaises(ExecutionError):encode_result(value,V6StageResult(uuid4(),original))
+
+    def test_saved_record_rejects_tampering_version_body_or_decision(self):
+        value=lease('post'); original=result(value)
+        response,record=encode_result(value,V6StageResult(value.operation_id,original))
+        for change in ({'contracts_version':'9'}, {'response_sha256':'a'*64},
+                {'prepared_sha256':'a'*64}, {'decision':{'warnings':[['post','FAKE']], 'holds':[], 'required_checks_passed':True}}):
+            with self.subTest(change=change),self.assertRaises(ExecutionError):
+                decode_result(value,'post',response,{**record,**change})
+        with self.assertRaises(ExecutionError):decode_result(value,'post',{**response,'post':'tampered'},record)
+
+    def test_failed_hard_check_is_preserved_even_when_issues_are_empty(self):
+        value=lease('post'); original=result(value,passed=False)
+        response,record=encode_result(value,V6StageResult(value.operation_id,original))
+        restored=decode_result(value,'post',response,record)
+        self.assertTrue(restored.held)
+        self.assertFalse(restored.decision.required_checks_passed)
+        self.assertEqual(restored.response['issues'],[])
+
+    def test_owned_body_survives_jsonb_key_order_and_large_numeric_representation(self):
+        value=lease(); response=deepcopy(BRIEF)
+        response['meta']['future']['large']=1e20
+        original=result(value,response)
+        parsed,record=encode_result(value,V6StageResult(value.operation_id,original))
+        # PostgreSQL JSONB can reorder keys and expand exponent-form numbers.
+        projected={key:parsed[key] for key in reversed(parsed)}
+        projected['meta']['future']['large']=100000000000000000000
+        restored=decode_result(value,'brief',projected,record,body=original.body)
+        self.assertEqual(restored.body,original.body)
+        self.assertIs(type(restored.response['meta']['future']['large']),float)
+
+
+class V6ProducerTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.requests=[]; self.loss=False
+        async def transport(request):
+            self.requests.append(request)
+            if self.loss:raise httpx.ReadTimeout('synthetic-private',request=request)
+            return httpx.Response(200,json=BRIEF if request.url.path=='/brief' else POST)
+        self.http=await self.enterAsyncContext(ServiceHTTP(settings('https://llm.example.invalid'),
+            transport=httpx.MockTransport(transport)))
+        self.adapter=LLMAdStages(self.http,FakeRules().contracts(),credentials=AsyncMock(return_value=credential()))
+        self.repository=V6ExecutionRepository(AsyncMock())
+        self.resolve=AsyncMock(return_value=context())
+        self.bridge=V6ImageBridge(*(AsyncMock() for _ in range(6)),generation_ready=True)
+        self.producer=V6ExecutionProducer(self.adapter,self.repository,self.resolve,self.bridge)
+
+    def test_offline_or_missing_image_bridge_cannot_assemble_live_worker(self):
+        with self.assertRaises(ExecutionError) as caught:
+            assemble_worker(self.repository,self.adapter,self.resolve,replace(self.bridge,generation_ready=False),AsyncMock())
+        self.assertEqual(caught.exception.code,'V6_IMAGE_GENERATION_NOT_READY')
+        self.assertEqual(self.requests,[])
+
+    async def test_brief_calls_real_adapter_and_returns_bound_commit(self):
+        value=lease()
+        commit=await self.producer.brief(value,1)
+        self.assertEqual(commit.operation_id,value.operation_id)
+        response,_=encode_result(value,commit)
+        self.assertEqual(response,BRIEF)
+        self.assertEqual([r.url.path for r in self.requests],['/brief'])
+
+    async def test_scoped_repository_rejects_replacement_binding_before_sql(self):
+        value=lease(); scoped=V6ExecutionRepository(AsyncMock(),target_binding=value.binding)
+        different=replace(value.binding,image_job_id=uuid4())
+        with self.assertRaises(ExecutionError):await scoped.claim_stage(trial_binding=different)
+        with self.assertRaises(ExecutionError):await scoped._locked_stage(AsyncMock(),replace(value,binding=different))
+        scoped.pool.acquire.assert_not_called()
+
+    async def test_changed_business_source_blocks_llm_before_http(self):
+        source=context();source.record['input_snapshot']['session']['place_name']='changed'
+        self.resolve.return_value=source
+        with self.assertRaises(ExecutionError):await self.producer.brief(lease(),1)
+        self.assertEqual(self.requests,[])
+
+    async def test_image_bridge_receives_full_saved_brief_without_legacy_conversion(self):
+        value=lease('image'); saved=result(replace(value,stage='brief'))
+        self.repository.saved_result=AsyncMock(return_value=saved)
+        self.bridge.submit.return_value=StageResult(value.binding,'image',value.operation_id,{'accepted':True})
+        await self.producer.submit_image(value,1)
+        self.bridge.submit.assert_awaited_once_with(value,saved,1)
+        self.assertEqual(self.requests,[])
+
+    async def test_post_rehydrates_brief_uses_verified_engine_and_preserves_meta(self):
+        value=lease('post'); saved=result(replace(value,stage='brief',post_image=None))
+        self.repository.saved_result=AsyncMock(return_value=saved)
+        self.bridge.sns_image.return_value=SNSPostImage(*value.post_image,FINAL,
+            dict(sns_copy='actual engine copy',sns_concept='actual engine concept'))
+        commit=await self.producer.post(value,FINAL,1)
+        response,_=encode_result(value,commit)
+        self.assertEqual(response,POST)
+        self.assertEqual([r.url.path for r in self.requests],['/post'])
+
+    async def test_new_worker_lost_post_reply_is_unknown_without_resubmission(self):
+        value=lease('post'); saved=result(replace(value,stage='brief',post_image=None))
+        self.repository.saved_result=AsyncMock(return_value=saved)
+        self.repository.claim_stage=AsyncMock(side_effect=[value,None])
+        self.repository.claim=AsyncMock(return_value=None)
+        self.repository.authorize_stage=AsyncMock(return_value=True)
+        self.repository.stage_uncertain=AsyncMock()
+        self.repository.finish_stage=AsyncMock()
+        self.bridge.fetch.return_value=(FINAL,'image/png')
+        self.bridge.sns_image.return_value=SNSPostImage(*value.post_image,FINAL,
+            dict(sns_copy='copy',sns_concept='concept'))
+        self.loss=True
+        worker=assemble_worker(self.repository,self.adapter,self.resolve,self.bridge,AsyncMock())
+        with self.assertRaises(ExecutionError):await worker.run_once()
+        self.assertFalse(await worker.run_once())
+        self.repository.stage_uncertain.assert_awaited_once_with(value)
+        self.repository.finish_stage.assert_not_awaited()
+        self.assertEqual([r.url.path for r in self.requests],['/post'])

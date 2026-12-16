@@ -84,6 +84,10 @@ async def audit_executor(connection):
     if any((t['schema_name'],t['table_name'])==runtime_key for t in tables):
         selects[runtime_key]={'job_id','revision','pin_hash','pin'}
         inserts['image_runtime_pins']=selects[runtime_key]
+    llm_key=('ad_execution','llm_stage_results')
+    if any((t['schema_name'],t['table_name'])==llm_key for t in tables):
+        selects[llm_key]={'job_id','revision','stage','operation_id','record','response_body'}
+        inserts['llm_stage_results']=selects[llm_key]
     for c in columns:
         key, name = (c['schema_name'],c['table_name']),c['column_name']
         select = name in selects.get(key,())
@@ -136,6 +140,18 @@ def lease(row):
 
 
 class ExecutionRepository:
+    # Backend-private discriminator in immutable prepared_input, not an AI wire field.
+    llm_format = 'legacy'
+
+    def _format_filter(self, alias='w'):
+        if alias not in ('w','wf') or self.llm_format not in ('legacy','v6z6'):
+            raise ExecutionError('INVALID_EXECUTION_INPUT')
+        return f" AND COALESCE({alias}.prepared_input->>'_backend_llm_format','legacy')='{self.llm_format}'"
+
+    def _attempt_format_filter(self):
+        return (' AND EXISTS(SELECT 1 FROM ad_execution.workflows wf WHERE wf.job_id=a.job_id '
+                'AND wf.revision=a.revision'+self._format_filter('wf')+')')
+
     def __init__(self, pool, *, db_timeout=5):
         if type(db_timeout) not in (int,float) or not 0<db_timeout<=10:
             raise ValueError('A bounded executor DB timeout is required.')
@@ -180,6 +196,8 @@ class ExecutionRepository:
             budgets=asdict(budgets),plan=asdict(plan),expected_revision=expected_revision)
         if image_job_id is not None:
             request['image_job_id'] = str(image_job_id)
+        if self.llm_format != 'legacy':
+            request['llm_format'] = self.llm_format
         fingerprint = snapshot_hash(request)
         async with self.transaction() as c:
             control = await self._control(c)
@@ -198,6 +216,8 @@ class ExecutionRepository:
                                    plan.engine.version,plan.engine.package_sha256):
                 raise ExecutionError('ENGINE_NOT_APPROVED')
             prepared=prepare_input(json.loads(job['input_snapshot']))
+            if self.llm_format != 'legacy':
+                prepared={'_backend_llm_format':self.llm_format,'request':prepared}
             pending = await c.fetchval("SELECT count(*) FROM ad_execution.attempts WHERE state IN ('queued','running','unknown')")
             if pending+2>control['max_pending']:
                 raise ExecutionError('QUEUE_FULL')
@@ -234,6 +254,8 @@ class ExecutionRepository:
     async def _sweep(self, c, trial_binding=None):
         attempt_filter, args = _job_filter(trial_binding, 'a')
         workflow_filter, _ = _job_filter(trial_binding, 'w')
+        attempt_filter += self._attempt_format_filter()
+        workflow_filter += self._format_filter()
         await c.execute("UPDATE ad_execution.attempts a SET state='unknown',lease_token=NULL,updated_at=clock_timestamp() "
             "WHERE a.state='running' AND a.lease_until<=clock_timestamp()" + attempt_filter, *args)
         await c.execute("UPDATE ad_execution.workflows w SET state='unknown',lease_token=NULL,updated_at=clock_timestamp() "
@@ -267,7 +289,8 @@ class ExecutionRepository:
 
     async def claim_stage(self, *, trial_binding=None):
         trial_filter, args = _job_filter(trial_binding, 'w')
-        if trial_binding is not None:
+        trial_filter += self._format_filter()
+        if trial_binding is not None and self.llm_format == 'legacy':
             trial_filter += " AND w.stage IN ('brief','image')"
         async with self.transaction() as c:
             control=await self._control(c)
@@ -300,7 +323,7 @@ class ExecutionRepository:
 
     async def _locked_stage(self,c,value):
         row=await c.fetchrow(WORKFLOW_CONTEXT+' WHERE w.job_id=$1 AND w.revision=$2 AND w.operation_id=$3 AND w.lease_token=$4 '
-            "AND w.state='running' AND w.lease_until>clock_timestamp() FOR UPDATE OF w",value.binding.job_id,value.binding.revision,value.operation_id,value.token)
+            "AND w.state='running' AND w.lease_until>clock_timestamp()"+self._format_filter()+' FOR UPDATE OF w',value.binding.job_id,value.binding.revision,value.operation_id,value.token)
         if row is None or revision_binding(row)!=value.binding or row['stage']!=value.stage:
             raise ExecutionError('STALE_STAGE_LEASE')
         return row
@@ -359,7 +382,7 @@ class ExecutionRepository:
             raise ExecutionError('IMAGE_CANDIDATE_BINDING_REJECTED')
         async with self.transaction() as c:
             await self._control(c); await self._sweep(c, trial_binding)
-            row=await c.fetchrow(WORKFLOW_CONTEXT+" WHERE w.job_id=$1 AND w.revision=$2 AND w.stage='image' AND w.state='unknown' FOR UPDATE OF w",job_id,revision)
+            row=await c.fetchrow(WORKFLOW_CONTEXT+" WHERE w.job_id=$1 AND w.revision=$2 AND w.stage='image' AND w.state='unknown'"+self._format_filter()+' FOR UPDATE OF w',job_id,revision)
             if row is None: raise ExecutionError('STAGE_NOT_RECONCILABLE')
             _check_trial_binding(row, trial_binding)
             await c.execute("UPDATE ad_execution.workflows SET state='running',lease_token=$3,lease_until=clock_timestamp()+image_submit_seconds*interval '1 second' WHERE job_id=$1 AND revision=$2",job_id,revision,uuid4())
@@ -367,6 +390,7 @@ class ExecutionRepository:
 
     async def claim(self, *, trial_binding=None):
         trial_filter, args = _job_filter(trial_binding, 'a')
+        trial_filter += self._attempt_format_filter()
         async with self.transaction() as c:
             control = await self._control(c)
             # Unknown remote work still occupies capacity; expiry is not proof of shutdown.
@@ -398,6 +422,7 @@ class ExecutionRepository:
 
     async def reconcile_claim(self, dispatch_id, *, trial_binding=None):
         trial_filter, args = _job_filter(trial_binding, 'a', start=2)
+        trial_filter += self._attempt_format_filter()
         if trial_binding is not None:
             trial_filter += ' AND a.attempt=1'
         async with self.transaction() as c:
@@ -417,7 +442,7 @@ class ExecutionRepository:
 
     async def _locked(self, c, value, *, current=True):
         row = await c.fetchrow(CONTEXT+' WHERE a.dispatch_id=$1 AND a.lease_token=$2 '
-            "AND a.state='running' AND a.lease_until>clock_timestamp() FOR UPDATE OF a",value.binding.dispatch_id,value.token)
+            "AND a.state='running' AND a.lease_until>clock_timestamp()"+self._format_filter()+' FOR UPDATE OF a',value.binding.dispatch_id,value.token)
         if row is None or binding(row)!=value.binding:
             raise ExecutionError('STALE_LEASE')
         if current and row['current_revision']!=value.binding.revision:
