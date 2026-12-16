@@ -1,5 +1,13 @@
 import { ApiClientError } from '../../api/client.ts'
 import {
+  classifyPublicReadError,
+  createPublicReadHttpRequester,
+  fetchPublicMenuPage,
+  fetchPublicStoreDetail,
+  type PublicReadRequester,
+} from '../../api/publicRead.ts'
+import type { PublicBusinessSession, PublicMenuItem } from '../../api/publicReadModels.ts'
+import {
   createOwnerAdJobSubmissionAttempt, getOwnerAdJob, listOwnerAdJobEvents,
   normalizeOwnerAdJobInput, type OwnerAdJobCreateInput, type OwnerAdJob,
   type OwnerAdJobState, type OwnerAdJobEvent,
@@ -12,6 +20,64 @@ export const ownerAdStateLabel: Record<OwnerAdJobState, string> = {
   processing: '처리 중',
   needs_reconciliation: '결과 확인 중',
   failed: '작업 실패',
+}
+
+export type PublicStoreAdSelectionResult =
+  | {
+      status: 'ready'
+      storeName: string
+      menus: readonly PublicMenuItem[]
+      sessions: readonly (PublicBusinessSession & { kind: 'current' | 'next' })[]
+    }
+  | { status: 'private-store' }
+  | { status: 'cancelled' }
+  | { status: 'error'; message: string }
+
+/**
+ * Loads publicly listed menus and current/next business sessions for an already-authorized
+ * managed store using existing public-read contracts (`GET /stores/{id}`, `GET /stores/{id}/menus`).
+ *
+ * Policy boundary:
+ * - Never fabricates mock menus/sessions when the store is unlisted/private (404 -> 'private-store').
+ * - Backend still enforces JWT + active store_memberships and re-reads DB rows on POST /ad-jobs.
+ */
+export async function loadPublicStoreAdSelection(
+  storeId: string,
+  signal?: AbortSignal,
+  requester?: PublicReadRequester,
+): Promise<PublicStoreAdSelectionResult> {
+  if (!OWNER_ID_PATTERN.test(storeId)) return { status: 'error', message: '매장 식별자가 올바르지 않습니다.' }
+  const req = requester ?? createPublicReadHttpRequester(signal)
+  try {
+    const [detail, menuPage] = await Promise.all([
+      fetchPublicStoreDetail(storeId, {}, req),
+      fetchPublicMenuPage(storeId, { limit: 100 }, req),
+    ])
+    if (signal?.aborted) return { status: 'cancelled' }
+    const sessions: (PublicBusinessSession & { kind: 'current' | 'next' })[] = []
+    if (detail.currentSession) sessions.push({ ...detail.currentSession, kind: 'current' })
+    if (detail.nextSession && !sessions.some(item => item.id === detail.nextSession?.id)) {
+      sessions.push({ ...detail.nextSession, kind: 'next' })
+    }
+    return {
+      status: 'ready',
+      storeName: detail.name,
+      menus: menuPage.items,
+      sessions,
+    }
+  } catch (error) {
+    if (signal?.aborted) return { status: 'cancelled' }
+    const classified = classifyPublicReadError(error)
+    if (classified.kind === 'cancelled') return { status: 'cancelled' }
+    if (classified.kind === 'not-found') return { status: 'private-store' }
+    if (classified.kind === 'configuration') {
+      return { status: 'error', message: 'Backend 주소 설정을 확인해 주세요.' }
+    }
+    if (classified.kind === 'timeout' || classified.kind === 'network' || classified.kind === 'unavailable') {
+      return { status: 'error', message: '공개 메뉴·영업 회차 조회가 지연되고 있습니다. 잠시 후 다시 시도해 주세요.' }
+    }
+    return { status: 'error', message: '공개 메뉴·영업 회차 정보를 불러오지 못했습니다.' }
+  }
 }
 
 export function validatedAdSelection(storeId: string, menuIds: string, featuredMenuId: string, sessionId: string, mood: string, promotion: string) {

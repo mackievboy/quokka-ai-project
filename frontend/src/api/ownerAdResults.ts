@@ -4,7 +4,7 @@ import { requestAuthenticatedJson, readAuthenticatedApiBaseUrl, type Authenticat
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u
 const ASSETS = ['sns_final', 'app_thumbnail', 'landing_image'] as const
 const RESULT_STATES = ['processing', 'stored', 'unknown', 'held', 'partial', 'cancelled', 'failed'] as const
-const WORKFLOW_STATES = ['queued', 'running', 'stored', 'held', 'partial', 'cancelled', 'failed', 'unknown'] as const
+const WORKFLOW_STATES = ['queued', 'running', 'succeeded', 'stored', 'held', 'partial', 'cancelled', 'failed', 'unknown'] as const
 const ADMISSION_STATES = ['accepted', 'processing', 'needs_reconciliation', 'failed'] as const
 const CHANNEL_NAMES = ['sns', 'landing'] as const
 const CHANNEL_STATES = ['queued', 'running', 'processing', 'stored', 'failed', 'held', 'cancelled', 'unknown'] as const

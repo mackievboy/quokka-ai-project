@@ -13,7 +13,7 @@ import { Chip } from '../../components/Chip'
 import { FormField } from '../../components/FormField'
 import { StatusBadge } from '../../components/StatusBadge'
 import { StatusView } from '../../components/StatusView'
-import { createOwnerAdFlow, ownerAdFailure, ownerAdStateLabel, validatedAdSelection } from '../../features/ownerApi/adFlow'
+import { createOwnerAdFlow, loadPublicStoreAdSelection, ownerAdFailure, ownerAdStateLabel, validatedAdSelection, type PublicStoreAdSelectionResult } from '../../features/ownerApi/adFlow'
 import { resolveAdLifecycleView, type AdLifecycleTone } from '../../features/ownerApi/adLifecycle'
 import type { OwnerAdJob, OwnerAdJobEvent } from '../../api/ownerAdJobs'
 import type { OwnerAdResult, OwnerResultAssetName } from '../../api/ownerAdResults'
@@ -48,9 +48,28 @@ function shortRef(id: string): string {
   return id.slice(0, 8)
 }
 
+function formatKstSessionRange(startIso: string, endIso: string): string {
+  const start = new Date(startIso)
+  const end = new Date(endIso)
+  if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime())) return `${startIso} ~ ${endIso}`
+  try {
+    const dateFmt = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', weekday: 'short' })
+    const timeFmt = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hour12: false })
+    return `${dateFmt.format(start)} ${timeFmt.format(start)}–${timeFmt.format(end)}`
+  } catch {
+    return `${startIso} ~ ${endIso}`
+  }
+}
+
 export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
   const { backendOwnerStores, hasOwnerAccess } = useAppState()
   const [storeId, setStoreId] = useState(backendOwnerStores[0]?.id ?? '')
+  const [catalogReload, setCatalogReload] = useState(0)
+  const [catalogLoading, setCatalogLoading] = useState(false)
+  const [catalog, setCatalog] = useState<PublicStoreAdSelectionResult | null>(null)
+  const [selectedMenuIds, setSelectedMenuIds] = useState<string[]>([])
+  const [selectedFeaturedMenuId, setSelectedFeaturedMenuId] = useState('')
+  const [selectedSessionId, setSelectedSessionId] = useState('')
   const [menuIds, setMenuIds] = useState('')
   const [featuredMenuId, setFeaturedMenuId] = useState('')
   const [sessionId, setSessionId] = useState('')
@@ -60,21 +79,178 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
   const [showRehearsalInput, setShowRehearsalInput] = useState(false)
   const allowManualRehearsal = __DEV__ || process.env.EXPO_PUBLIC_SHOW_DEV_TOOLS === '1'
   const selectedStore = backendOwnerStores.find(store => store.id === storeId)
-  const next = () => {
+
+  useEffect(() => {
+    if (backendOwnerStores.length === 0) {
+      setStoreId('')
+      return
+    }
+    if (!storeId || !backendOwnerStores.some(store => store.id === storeId)) {
+      setStoreId(backendOwnerStores[0]?.id ?? '')
+    }
+  }, [backendOwnerStores, storeId])
+
+  useEffect(() => {
+    setSelectedMenuIds([])
+    setSelectedFeaturedMenuId('')
+    setSelectedSessionId('')
+    setError('')
+    if (!hasOwnerAccess || !storeId) {
+      setCatalog(null)
+      setCatalogLoading(false)
+      return
+    }
+    const controller = new AbortController()
+    setCatalogLoading(true)
+    void loadPublicStoreAdSelection(storeId, controller.signal).then((loaded) => {
+      if (controller.signal.aborted || loaded.status === 'cancelled') return
+      setCatalog(loaded)
+      if (loaded.status === 'ready') {
+        const availableMenus = loaded.menus.filter(item => !item.isSoldOut)
+        if (availableMenus.length === 1 && availableMenus[0]) {
+          setSelectedMenuIds([availableMenus[0].id])
+          setSelectedFeaturedMenuId(availableMenus[0].id)
+        }
+        if (loaded.sessions.length === 1 && loaded.sessions[0]) {
+          setSelectedSessionId(loaded.sessions[0].id)
+        }
+      }
+    }).finally(() => {
+      if (!controller.signal.aborted) setCatalogLoading(false)
+    })
+    return () => controller.abort()
+  }, [hasOwnerAccess, storeId, catalogReload])
+
+  const toggleMenu = (id: string) => {
+    setError('')
+    setSelectedMenuIds((prev) => {
+      if (prev.includes(id)) {
+        const nextList = prev.filter(item => item !== id)
+        if (selectedFeaturedMenuId === id) setSelectedFeaturedMenuId(nextList[0] ?? '')
+        return nextList
+      }
+      if (prev.length >= 10) return prev
+      const nextList = [...prev, id]
+      if (!selectedFeaturedMenuId) setSelectedFeaturedMenuId(id)
+      return nextList
+    })
+  }
+
+  const proceedWith = (rawMenuIds: string, rawFeaturedId: string, rawSessionId: string) => {
     Keyboard.dismiss()
     if (!hasOwnerAccess || !selectedStore) return
     try {
-      const input = validatedAdSelection(storeId, menuIds, featuredMenuId, sessionId, mood, promotion)
+      const input = validatedAdSelection(storeId, rawMenuIds, rawFeaturedId, rawSessionId, mood, promotion)
       setError('')
       navigation.navigate('BackendAdReview', { backendSelection: { storeId, storeName: selectedStore.name, input, key: Crypto.randomUUID() } })
-    } catch { setError('관리 매장과 실제 메뉴·영업 회차 식별자를 확인해 주세요.') }
+    } catch {
+      setError('관리 매장과 실제 메뉴·영업 회차 선택을 확인해 주세요.')
+    }
   }
+
+  const readyMenus = catalog?.status === 'ready' ? catalog.menus : []
+  const readySessions = catalog?.status === 'ready' ? catalog.sessions : []
+  const canSubmitPublicSelection = Boolean(
+    hasOwnerAccess && selectedStore && catalog?.status === 'ready'
+    && selectedMenuIds.length > 0 && selectedFeaturedMenuId && selectedSessionId,
+  )
+
   return <AppScreen eyebrow="OWNER · AD JOB" title="광고 접수" subtitle="확정된 Backend 계약과 관리 매장 권한을 기준으로 동작합니다.">
     <AppCard style={styles.form}>
       <Text style={styles.heading}>관리 가능한 매장</Text>
       {backendOwnerStores.map(store => <Pressable key={store.id} accessibilityRole="button" accessibilityState={{ selected: storeId === store.id }} onPress={() => setStoreId(store.id)} style={[styles.store, storeId === store.id && styles.storeSelected]}><Text style={styles.text}>{store.name}</Text><Text style={styles.small}>{storeId === store.id ? '선택됨' : '선택'}</Text></Pressable>)}
     </AppCard>
-    <StatusView tone="info" title="메뉴·영업 회차 선택 API 연동 대기 중" description="점주용 메뉴·영업 회차 목록 조회 API가 확정되기 전에는 일반 화면에서 식별자 직접 입력을 요구하지 않습니다. 선택 목록 API 연결 후 메뉴와 회차를 눌러 접수할 수 있습니다." />
+
+    {catalogLoading ? (
+      <StatusView tone="loading" title="공개 등록 메뉴·영업 회차 불러오는 중" description="선택한 관리 매장의 실제 메뉴와 영업 회차를 조회하고 있습니다." />
+    ) : catalog?.status === 'ready' ? (
+      <>
+        <AppCard style={styles.form}>
+          <View style={styles.rowBetween}>
+            <Text style={styles.heading}>메뉴 선택 (최대 10개)</Text>
+            <AppButton variant="ghost" label="새로고침" style={styles.copyBtn} onPress={() => setCatalogReload(v => v + 1)} />
+          </View>
+          <Text style={styles.small}>공개 등록된 메뉴·영업 회차 기준입니다. 비공개 메뉴·임시 회차는 점주 전용 선택 목록 API 연동 대기 중입니다.</Text>
+          {readyMenus.length === 0 ? (
+            <Text style={styles.small}>공개 조회에 등록된 메뉴가 없습니다.</Text>
+          ) : readyMenus.map((menu) => {
+            const selected = selectedMenuIds.includes(menu.id)
+            const featured = selectedFeaturedMenuId === menu.id
+            return (
+              <Pressable
+                key={menu.id}
+                accessibilityRole="button"
+                accessibilityState={{ selected, disabled: menu.isSoldOut }}
+                disabled={menu.isSoldOut}
+                onPress={() => toggleMenu(menu.id)}
+                style={[styles.store, selected && styles.storeSelected, menu.isSoldOut && styles.disabledOption]}
+              >
+                <View style={styles.optionBody}>
+                  <Text style={styles.text}>{menu.name}{featured ? ' · 대표' : ''}</Text>
+                  <Text style={styles.small}>{menu.price !== null ? `${menu.price.toLocaleString('ko-KR')}원` : '가격 미정'}{menu.isSoldOut ? ' · 품절(접수 불가)' : ''}</Text>
+                </View>
+                <Text style={styles.small}>{menu.isSoldOut ? '품절' : selected ? '선택됨' : '선택'}</Text>
+              </Pressable>
+            )
+          })}
+          {selectedMenuIds.length > 1 ? (
+            <View style={styles.copySection}>
+              <Text style={styles.subHeading}>대표 메뉴 지정</Text>
+              <View style={styles.chips}>
+                {selectedMenuIds.map((id) => {
+                  const found = readyMenus.find(item => item.id === id)
+                  return <Chip key={id} label={found?.name ?? shortRef(id)} selected={selectedFeaturedMenuId === id} onPress={() => setSelectedFeaturedMenuId(id)} />
+                })}
+              </View>
+            </View>
+          ) : null}
+        </AppCard>
+
+        <AppCard style={styles.form}>
+          <Text style={styles.heading}>영업 회차 선택</Text>
+          {readySessions.length === 0 ? (
+            <Text style={styles.small}>공개 조회에 확인된 현재·예정 영업 회차가 없습니다. 비공개·임시 회차는 점주 전용 API 연동 대기 중입니다.</Text>
+          ) : readySessions.map((session) => {
+            const selected = selectedSessionId === session.id
+            return (
+              <Pressable
+                key={session.id}
+                accessibilityRole="button"
+                accessibilityState={{ selected }}
+                onPress={() => { setSelectedSessionId(session.id); setError('') }}
+                style={[styles.store, selected && styles.storeSelected]}
+              >
+                <View style={styles.optionBody}>
+                  <Text style={styles.text}>{session.kind === 'current' ? '현재 영업 회차' : '예정 영업 회차'} · {session.placeName ?? '장소 미지정'}</Text>
+                  <Text style={styles.small}>{formatKstSessionRange(session.startAt, session.endAt)}</Text>
+                </View>
+                <Text style={styles.small}>{selected ? '선택됨' : '선택'}</Text>
+              </Pressable>
+            )
+          })}
+        </AppCard>
+
+        <AppCard style={styles.form}>
+          <Text style={styles.heading}>광고 문구 옵션</Text>
+          <FormField label="광고 분위기 (mood)" optional value={mood} onChangeText={setMood} maxLength={100} helper="v6z6 생성 기준 20자 이내를 권장합니다." />
+          <FormField label="프로모션 (promotion)" optional value={promotion} onChangeText={setPromotion} maxLength={1000} />
+          {error ? <Text accessibilityLiveRegion="polite" style={styles.error}>{error}</Text> : null}
+        </AppCard>
+
+        <AppButton
+          label="접수 내용 확인"
+          disabled={!canSubmitPublicSelection}
+          onPress={() => proceedWith(selectedMenuIds.join(','), selectedFeaturedMenuId, selectedSessionId)}
+        />
+      </>
+    ) : catalog?.status === 'private-store' ? (
+      <StatusView tone="info" title="비공개 관리 매장 · 점주 전용 선택 목록 API 연동 대기 중" description="이 매장은 공개 조회에 노출되지 않은 비공개 매장입니다. 공개 API로 대체하지 않으며 점주 전용 메뉴·영업 회차 목록 API 확정 후 선택 UI가 활성화됩니다." />
+    ) : catalog?.status === 'error' ? (
+      <StatusView tone="error" title="메뉴·영업 회차 정보를 불러오지 못했어요" description={catalog.message} actionLabel="다시 조회" onAction={() => setCatalogReload(v => v + 1)} />
+    ) : (
+      <StatusView tone="info" title="메뉴·영업 회차 선택 API 연동 대기 중" description="관리 매장을 선택하면 공개 등록된 메뉴·영업 회차를 확인합니다." />
+    )}
+
     {allowManualRehearsal ? <AppButton variant="ghost" label={showRehearsalInput ? '개발·리허설용 식별자 입력 접기' : '개발·리허설용 식별자 직접 입력 열기'} onPress={() => setShowRehearsalInput(value => !value)} /> : null}
     {allowManualRehearsal && showRehearsalInput ? <>
       <AppCard style={styles.form}>
@@ -87,7 +263,7 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
         <FormField label="프로모션" optional value={promotion} onChangeText={setPromotion} />
         {error ? <Text accessibilityLiveRegion="polite" style={styles.error}>{error}</Text> : null}
       </AppCard>
-      <AppButton label="접수 내용 확인" disabled={!hasOwnerAccess || !selectedStore} onPress={next} />
+      <AppButton label="직접 입력으로 접수 내용 확인" disabled={!hasOwnerAccess || !selectedStore} onPress={() => proceedWith(menuIds, featuredMenuId, sessionId)} />
     </> : null}
     <AppButton variant="ghost" label="관리 매장으로 돌아가기" onPress={() => { Keyboard.dismiss(); navigation.goBack() }} />
   </AppScreen>
@@ -101,6 +277,8 @@ export function BackendAdReviewScreen({ navigation, route }: ReviewProps) {
     <AppCard style={styles.form}><Text style={styles.heading}>{selection.storeName}</Text>
       <Text style={styles.text}>선택 메뉴 {selection.input.menuIds.length}개 · 대표 메뉴 선택 완료</Text>
       <Text style={styles.text}>영업 회차 연결 준비 완료</Text>
+      {selection.input.mood ? <Text style={styles.text}>분위기: {selection.input.mood}</Text> : null}
+      {selection.input.promotion ? <Text style={styles.text}>프로모션: {selection.input.promotion}</Text> : null}
       {showDevIds ? <Text style={styles.small}>리허설 참조 · 대표 {shortRef(selection.input.featuredMenuId)} / 회차 {shortRef(selection.input.sessionId)}</Text> : null}
       <Text style={styles.small}>메뉴 이름·가격과 영업 정보는 접수 시 Backend가 현재 DB 스냅샷에서 확인합니다.</Text>
     </AppCard>
@@ -398,6 +576,17 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
       </View>
       <Text style={styles.text}>{lifecycle.description}</Text>
       {visibleJob ? <Text style={styles.small}>접수 상태: {ownerAdStateLabel[visibleJob.state]} · 버전 {visibleJob.version}{visibleResult?.currentRevision !== null && visibleResult?.currentRevision !== undefined ? ` · 실행 revision ${visibleResult.currentRevision}` : ''}</Text> : <Text style={styles.small}>광고 접수를 확인하고 있어요.</Text>}
+      {visibleJob && ((typeof __DEV__ !== 'undefined' && __DEV__) || process.env.EXPO_PUBLIC_SHOW_DEV_TOOLS === '1') ? (
+        <View style={styles.rowBetween}>
+          <Text selectable style={styles.small}>작업 ID: {visibleJob.id}</Text>
+          <AppButton
+            label="작업 ID 복사"
+            variant="ghost"
+            style={styles.copyBtn}
+            onPress={() => void Clipboard.setStringAsync(visibleJob.id).then(() => setActionFeedback('작업 ID를 클립보드에 복사했습니다.')).catch(() => undefined)}
+          />
+        </View>
+      ) : null}
       {lifecycle.reasonLabel ? <Text style={styles.reasonText}>{lifecycle.reasonLabel}</Text> : null}
       <Text style={styles.small}>응답을 받지 못한 경우에도 같은 접수 키와 입력으로만 다시 확인합니다. 새 광고 작업을 자동 생성하지 않습니다.</Text>
     </AppCard>
@@ -603,8 +792,10 @@ const styles = StyleSheet.create({
   unready: { color: colors.brownSoft, fontSize: 12, lineHeight: 18, backgroundColor: colors.surface, padding: spacing.sm, borderRadius: radius.sm },
   error: { color: colors.danger, fontSize: 12 },
   feedback: { color: colors.green, fontSize: 12, fontWeight: '800' },
-  store: { padding: spacing.md, borderRadius: 14, backgroundColor: colors.orangeSoft, flexDirection: 'row', justifyContent: 'space-between' },
+  store: { padding: spacing.md, borderRadius: 14, backgroundColor: colors.orangeSoft, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm },
   storeSelected: { borderWidth: 1, borderColor: colors.orange },
+  disabledOption: { opacity: 0.55 },
+  optionBody: { flex: 1, gap: 2 },
   channelRow: { gap: spacing.xs, paddingTop: spacing.xs, borderTopWidth: 1, borderTopColor: colors.line },
   copySection: { gap: spacing.xs, paddingTop: spacing.sm, borderTopWidth: 1, borderTopColor: colors.line },
   copyBtn: { minHeight: 34, paddingHorizontal: 10, paddingVertical: 6 },

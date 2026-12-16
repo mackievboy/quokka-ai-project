@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict')
 const { ApiClientError } = require('../src/api/client.ts')
-const { createOwnerAdFlow, ownerAdFailure, ownerAdStateLabel, validatedAdSelection } = require('../src/features/ownerApi/adFlow.ts')
+const { createOwnerAdFlow, loadPublicStoreAdSelection, ownerAdFailure, ownerAdStateLabel, validatedAdSelection } = require('../src/features/ownerApi/adFlow.ts')
 const { getOwnerAdResult, ownerResultImageSource, parseOwnerAdResult } = require('../src/api/ownerAdResults.ts')
 
 const storeId = '10000000-0000-4000-8000-000000000001'
@@ -129,6 +129,58 @@ async function main() {
     if (previousBase === undefined) delete process.env.EXPO_PUBLIC_API_BASE_URL
     else process.env.EXPO_PUBLIC_API_BASE_URL = previousBase
   }
+  // Public store ad selection helper (existing GET /stores/{id} + GET /stores/{id}/menus contract)
+  const soldOutMenuId = '20000000-0000-4000-8000-000000000002'
+  const nextSessionId = '30000000-0000-4000-8000-000000000002'
+  const publicSelection = await loadPublicStoreAdSelection(storeId, undefined, async (path) => {
+    if (path === `/stores/${storeId}`) {
+      return {
+        item: {
+          id: storeId,
+          name: '한빛 빈대떡',
+          category: { code: 'korean', name: '한식' },
+          thumbnail_url: null,
+          is_open: true,
+          display_location: { source: 'current_session', region: { code: 'seoul', name: '서울' }, place_name: '한빛공원 입구', latitude: 37.5, longitude: 127.0 },
+          distance_m: null,
+          description: null,
+          current_session: { id: sessionId, store_id: storeId, start_at: '2026-12-16T11:00:00Z', end_at: '2026-12-16T14:59:00Z', region: null, place_name: '한빛공원 입구', latitude: 37.5, longitude: 127.0 },
+          next_session: { id: nextSessionId, store_id: storeId, start_at: '2026-12-17T11:00:00Z', end_at: '2026-12-17T14:59:00Z', region: null, place_name: '한빛공원 입구', latitude: 37.5, longitude: 127.0 },
+        },
+      }
+    }
+    if (path === `/stores/${storeId}/menus?limit=100`) {
+      return {
+        items: [
+          { id: menuId, store_id: storeId, name: '빈대떡', price: 5000, currency: 'KRW', is_sold_out: false },
+          { id: soldOutMenuId, store_id: storeId, name: '품절 메뉴', price: 4000, currency: 'KRW', is_sold_out: true },
+        ],
+        next_cursor: null,
+      }
+    }
+    throw new Error(`unexpected path: ${path}`)
+  })
+  assert.equal(publicSelection.status, 'ready')
+  assert.equal(publicSelection.menus.length, 2)
+  assert.equal(publicSelection.menus[0].isSoldOut, false)
+  assert.equal(publicSelection.menus[1].isSoldOut, true)
+  assert.deepEqual(publicSelection.sessions.map(s => [s.id, s.kind]), [[sessionId, 'current'], [nextSessionId, 'next']])
+  const selectedInput = validatedAdSelection(storeId, publicSelection.menus[0].id, publicSelection.menus[0].id, publicSelection.sessions[0].id, '따뜻한 겨울 감성의 고급 길거리 음식', '')
+  assert.equal(selectedInput.mood, '따뜻한 겨울 감성의 고급 길거리 음식')
+
+  // Private/unlisted store (404) must NOT fabricate mock items
+  const privateSelection = await loadPublicStoreAdSelection(storeId, undefined, async () => {
+    throw new ApiClientError('not found', 'http', 404, 'STORE_NOT_FOUND')
+  })
+  assert.deepEqual(privateSelection, { status: 'private-store' })
+
+  // Network/503 returns retryable error without fallback
+  const failedSelection = await loadPublicStoreAdSelection(storeId, undefined, async () => {
+    throw new ApiClientError('unavailable', 'http', 503, 'SERVICE_UNAVAILABLE')
+  })
+  assert.equal(failedSelection.status, 'error')
+  assert.match(failedSelection.message, /지연/)
+
   console.log('owner ad flow mock E2E: passed')
 }
 

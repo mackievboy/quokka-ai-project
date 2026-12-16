@@ -350,6 +350,86 @@ try {
   }
   nextResultHandler = null
 
+  // 9b. Backend PR #105~107 (43d5210) exact response shapes:
+  // (a) ad_result_read_sql.py returns workflow_state='succeeded' on completed post stage
+  // (b) owner_result_dev.py strips workflow_state/reason_code/allowed_actions and returns minimal channels
+  nextResultHandler = () => Response.json(buildResultPayload({
+    item: {
+      state: 'stored',
+      stage: 'post',
+      workflow_state: 'succeeded',
+      current_revision: 1,
+      confirmed_revision: 1,
+      channels: [
+        { channel: 'sns', state: 'stored', attempt: 1 },
+        { channel: 'landing', state: 'stored', attempt: 1 },
+      ],
+      confirmed_result: {
+        revision: 1,
+        instagram_caption: 'v6z6 긴 SNS 게시글',
+        short_post: 'v6z6 짧은 게시글',
+        landing_intro: 'v6z6 랜딩 소개',
+        hashtags: ['#트럭세권', '#푸드트럭'],
+        assets: {
+          sns_final: { uri: `${RESULT_PATH}/assets/sns_final`, content_type: 'image/png' },
+          app_thumbnail: { uri: `${RESULT_PATH}/assets/app_thumbnail`, content_type: 'image/jpeg' },
+          landing_image: { uri: `${RESULT_PATH}/assets/landing_image`, content_type: 'image/png' },
+        },
+      },
+    },
+  }))
+  const v6SucceededReq = createRc2ResultReviewRequest()
+  const v6SucceededOutcome = await v6SucceededReq.load(STORE_ID, JOB_ID, 1, TOKEN)
+  assert.equal(v6SucceededOutcome.status, 'ready')
+  assert.equal(v6SucceededOutcome.result.workflowState, 'succeeded')
+  assert.equal(v6SucceededOutcome.result.confirmedResult.caption, 'v6z6 긴 SNS 게시글')
+  assert.equal(v6SucceededOutcome.result.confirmedResult.shortPost, 'v6z6 짧은 게시글')
+  assert.equal(resolveAdLifecycleView(null, v6SucceededOutcome.result).key, 'stored')
+  v6SucceededReq.cancel()
+  assert.equal(activeBlobUrls.size, 0)
+
+  // (b) Exact owner_result_dev.py minimal DTO (no workflow_state/cancel_requested/reason_code/allowed_actions)
+  nextResultHandler = () => Response.json({
+    item: {
+      store_id: STORE_ID,
+      job_id: JOB_ID,
+      state: 'stored',
+      stage: 'post',
+      admission_state: 'processing',
+      admission_version: 1,
+      current_revision: 1,
+      confirmed_revision: 1,
+      channels: [
+        { channel: 'sns', state: 'stored', attempt: 1 },
+        { channel: 'landing', state: 'stored', attempt: 1 },
+      ],
+      confirmed_result: {
+        revision: 1,
+        instagram_caption: 'owner_result_dev 긴 게시글',
+        short_post: 'owner_result_dev 짧은 게시글',
+        landing_intro: 'owner_result_dev 랜딩 소개',
+        hashtags: ['#트럭세권'],
+        assets: {
+          sns_final: { uri: `${RESULT_PATH}/assets/sns_final`, content_type: 'image/png' },
+          app_thumbnail: { uri: `${RESULT_PATH}/assets/app_thumbnail`, content_type: 'image/jpeg' },
+          landing_image: { uri: `${RESULT_PATH}/assets/landing_image`, content_type: 'image/png' },
+        },
+      },
+    },
+  })
+  const minimalDevReq = createRc2ResultReviewRequest()
+  const minimalDevOutcome = await minimalDevReq.load(STORE_ID, JOB_ID, 1, TOKEN)
+  assert.equal(minimalDevOutcome.status, 'ready')
+  assert.equal(minimalDevOutcome.confirmedRevision, 1)
+  assert.equal(minimalDevOutcome.result.workflowState, null)
+  assert.equal(minimalDevOutcome.result.confirmedResult.shortPost, 'owner_result_dev 짧은 게시글')
+  assert.equal(minimalDevOutcome.assets.sns_final.status, 'ready')
+  assert.equal(minimalDevOutcome.assets.app_thumbnail.status, 'ready')
+  assert.equal(minimalDevOutcome.assets.landing_image.status, 'ready')
+  minimalDevReq.cancel()
+  assert.equal(activeBlobUrls.size, 0)
+  nextResultHandler = null
+
   // 10. Partial image fetch failure (landing_image 503 while sns_final & app_thumbnail succeed)
   nextAssetHandler = (assetName) => {
     if (assetName === 'landing_image') return Response.json({}, { status: 503 })
