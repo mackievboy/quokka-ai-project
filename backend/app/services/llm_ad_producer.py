@@ -114,3 +114,27 @@ def assemble_worker(repository, llm, resolve, image, storage):
     """No settings reads, model calls, DB connections or default activation."""
     producer = V6ExecutionProducer(llm,repository,resolve,image)
     return ExecutionWorker(repository,producer,storage)
+
+
+async def assemble_verified_worker(repository, llm_http, credentials, resolve, current_input,
+                                   image, storage, *, limits, verify_image, remaining,
+                                   image_intake_manifest, image_intake_sha256):
+    """Single-job assembly after an approved Image bridge is supplied.
+
+    Checks packages/LLM version before any DB claim. The Image bridge and its
+    current receipt-bound verify_image callback are trusted deployment inputs;
+    this function cannot approve or manufacture the missing Image HTTP handoff.
+    The caller owns transport/storage lifetimes and DB configuration.
+    """
+    from app.services.v6z6_package_check import check_image_intake_contracts, check_llm_contracts
+    from app.services.v6z6_validation import V6SourceResolver
+
+    if (type(repository) is not V6ExecutionRepository or repository.target_binding is None
+            or type(image) is not V6ImageBridge or not image.generation_ready):
+        raise ExecutionError('V6_APPROVED_SINGLE_JOB_BRIDGE_REQUIRED')
+    image.__post_init__()
+    guard = V6SourceResolver(repository.target_binding, resolve, current_input, limits)
+    llm = LLMAdStages.from_official_wheel(llm_http, credentials=credentials, verify_image=verify_image)
+    check_image_intake_contracts(image_intake_manifest, image_intake_sha256)
+    await check_llm_contracts(llm_http, remaining)
+    return assemble_worker(repository, llm, guard, image, storage)

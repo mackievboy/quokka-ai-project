@@ -31,6 +31,26 @@
 Backend의 /brief 90초·/post 200초 제한은 원격 실행 종료나 미과금을 증명하지 않는다.
 추가 공통 계약 또는 다른 pipeline 변경이 필요하면 구현을 멈추고 사용자에게 보고한다.
 
+## 원본 인계 패키지를 읽고 확인한 연결 차단 조건
+
+두 v6z6 ZIP을 비공개 릴리스에서 인증 다운로드했고, 각각 `35bbbbf7fe4542ff01e18f59a59a2ab9c745d411392dc7c33b1101a8575f3438`,
+`4545d1e0fc0833c3dd532f452daef5557b7582174049c908287a0f51d38ea6d2`와 일치했다.
+실제 README는 로컬 stage/run-live/status와 delivery_handoff를 제공하며 승인된
+외부 HTTP 경로에는 아직 연결되지 않았다고 명시한다. 기존 RC2 POST에 키만 추가하거나
+Backend가 Mac 파일 경로를 원격 실행하는 방법을 임의 계약으로 만들지 않는다.
+Image 담당의 별도 HTTP 인계 유무 및 연결 주체·계약 확인 전 이 부분은 중단한다.
+
+기존 제한 executor의 public 읽기 권한은 ad_jobs·store_memberships 및 stores의
+최소 컬럼이다. 현재 메뉴·영업 회차를 조회할 권한을 임의 추가하지 않는다.
+아래 current_input callback의 실제 공급 경로는 승인된 현재 권한·영업정보 조회자와
+연결해야 하며, 동결 스냅샷을 그대로 반환하는 대체 구현은 허용하지 않는다.
+
+공식 LLM wheel 자체는 인계 SHA-256과 일치하지만, 위 intake manifest의 계약 모듈
+7개 pin은 공식 wheel의 실제 바이트와 모두 다르다. wheel 파일은 CRLF이며, 진단용으로
+LF로 변환해 해시하면 7개 모두 기존 pin과 일치했다. 실행에서는 변환하지 않는다.
+Image·LLM이 공식 wheel 원본에 맞는 intake manifest와 승인 runtime chain을 갱신하고
+검증해야 한다. Backend는 이 경계를 우회하거나 기존 Image pin을 수정하지 않는다.
+
 ## Backend 구현 및 검증 계획
 
 1. 원본 배포물의 SHA-256을 대조하고 Image 생산자가 제공한 wire·검증 코드를 읽는다.
@@ -41,6 +61,49 @@ Backend의 /brief 90초·/post 200초 제한은 원격 실행 종료나 미과�
 
 완료·미완료와 실행한 검증을 PR에 갱신한다. 실제 Image 생성·개발 R2 쓰기·Frontend
 표시 성공은 공동 시험에서 확인하기 전까지 주장하지 않는다.
+
+## 독립적으로 구현한 범위
+
+- `v6z6_validation.py`: 실제 Image 소유 wheel의 원본 디코더와 receipt-bound SNS
+  검증기를 사용한다. 요청한 작업만 허용하고 원본의 MIME·길이·SHA·치수·픽셀을 대조한다.
+  `V6SourceResolver`는 신뢰된 resolve/current_input callback을 같은 시간 예산 안에서
+  호출하고 현재 메뉴·가격·장소·시각·프로모션이 동결 입력과 다르면 거절한다.
+  실제 DB/HTTP 현재 입력 조회자 구현이 완료된 것은 아니다.
+  generate와 read는 구분한다. 이미 인가된 동일 입력의 읽기 전용 회수는 신규 생성
+  허용 여부만으로 막지 않으며, 실제 read 권한은 신뢰된 resolver가 확인한다.
+- `receipt_bound_sns`는 이미 검증된 Image 영수증과 현재 승인 binding을 공급받아
+  실제 SNS 디코더를 구성한다. callback은 호출별로 독립적이며 타 작업 전역 캐시는 없다.
+  이 함수가 영수증 진위·현재 권한·엔진 카피 출처를 새로 증명하는 것은 아니다.
+- `assemble_verified_worker`는 지정 단건 binding과 승인된 Image bridge를 요구하고,
+  공식 패키지·LLM health 버전을 확인한 뒤 source guard와 기존 v6z6 worker를 조립한다.
+  승인된 intake manifest의 원본 SHA와 설치된 LLM 모듈 7개의 정확한 바이트도 대조한다.
+  조립 자체는 DB claim·Image 제출·LLM 생성·R2 쓰기를 하지 않는다.
+- `v6z6_package_check`는 기본적으로 오프라인 패키지만 확인한다. 명시한 승인 LLM
+  origin이 있으면 bounded HTTPS GET /health 한 번을 추가한다. 인증 성공 증명이 아니다.
+  실제 Image HTTP 인계가 확인되지 않았으므로 live_generation_ready는 항상 false다.
+- `Dockerfile.v6z6`와 vendor wheel 세 개는 별도 준비 이미지를 만든다. 의존성 설치 후
+  공식 wheel만 --no-index --require-hashes --no-deps로 설치한다. 기본 API/RC2 이미지나
+  기본 의존성, 공용 DB 권한·Migration은 변경하지 않는다.
+
+## 현재 검증
+
+- Python 3.12.10, 공식 wheel을 설치한 별도 검증 폴더에서 Backend 627개,
+  ComfyUI Mock 7개, pip check 통과. 공식 LLM 릴리스 벡터 85건도 생략 없이 실행했다.
+- 신규 19개는 실제 합성 PNG와 Image wheel 디코더를 사용한다. 정상 SNS, 랜딩만
+  부분 성공, 손상·치수·다른 revision/attempt/dispatch, 현재 영업정보 변경, 취소,
+  버전 불일치와 claim 전 차단을 검증했다. LLM HTTP와 권한 조회자는 Mock이다.
+- Linux amd64 준비 이미지 빌드·pip check, 네트워크 차단 패키지 점검과 신규 19개 통과.
+  기본 출력은 packages_verified=true, live_generation_ready=false다.
+- 실제 인계 manifest를 읽기 전용 마운트한 Linux 컨테이너는 네트워크 없이
+  IMAGE_LLM_MODULE_PIN_MISMATCH로 거절됐다. 이를 준비 성공으로 승격하지 않는다.
+- 새 localhost TLS PostgreSQL의 기존 v6z6 회귀에서 제한 executor, 원문·검수 저장,
+  두 채널 저장·같은 revision 확정·점주 DTO/RLS와 unknown 재호출 차단이 통과했다.
+  이 DB 회귀의 AI·Image·R2는 Mock이며 새 HTTP 통합 성공 증거가 아니다.
+- 실제 모델·Image 생성·개발 VM·공유 DB·R2·Frontend E2E는 실행하지 않았다.
+
+로컬 검증에는 backend/.venv/validation-deps에 설치한 세 wheel과 승인 Pillow/regex를
+PYTHONPATH로 공급했다. 일반 API 의존성만 설치한 환경에서는 선택 패키지 회귀가
+skip될 수 있으므로 그 결과를 위 실행 결과와 구분한다.
 
 ## 근거
 
