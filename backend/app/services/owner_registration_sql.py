@@ -53,13 +53,16 @@ class ScopedRoleDatabase:
         self.require_actor = require_actor
 
     @asynccontextmanager
-    async def transaction(self, actor: UUID | None = None, *, write: bool = False):
+    async def transaction(
+        self, actor: UUID | None = None, *, write: bool = False, repeatable_read: bool = False
+    ):
         if self.require_actor and not isinstance(actor, UUID):
             raise OwnerRegistrationError("SERVICE_UNAVAILABLE")
         try:
             async with asyncio.timeout(self.timeout):
                 async with self.pool.acquire(timeout=self.timeout) as connection:
-                    async with connection.transaction(isolation="read_committed", readonly=not write):
+                    isolation = "repeatable_read" if repeatable_read else "read_committed"
+                    async with connection.transaction(isolation=isolation, readonly=not write):
                         if write:
                             await connection.execute("SET TRANSACTION READ WRITE")
                         role_row = await connection.fetchrow(
@@ -183,7 +186,18 @@ class SQLOwnerRegistrationRepository:
     public.businesses, or public.business_number_hmacs.
     """
 
-    def __init__(self, database: ScopedRoleDatabase):
+    def __init__(
+        self,
+        database: ScopedRoleDatabase,
+        *,
+        active_hmac_key_version: str,
+        transition_hmac_key_versions: tuple[str, ...] | frozenset[str] = (),
+    ):
+        _, self._accepted_hmac_key_versions = normalize_hmac_key_policy(
+            active_hmac_key_version,
+            transition_hmac_key_versions,
+            required=True,
+        )
         self.database = database
 
     async def submit_application(
@@ -235,7 +249,8 @@ class SQLOwnerRegistrationRepository:
             #    and accurately yield VERIFICATION_REF_USED rather than being filtered by UPDATE RLS.
             proof = await conn.fetchrow(
                 """
-                SELECT id, purpose, masked_business_number, verified_state, expires_at, consumed_at
+                SELECT id, purpose, masked_business_number, verified_state, expires_at, consumed_at,
+                       hmac_key_version, secondary_hmac_key_version
                 FROM public.business_verification_proofs
                 WHERE ref_hash = $1 AND user_id = $2
                 """,
@@ -249,6 +264,10 @@ class SQLOwnerRegistrationRepository:
             now = await conn.fetchval("SELECT CURRENT_TIMESTAMP")
             if proof["expires_at"] <= now:
                 raise OwnerRegistrationError("VERIFICATION_REF_EXPIRED")
+            if self._accepted_hmac_key_versions.isdisjoint(
+                (proof["hmac_key_version"], proof["secondary_hmac_key_version"])
+            ):
+                raise OwnerRegistrationError("VERIFICATION_REF_INVALID")
 
             # 3. Atomically insert application (inside SAVEPOINT), consume proof, and record initial event.
             app_id = uuid4()
@@ -377,7 +396,7 @@ class SQLOwnerRegistrationRepository:
         actor: UUID,
         application_id: UUID,
     ) -> tuple[OwnerApplicationView, list[OwnerApplicationEventView]]:
-        async with self.database.transaction(actor) as conn:
+        async with self.database.transaction(actor, repeatable_read=True) as conn:
             row = await conn.fetchrow(
                 f"SELECT {APP_COLUMNS} FROM public.owner_applications WHERE id = $1",
                 application_id,
@@ -811,18 +830,32 @@ class SQLOwnerReviewRepository:
         request_id: str | None = None,
     ) -> bool:
         async with self.database.transaction(reviewer_id, write=True) as conn:
-            revoked = await conn.fetchval(
+            revoked_at = await conn.fetchval(
                 """
                 UPDATE public.store_memberships
                 SET revoked_at = CURRENT_TIMESTAMP
                 WHERE store_id = $1 AND user_id = $2 AND revoked_at IS NULL
-                RETURNING store_id
+                RETURNING revoked_at
                 """,
                 store_id,
                 target_user_id,
             )
-            if revoked is None:
+            if revoked_at is None:
                 return False
+            await conn.execute(
+                """
+                INSERT INTO public.owner_store_membership_revocations (
+                    store_id, user_id, reviewer_id, revoked_at, safe_reason_code, request_id
+                )
+                VALUES ($1, $2, $3, $4, $5, $6)
+                """,
+                store_id,
+                target_user_id,
+                reviewer_id,
+                revoked_at,
+                safe_reason_code,
+                request_id,
+            )
             app_rows = await conn.fetch(
                 "SELECT id, status FROM public.owner_applications "
                 "WHERE approved_store_id = $1 AND applicant_user_id = $2",
