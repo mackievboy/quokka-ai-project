@@ -23,6 +23,7 @@ from app.services.llm_ad_execution_sql import V6ExecutionRepository
 from app.services.llm_ad_producer import V6ImageBridge,assemble_worker
 from app.services.llm_ad_stages import LLMAdStages,SNSPostImage
 from app.services.v6z6_validation import CurrentInputChanged
+from app.services.v6z6_current_input import SQLCurrentInputReader
 from app.services.storage import R2PrivateStore,WriteCredentials
 from app.services.service_http import ServiceHTTP
 from test_llm_ad_stages import BRIEF,POST,FakeRules
@@ -234,6 +235,13 @@ async def run(port,password,certificate):
             menu_id=UUID(menu['id'])
             original_price=await admin.fetchval('SELECT price FROM public.menus WHERE id=$1',menu_id)
             await admin.execute('UPDATE public.menus SET price=$2 WHERE id=$1',menu_id,(original_price or 0)+1)
+            # An isolated admin pool exercises the real SQL shape. Production
+            # still requires a separately approved, restricted read login.
+            local_read_pool=await pool('postgres')
+            current_reader=SQLCurrentInputReader(local_read_pool,
+                revision_binding(await repo.workflow_status(price_job,1)),snapshot)
+            observed=await current_reader(current_reader.binding,purpose='generate',remaining=3)
+            assert observed['today']['featured']['price']!=(menu['price'])
             async def current_source(binding,*,purpose,remaining):
                 source=await resolve(binding,purpose=purpose,remaining=remaining)
                 actual=await admin.fetchval('SELECT price FROM public.menus WHERE id=$1 AND store_id=$2',menu_id,binding.store_id)
