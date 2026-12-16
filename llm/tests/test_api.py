@@ -1,10 +1,9 @@
-"""6단계 점검: POST /generate API (오류 모양은 PR #20 후보 기준).
+"""생성 API 공통 오류 처리와 등록 경로를 확인한다.
 
 가짜 클라이언트만 쓰고, 진짜 OpenAI 클라이언트가 만들어지면 바로 실패하게 막아 둔다.
 """
 
 import copy
-import json
 import logging
 
 import openai
@@ -13,8 +12,8 @@ from fastapi.testclient import TestClient
 
 from app.generators.ad_copy import AdGenerationError
 from app import main
-from app.main import app, get_ad_client, get_ad_client_factory
-from tests.fakes import SAMPLE_AD_CONTENT, FakeAdClient
+from app.main import app, get_structured_client, get_structured_client_factory
+from tests.fakes import FakeStructuredClient
 from tests.helpers import REQUEST_DATA, AUTH, SERVICE_TOKEN
 from app.service_auth import SERVICE_TOKEN_ENV
 
@@ -37,20 +36,26 @@ class _Blocked:
 def _isolate(monkeypatch: pytest.MonkeyPatch):
     """테스트마다 진짜 클라이언트를 막고, 끝나면 가짜 클라이언트 설정을 지운다."""
     monkeypatch.setattr(openai, "OpenAI", _Blocked)
-    get_ad_client.cache_clear()
+    get_structured_client.cache_clear()
     yield
     app.dependency_overrides.clear()
-    get_ad_client.cache_clear()
+    get_structured_client.cache_clear()
 
 
-def use(fake: FakeAdClient) -> FakeAdClient:
+def use(fake: FakeStructuredClient) -> FakeStructuredClient:
     # 의존성은 "클라이언트를 만드는 함수"를 넘긴다. 가짜 클라이언트를 돌려주는 함수로 바꿔 끼운다.
-    app.dependency_overrides[get_ad_client_factory] = lambda: lambda: fake
+    app.dependency_overrides[get_structured_client_factory] = lambda: lambda: fake
     return fake
 
 
 def post(body: dict):
-    return client.post("/generate", json=body)
+    return client.post("/brief", json=body)
+
+
+def test_generate_removed():
+    assert "/generate" not in app.openapi()["paths"]
+    assert client.post("/generate", json=REQUEST_DATA).status_code == 404
+    assert TestClient(app).post("/generate", json=REQUEST_DATA).status_code == 404
 
 
 def test_health():
@@ -58,31 +63,6 @@ def test_health():
     assert response.status_code == 200
     # contracts_version: 검증 패키지 버전 (#91 10번, Backend가 설치한 버전과 같은지 보는 진단용)
     assert response.json() == {"status": "ok", "contracts_version": "0.1.0"}
-
-
-def test_정상_생성():
-    fake = use(FakeAdClient())
-    response = post(REQUEST_DATA)
-    body = response.json()
-    assert response.status_code == 200
-    assert body["content"] == SAMPLE_AD_CONTENT
-    assert body["issues"] == []
-    assert set(body["meta"]) == {"model", "elapsed_seconds", "input_tokens", "output_tokens"}
-    assert len(fake.calls) == 1
-    assert "꿀떡트럭" in fake.calls[0].user
-
-
-def test_규칙_위반이_있어도_200과_issues():
-    bad = copy.deepcopy(SAMPLE_AD_CONTENT)
-    bad["ad_title"] = "가" * 13
-    use(FakeAdClient(json.dumps(bad, ensure_ascii=False)))
-    response = post(REQUEST_DATA)
-    issues = response.json()["issues"]
-    codes = [(i["field"], i["code"]) for i in issues]
-    assert response.status_code == 200
-    assert ("ad_title", "TOO_LONG") in codes
-    assert all(code == code.upper() for _, code in codes)  # 응답의 code는 대문자
-    assert all(set(i) == {"field", "code", "message"} for i in issues)
 
 
 def _with(path: list, value: object) -> dict:
@@ -101,7 +81,7 @@ def _with(path: list, value: object) -> dict:
     pytest.param(_with(["store", "menus", 1, "price"], -1), ["store.menus[1].price"], id="메뉴 가격 음수"),
 ])
 def test_잘못된_입력은_400_INVALID_REQUEST(body, fields):
-    fake = use(FakeAdClient())
+    fake = use(FakeStructuredClient())
     response = post(body)
     error = response.json()["error"]
     assert response.status_code == 400
@@ -112,14 +92,14 @@ def test_잘못된_입력은_400_INVALID_REQUEST(body, fields):
 
 
 def test_400_응답에_입력값이_없음():
-    use(FakeAdClient())
+    use(FakeStructuredClient())
     response = post(_with(["store", "name"], "가" * 31))
     assert "가" * 31 not in response.text
 
 
 def test_JSON이_깨진_요청은_400_fields_빈_목록():
-    fake = use(FakeAdClient())
-    response = client.post("/generate", content="{not json", headers={"content-type": "application/json"})
+    fake = use(FakeStructuredClient())
+    response = client.post("/brief", content="{not json", headers={"content-type": "application/json"})
     error = response.json()["error"]
     assert response.status_code == 400
     assert error["code"] == "INVALID_REQUEST"
@@ -134,7 +114,7 @@ def test_JSON이_깨진_요청은_400_fields_빈_목록():
     ("unknown_kind", 500, "INTERNAL_ERROR"),
 ])
 def test_생성_실패_종류별_상태_코드(kind, status, code):
-    use(FakeAdClient(error=AdGenerationError(kind, f"{kind} 외부 원문 SHOULD-NOT-LEAK")))
+    use(FakeStructuredClient(error=AdGenerationError(kind, f"{kind} 외부 원문 SHOULD-NOT-LEAK")))
     response = post(REQUEST_DATA)
     error = response.json()["error"]
     assert response.status_code == status
@@ -144,31 +124,15 @@ def test_생성_실패_종류별_상태_코드(kind, status, code):
     assert "SHOULD-NOT-LEAK" not in response.text  # 내부 메시지 원문을 보여 주지 않음
 
 
-def test_깨진_생성_결과는_503():
-    use(FakeAdClient("{not json"))
-    response = post(REQUEST_DATA)
-    assert response.status_code == 503
-    assert response.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
-
-
-def test_키가_없으면_500_INTERNAL_ERROR():
-    # 가짜 클라이언트 없이 진짜 클라이언트 경로. conftest가 키·모델 환경변수를 지워 둠
-    response = post(REQUEST_DATA)
-    assert response.status_code == 500
-    assert response.json()["error"]["code"] == "INTERNAL_ERROR"
-    assert "OPENAI" not in response.text  # 환경변수 이름을 보여 주지 않음
-    assert client.get("/health").status_code == 200  # 키가 없어도 상태 확인은 됨
-
-
 def test_설정이_없어도_잘못된_입력은_400이고_클라이언트를_만들지_않음(monkeypatch: pytest.MonkeyPatch):
     # 가짜 클라이언트 없이 진짜 의존성 경로. 클라이언트를 만들려고 하면 기록한다.
     made = []
 
     def spy():
         made.append(1)
-        return get_ad_client()
+        return get_structured_client()
 
-    monkeypatch.setattr(main, "get_ad_client", spy)
+    monkeypatch.setattr(main, "get_structured_client", spy)
     response = post({})
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "INVALID_REQUEST"
@@ -179,7 +143,7 @@ def test_설정이_없어도_잘못된_입력은_400이고_클라이언트를_�
 
 
 def test_예상_밖_오류도_500_INTERNAL_ERROR_JSON(caplog: pytest.LogCaptureFixture):
-    use(FakeAdClient(error=RuntimeError("SENSITIVE_FAKE_ONLY")))
+    use(FakeStructuredClient(error=RuntimeError("SENSITIVE_FAKE_ONLY")))
     with caplog.at_level(logging.DEBUG):
         response = post(REQUEST_DATA)  # 예외가 테스트 밖으로 던져지지 않아야 함
     assert response.status_code == 500
@@ -195,8 +159,8 @@ def test_예상_밖_오류도_500_INTERNAL_ERROR_JSON(caplog: pytest.LogCaptureF
 
 
 def test_본문을_읽지_못하면_400_INVALID_REQUEST():
-    fake = use(FakeAdClient())
-    response = client.post("/generate", content=b"\xff", headers={"content-type": "application/json"})
+    fake = use(FakeStructuredClient())
+    response = client.post("/brief", content=b"\xff", headers={"content-type": "application/json"})
     assert response.status_code == 400
     assert response.json()["error"] == {"code": "INVALID_REQUEST", "message": "요청 내용을 확인해 주세요", "fields": []}
     assert fake.calls == []
@@ -205,25 +169,26 @@ def test_본문을_읽지_못하면_400_INVALID_REQUEST():
 def test_다른_HTTP_오류는_FastAPI_기본_모양():
     assert client.get("/no-such-path").status_code == 404
     assert client.get("/no-such-path").json() == {"detail": "Not Found"}
-    assert client.get("/generate").status_code == 405
+    assert client.get("/brief").status_code == 405
 
 
 def test_어떤_응답에도_키가_새지_않음(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("OPENAI_API_KEY", FAKE_SECRET)
     responses = []
-    use(FakeAdClient())
+    use(FakeStructuredClient())
     responses.append(post(REQUEST_DATA))
     responses.append(post({**REQUEST_DATA, "extra": 1}))
-    use(FakeAdClient(error=AdGenerationError("api_error", "OpenAI 연결 실패")))
+    use(FakeStructuredClient(error=AdGenerationError("api_error", "OpenAI 연결 실패")))
     responses.append(post(REQUEST_DATA))
     for response in responses:
         assert FAKE_SECRET not in response.text
         assert "sk-" not in response.text
 
 
-def test_문서_명세():
+@pytest.mark.parametrize("path", ["/brief", "/post"])
+def test_문서_명세(path):
     paths = client.get("/openapi.json").json()["paths"]
-    responses = paths["/generate"]["post"]["responses"]
+    responses = paths[path]["post"]["responses"]
     assert {"400", "500", "503"} <= set(responses)
     assert "502" not in responses
     assert responses["422"]["description"].startswith("사용하지 않음")  # FastAPI가 자동으로 넣는 422

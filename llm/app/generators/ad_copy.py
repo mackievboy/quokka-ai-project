@@ -171,7 +171,7 @@ class AdClient(Protocol):
 class GenerationResult:
     """생성 결과. 기록용 정보는 llm/AGENTS.md의 실제 호출 기록 규칙(모델·응답 시간·토큰)에 쓴다."""
 
-    content: BaseModel  # /generate는 AdContent, 두 단계 흐름은 각 단계의 LLM 출력 모델
+    content: BaseModel  # v5 생성기는 AdContent, 두 단계 흐름은 각 단계의 LLM 출력 모델
     model: str
     elapsed_seconds: float
     input_tokens: int
@@ -250,7 +250,7 @@ def _openai_from_env(http_client: object | None) -> tuple[str, openai.OpenAI]:
 def _create(client: openai.OpenAI, **request: object) -> ClientReply:
     """OpenAI Responses API를 한 번 부르고, 실패를 AdGenerationError로 바꿔 JSON 글을 돌려준다.
 
-    /generate와 두 단계 생성기(기획서·게시글)가 같은 오류 처리를 쓴다.
+    v5 생성기와 두 단계 생성기(기획서·게시글)가 같은 오류 처리를 쓴다.
     """
     try:
         # OpenAI 쪽에 응답을 저장하지 않는다 (사장님 입력이 담겨 있음).

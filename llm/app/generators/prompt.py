@@ -36,7 +36,7 @@ from app.schemas import (
     BriefToday,
 )
 
-# 기획서 프롬프트는 분위기가 없을 때 /generate와 다른 말을 쓴다 (실험 기획서 v6t와 같게).
+# 기획서 프롬프트는 분위기가 없을 때 v5 생성기와 다른 말을 쓴다 (실험 기획서 v6t와 같게).
 BRIEF_MOOD_NONE = "입력 없음"
 BRIEF_INTRO_NONE = "없음"  # 가게 한 줄 소개를 입력하지 않았을 때
 

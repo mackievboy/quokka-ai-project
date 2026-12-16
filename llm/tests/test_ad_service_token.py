@@ -1,21 +1,20 @@
-"""생성 경로(/brief·/post·/generate)의 서비스 토큰 확인.
+"""생성 경로(/brief·/post)의 서비스 토큰 확인.
 
 토큰이 맞지 않으면 본문을 읽거나 모델을 부르기 전에 멈추는지 본다. 가짜 클라이언트만 쓴다.
 """
 
-import json
 import logging
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app.main import app, get_ad_client_factory, get_structured_client_factory
+from app.main import app, get_structured_client_factory
 from app.service_auth import SERVICE_TOKEN_ENV
-from tests.fakes import SAMPLE_AD_CONTENT, SAMPLE_BRIEF_DRAFT, FakeAdClient, FakeStructuredClient
+from tests.fakes import FakeStructuredClient
 from tests.helpers import AUTH, REQUEST_DATA, SERVICE_TOKEN
 
 http = TestClient(app)
-PATHS = ("/brief", "/post", "/generate")
+PATHS = ("/brief", "/post")
 
 
 @pytest.fixture
@@ -25,14 +24,9 @@ def made() -> list[str]:
 
     def structured():
         calls.append("structured")
-        return FakeStructuredClient(json.dumps(SAMPLE_BRIEF_DRAFT, ensure_ascii=False))
-
-    def ad():
-        calls.append("ad")
-        return FakeAdClient(json.dumps(SAMPLE_AD_CONTENT, ensure_ascii=False))
+        return FakeStructuredClient()
 
     app.dependency_overrides[get_structured_client_factory] = lambda: structured
-    app.dependency_overrides[get_ad_client_factory] = lambda: ad
     yield calls
     app.dependency_overrides.clear()
 
@@ -87,8 +81,7 @@ def test_소문자_bearer도_받는다(monkeypatch, made):
 def test_맞는_토큰이면_생성한다(monkeypatch, made):
     monkeypatch.setenv(SERVICE_TOKEN_ENV, SERVICE_TOKEN)
     assert http.post("/brief", json=REQUEST_DATA, headers=AUTH).status_code == 200
-    assert http.post("/generate", json=REQUEST_DATA, headers=AUTH).status_code == 200
-    assert made == ["structured", "ad"]
+    assert made == ["structured"]
 
 
 def test_토큰은_응답과_로그에_남지_않는다(monkeypatch, made, caplog):
@@ -128,8 +121,7 @@ def test_앞_경로가_붙은_배포에서도_토큰_없으면_401(monkeypatch, 
 def test_앞_경로가_붙은_배포에서_맞는_토큰이면_생성한다(monkeypatch, made):
     monkeypatch.setenv(SERVICE_TOKEN_ENV, SERVICE_TOKEN)
     assert behind_proxy.post("/llm/brief", json=REQUEST_DATA, headers=AUTH).status_code == 200
-    assert behind_proxy.post("/llm/generate", json=REQUEST_DATA, headers=AUTH).status_code == 200
-    assert made == ["structured", "ad"]
+    assert made == ["structured"]
 
 
 @pytest.mark.parametrize("client", [http, behind_proxy], ids=["root", "llm"])

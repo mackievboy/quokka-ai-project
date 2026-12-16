@@ -31,13 +31,12 @@
 | `POST /instagram/prepare` | 게시 준비 (컨테이너 만들기) | Meta 여러 번 | 필요 |
 | `POST /instagram/publish` | 준비한 컨테이너 게시 | Meta 1~2번 | 필요 |
 | `POST /instagram/reconcile` | 컨테이너 상태 한 번 읽기 | Meta 1번 | 필요 |
-| `POST /generate` | 이전 한 번에 만들기 흐름 (v5) | 1번 | 필요 |
 
 - 서비스 토큰: 헤더 `Authorization: Bearer <LLM_SERVICE_TOKEN>`. `/health`를 뺀 모든 경로가 요청 본문을 읽기 전에 검사한다(`app/service_auth.py`).
   - 토큰이 없거나 틀리면 401 `UNAUTHORIZED`이고 모델을 부르지 않는다.
   - Authorization 헤더가 두 개 이상이어도 401이다. 앞 경로(root_path, 예: `/llm/brief`)가 붙어도 서버가 생성 경로로 실행하는 요청이면 똑같이 검사한다.
   - 서버에 토큰이 설정되지 않았으면 생성 경로는 500 `INTERNAL_ERROR`, `/instagram/*`은 503 `SERVICE_UNAVAILABLE`이다(인스타 계약 1.4).
-- `/generate`는 두 단계 흐름(`/brief`→`/post`) 이전 방식이다. 새 연동에는 쓰지 않는다.
+- 기존 `POST /generate`는 제거되어 404를 반환한다. `/brief`로 기획서를 만든 뒤 이미지 생성 결과와 함께 `/post`에 전달한다.
 - 요청·응답 칸은 `app/schemas.py`(광고), `app/publishing/api_schemas.py`(인스타)에 있다. 서버를 띄우면 `/docs`에서도 볼 수 있다.
 - 오류 모양은 공통으로 `{"error": {"code", "message", "fields"}}`이다. `message`에는 정해진 안내 문장만 넣고 외부 오류 원문이나 사장님 입력은 넣지 않는다.
 
@@ -77,10 +76,10 @@
 ```text
 llm/
 ├── app/
-│   ├── main.py              # 앱 조립, /health·/generate·/brief·/post
+│   ├── main.py              # 앱 조립, /health·/brief·/post
 │   ├── schemas.py           # LLM 출력 모양 + 검증 패키지의 계약 모델을 다시 내보냄
 │   ├── generators/
-│   │   ├── ad_copy.py       # OpenAI 호출(시간·재시도), /generate
+│   │   ├── ad_copy.py       # OpenAI 호출(시간·재시도), v5 생성기
 │   │   ├── prompt.py        # /brief 기획서
 │   │   ├── post.py          # /post 생성·편집·심사·고르기
 │   │   └── caption.py       # 인스타에 올릴 글 조립 (게시글 + 가게 정보, 길이·태그 검사)
@@ -105,7 +104,7 @@ llm/
 
 | 이름 | 쓰는 곳 | 필수 |
 |---|---|---|
-| `OPENAI_API_KEY` | `/brief`·`/post`·`/generate` | 필수 (없으면 503) |
+| `OPENAI_API_KEY` | `/brief`·`/post` | 필수 (없으면 500) |
 | `OPENAI_MODEL` | 같음 | 필수 |
 | `LLM_SERVICE_TOKEN` | 서비스 인증 (32자 이상) | 필수 (없으면 `/health` 밖 모든 경로를 막음) |
 | `IG_USER_ID`, `IG_API_HOST`, `IG_ACCESS_TOKEN` | 인스타 게시 계정 | 인스타 경로에 필수 |
@@ -140,7 +139,7 @@ python -m venv .venv
 - 프롬프트는 `prompts/`에 있다.
   - 기획서: `brief_system.txt`, `brief_user.txt`, `brief_fact_rules.txt`, `brief_creative_rules.txt`
   - 게시글: 생성 `post_system.txt`·`post_user.txt`, 편집 `post_edit_system.txt`, 심사 `post_judge_system.txt`
-  - `/generate`: `system.txt`, `user.txt`
+  - v5 생성기 전용 (HTTP API에서 사용하지 않음): `system.txt`, `user.txt`
 - 바꾸면 [`prompts/CHANGELOG.md`](prompts/CHANGELOG.md)에 바꾼 것, 이유, 확인 결과(모델, 호출 수, 비용)를 적는다.
 - 기획서 프롬프트나 규칙 줄을 바꾸면 `schemas.py`의 `BRIEF_VERSION`을 올린다. 기획서 모양은 Backend·Image와의 계약이라 함께 협의한다.
 

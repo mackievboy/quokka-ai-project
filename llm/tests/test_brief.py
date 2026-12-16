@@ -61,8 +61,8 @@ def test_한_줄_소개_길이_제한():
     BriefRequest.model_validate(edited(lambda d: d["store"].update(intro="가" * STORE_INTRO_MAX)))
 
 
-def test_generate는_한_줄_소개를_받지_않음():
-    # /generate 입력(AdRequest)은 그대로: 모르는 칸은 거부한다
+def test_v5_입력은_한_줄_소개를_받지_않음():
+    # v5 생성기 입력(AdRequest)은 그대로: 모르는 칸은 거부한다
     with pytest.raises(ValueError):
         AdRequest.model_validate(edited(lambda d: d["store"].update(intro="망원 떡볶이 트럭")))
 
