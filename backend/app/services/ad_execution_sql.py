@@ -164,17 +164,23 @@ class ExecutionRepository:
             raise ExecutionError('EXECUTOR_NOT_CONFIGURED')
         return row
 
-    async def enqueue(self, store_id, job_id, source_asset_id, source_sha256, budgets, request_key, *, plan, expected_revision=0):
+    async def enqueue(self, store_id, job_id, source_asset_id, source_sha256, budgets, request_key, *,
+                      plan, expected_revision=0, image_job_id=None):
         """Trusted backend command after original-asset authorization; no HTTP route."""
         if any(not isinstance(v, UUID) for v in (store_id,job_id,source_asset_id,request_key)) or type(budgets) is not Budgets:
             raise ExecutionError('INVALID_EXECUTION_INPUT')
         if type(expected_revision) is not int or not 0<=expected_revision<2147483647:
             raise ExecutionError('INVALID_EXECUTION_INPUT')
+        if image_job_id is not None and (not isinstance(image_job_id, UUID) or expected_revision != 0):
+            raise ExecutionError('INVALID_EXECUTION_INPUT')
         digest(source_sha256)
         if type(plan) is not WorkflowPlan or plan.brief_seconds+plan.image_submit_seconds+plan.post_seconds+budgets.storage_seconds>=budgets.total_seconds:
             raise ExecutionError('INVALID_STAGE_BUDGETS')
-        fingerprint = snapshot_hash(dict(source_asset_id=str(source_asset_id),source_sha256=source_sha256,
-            budgets=asdict(budgets),plan=asdict(plan),expected_revision=expected_revision))
+        request = dict(source_asset_id=str(source_asset_id),source_sha256=source_sha256,
+            budgets=asdict(budgets),plan=asdict(plan),expected_revision=expected_revision)
+        if image_job_id is not None:
+            request['image_job_id'] = str(image_job_id)
+        fingerprint = snapshot_hash(request)
         async with self.transaction() as c:
             control = await self._control(c)
             job = await c.fetchrow('SELECT j.input_snapshot FROM public.ad_jobs j '
@@ -221,7 +227,7 @@ class ExecutionRepository:
                     "VALUES($1,$2,$3,$4,1,$5,'queued')",job_id,revision,store_id,channel,uuid4())
             await c.execute('INSERT INTO ad_execution.workflows(job_id,revision,store_id,image_job_id,image_parent_job_id,image_revision,'
                 'engine_version,engine_package_sha256,brief_seconds,image_submit_seconds,post_seconds,prepared_input,operation_id) '
-                'VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13)',job_id,revision,store_id,uuid4(),parent,image_revision,
+                'VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13)',job_id,revision,store_id,image_job_id or uuid4(),parent,image_revision,
                 plan.engine.version,plan.engine.package_sha256,plan.brief_seconds,plan.image_submit_seconds,plan.post_seconds,json.dumps(prepared),uuid4())
             return revision
 

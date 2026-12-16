@@ -50,9 +50,27 @@ async def run(port,password,certificate):
         record,_=await OwnerRepository(OwnerDatabase(op)).submit(owner.A,store,'runtime-'+str(uuid4()),
             JobCreate(menu_ids=[str(menu)],featured_menu_id=str(menu),session_id=str(session)))
         job=UUID(record.id)
-        await repo.enqueue(store,job,uuid4(),execution.SHA,execution.BUDGET,uuid4(),plan=execution.PLAN)
+        source_asset, request_key, fixed_image_job = uuid4(), uuid4(), uuid4()
+        assert await repo.enqueue(
+            store, job, source_asset, execution.SHA, execution.BUDGET, request_key,
+            plan=execution.PLAN, image_job_id=fixed_image_job,
+        ) == 1
+        assert await repo.enqueue(
+            store, job, source_asset, execution.SHA, execution.BUDGET, request_key,
+            plan=execution.PLAN, image_job_id=fixed_image_job,
+        ) == 1
+        await execution.rejects(
+            repo.enqueue(store, job, source_asset, execution.SHA, execution.BUDGET, request_key,
+                         plan=execution.PLAN, image_job_id=uuid4()),
+            'IDEMPOTENCY_CONFLICT',
+        )
+        assert await admin.fetchval(
+            'SELECT image_job_id FROM ad_execution.workflows WHERE job_id=$1 AND revision=1', job,
+        ) == fixed_image_job
         stage=await repo.claim_stage()
         assert stage is not None and stage.binding.job_id==job and stage.stage=='brief'
+        assert stage.binding.image_job_id == fixed_image_job
+        print('PASS: approved Image ID persists across registration replay and conflicting IDs are rejected', flush=True)
         approval=ImageCandidate(stage.binding,'https://candidate.example.invalid','synthetic',
             'synthetic-runtime-rc1','c'*64)
         registry=ImageCandidatePins(repo)
