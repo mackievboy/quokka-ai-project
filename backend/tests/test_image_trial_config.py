@@ -137,7 +137,7 @@ class TrialConfigTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(config, "open_database", new_callable=AsyncMock),
             patch.object(config, "close_database", new_callable=AsyncMock) as close,
-            patch.object(config, "ExecutionRepository", return_value=repository),
+            patch.object(config, "TrialExecutionRepository", return_value=repository),
         ):
             source = await value.resolve(self.binding, purpose="generate", remaining=2)
             self.assertEqual(source.record["input_snapshot"], SNAPSHOT)
@@ -179,7 +179,7 @@ class TrialConfigTests(unittest.IsolatedAsyncioTestCase):
                 with (
                     patch.object(runtime, "open_database", new_callable=AsyncMock),
                     patch.object(runtime, "close_database", new_callable=AsyncMock),
-                    patch.object(runtime, "ExecutionRepository", return_value=repository),
+                    patch.object(runtime, "TrialExecutionRepository", return_value=repository),
                     patch.object(runtime, "ExecutionProducer", return_value=producer),
                     patch.object(runtime, "check_image_ready", new_callable=AsyncMock) as ready,
                     patch.object(runtime, "ImageCandidatePins") as pins,

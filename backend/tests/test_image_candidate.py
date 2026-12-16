@@ -199,7 +199,7 @@ class CandidateTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(image_trial_runtime, 'open_database', new_callable=AsyncMock) as open_db,
             patch.object(image_trial_runtime, 'close_database', new_callable=AsyncMock) as close_db,
-            patch.object(image_trial_runtime, 'ExecutionRepository', return_value=repository),
+            patch.object(image_trial_runtime, 'TrialExecutionRepository', return_value=repository),
             patch.object(image_trial_runtime, 'ImageCandidatePins', return_value=self.pins),
         ):
             self.assertEqual(await image_trial_runtime.run_trial(runtime, 'advance'), 'advanced')
@@ -223,7 +223,7 @@ class CandidateTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(image_trial_runtime, 'open_database', new_callable=AsyncMock),
             patch.object(image_trial_runtime, 'close_database', new_callable=AsyncMock),
-            patch.object(image_trial_runtime, 'ExecutionRepository', return_value=repository),
+            patch.object(image_trial_runtime, 'TrialExecutionRepository', return_value=repository),
             patch.object(image_trial_runtime, 'ImageCandidatePins', return_value=self.pins),
         ):
             self.assertEqual(await image_trial_runtime.run_trial(runtime, 'reconcile-image'), 'reconciled')
@@ -260,7 +260,7 @@ class CandidateTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(image_trial_runtime, 'open_database', new_callable=AsyncMock) as open_db,
             patch.object(image_trial_runtime, 'close_database', new_callable=AsyncMock) as close_db,
-            patch.object(image_trial_runtime, 'ExecutionRepository', return_value=repository),
+            patch.object(image_trial_runtime, 'TrialExecutionRepository', return_value=repository),
             patch.object(image_trial_runtime, 'ImageCandidatePins', return_value=self.pins),
         ):
             with self.assertRaises(ExecutionError) as error:

@@ -1,5 +1,6 @@
 """RC2-only DB timing. Never record SQL text, arguments, DSNs or driver messages."""
 
+import asyncio
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 import json
@@ -42,6 +43,7 @@ class TrialDBDiagnostics:
         self.sink = sink if sink is not None else write_diagnostic
         self.clock = clock if clock is not None else time.monotonic
         self.command_timeout_seconds = command_timeout_seconds
+        self.pending_cleanups = set()
 
     def emit(self, event, phase, **fields):
         try:
@@ -134,3 +136,58 @@ class _TracedPool:
                     self.trace.emit("error", "detach_logger", causes=exception_chain(error))
             with self.trace.span("release"):
                 await manager.__aexit__(*failure)
+
+
+@asynccontextmanager
+async def trial_transaction(pool, trace, *, timeout, isolation, audit):
+    """Bound acquire + SQL + COMMIT; bound cleanup separately.
+
+    A successful COMMIT must not be reported as a failed transaction solely
+    because pool reset/release failed. An ambiguous COMMIT or external task
+    cancellation is never converted to success. The pool remains responsible
+    for discarding unusable connections; the next DB operation audits again.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    manager = pool.acquire(timeout=timeout)
+    acquired = committed = False
+    try:
+        async with asyncio.timeout_at(deadline):
+            connection = await manager.__aenter__()
+            acquired = True
+            async with connection.transaction(isolation=isolation):
+                await connection.execute('SET TRANSACTION READ WRITE')
+                await audit(connection)
+                yield connection
+            # Set only after the transaction context acknowledged COMMIT.
+            committed = True
+    finally:
+        if acquired:
+            original = sys.exc_info()
+            # asyncpg.release() shields its own reset task. Cancelling its waiter
+            # at our cleanup deadline can orphan the reset exception. Keep that
+            # waiter alive and explicitly observe its eventual result instead.
+            cleanup = asyncio.create_task(manager.__aexit__(*original))
+            trace.pending_cleanups.add(cleanup)
+
+            def cleanup_finished(task):
+                trace.pending_cleanups.discard(task)
+                error = asyncio.CancelledError() if task.cancelled() else task.exception()
+                if error is not None:
+                    trace.emit('error', 'release_cleanup', commit_acknowledged=committed,
+                               causes=exception_chain(error))
+
+            cleanup.add_done_callback(cleanup_finished)
+            try:
+                async with asyncio.timeout(timeout):
+                    await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                trace.emit('error', 'release_after_transaction',
+                           commit_acknowledged=committed,
+                           causes=exception_chain(error))
+                if not committed and original[0] is None:
+                    raise
+                # Never let cleanup replace the original transaction error.
+                # After acknowledged COMMIT, preserve its result instead.

@@ -13,7 +13,7 @@ from uuid import UUID
 from app.core.config import DatabaseSettings
 from app.core.database import close_database, open_database
 from app.services.ad_execution import Budgets, ExecutionError, RevisionBinding, WorkflowPlan
-from app.services.ad_execution_sql import ExecutionRepository
+from app.services.image_trial_repository import TrialExecutionRepository
 from app.services.execution_producer import ExecutionProducer, ImageValidation, PreparedExecution
 from app.services.image_candidate import ImageCandidatePins, ImageTrialApproval
 from app.services.image_client import ImageAccess, ImageClient, ImageRoute
@@ -76,7 +76,7 @@ async def run_trial(runtime: ImageTrialRuntime, operation: str, *, dispatch_id: 
                     transaction_timeout_seconds=DATABASE_TRANSACTION_SECONDS):
         pool = await open_database(database)
     try:
-        repository = ExecutionRepository(trace.wrap_pool(pool), db_timeout=DATABASE_TRANSACTION_SECONDS)
+        repository = TrialExecutionRepository(pool, trace, db_timeout=DATABASE_TRANSACTION_SECONDS)
         image = ImageClient(
             runtime.image_http, runtime.image_route, runtime.image_credentials, runtime.ready_validator,
             candidates={candidate.binding.image_job_id: candidate},

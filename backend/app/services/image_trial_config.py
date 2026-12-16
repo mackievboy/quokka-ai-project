@@ -18,7 +18,7 @@ from app.core.config import load_database_settings
 from app.core.database import close_database, open_database
 from app.schemas.ad_jobs import InputSnapshot
 from app.services.ad_execution import Budgets, EnginePin, ExecutionError, RevisionBinding, StageResult, WorkflowPlan, snapshot_hash
-from app.services.ad_execution_sql import ExecutionRepository
+from app.services.image_trial_repository import TrialExecutionRepository
 from app.services.execution_producer import ImageValidation, PreparedExecution
 from app.services.image_candidate import ImageCandidate, ImageTrialApproval, image_json_sha256
 from app.services.image_client import ImageAccess, ImageRoute
@@ -196,7 +196,7 @@ def build_runtime(profile_path):
                         command_timeout_seconds=database.command_timeout):
             pool = await open_database(database)
         try:
-            async with ExecutionRepository(trace.wrap_pool(pool), db_timeout=min(DATABASE_TRANSACTION_SECONDS, remaining)).transaction() as connection:
+            async with TrialExecutionRepository(pool, trace, db_timeout=min(DATABASE_TRANSACTION_SECONDS, remaining)).transaction() as connection:
                 row = await connection.fetchrow(
                     """
                     SELECT j.input_snapshot, j.created_by, j.state
