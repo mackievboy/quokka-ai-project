@@ -126,7 +126,9 @@ class NativeConfigTests(unittest.IsolatedAsyncioTestCase):
                     return dict(login='quokka_v6_current_reader_login',
                         session_login='quokka_v6_current_reader_login', row_security='on',
                         rolsuper=False,rolbypassrls=False,rolcreaterole=False,rolcreatedb=False)
-                return dict(relkind='r',relrowsecurity=self.rejected!='rls',
+                self_test.assertIn('c.relkind::text', query)
+                return dict(relkind='v' if self.rejected=='relkind' else 'r',
+                            relrowsecurity=self.rejected!='rls',
                             relforcerowsecurity=True)
             async def fetchval(self, query, *args):
                 if 'has_table_privilege' in query:
@@ -140,7 +142,7 @@ class NativeConfigTests(unittest.IsolatedAsyncioTestCase):
         connection=Connection()
         pool=Pool()
         await audit_current_reader(pool,'quokka_v6_current_reader_login')
-        for reason in ('rls','write','column'):
+        for reason in ('relkind','rls','write','column'):
             connection.rejected=reason
             with self.subTest(reason=reason), self.assertRaises(ExecutionError) as error:
                 await audit_current_reader(pool,'quokka_v6_current_reader_login')

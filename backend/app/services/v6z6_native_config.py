@@ -155,7 +155,7 @@ async def audit_current_reader(pool, expected):
                     raise ValueError()
                 for table, names in columns.items():
                     relation = await connection.fetchrow(
-                        'SELECT c.relkind,c.relrowsecurity,c.relforcerowsecurity '
+                        'SELECT c.relkind::text AS relkind,c.relrowsecurity,c.relforcerowsecurity '
                         'FROM pg_class c WHERE c.oid=$1::regclass', table)
                     if (relation is None or relation['relkind'] != 'r'
                             or relation['relrowsecurity'] is not True
