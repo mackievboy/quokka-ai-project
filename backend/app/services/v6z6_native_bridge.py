@@ -34,6 +34,9 @@ def checked_business(request, current, projected):
                 or request['job']['business'] != projected
                 or type(request['prepared']) is not dict
                 or json_bytes(request['prepared'], 32768, sort_keys=True) != json_bytes(current, 32768, sort_keys=True)
+                or request['job']['product'] != current['today']['featured']['name']
+                or request['job']['business']['mark'] != current['store']['name']
+                or request['job']['business']['place'] != current['today']['place']
                 or request['prepared']['today']['featured']['price'] != current['today']['featured']['price']
                 or request['prepared']['today']['place'] != current['today']['place']
                 or request['prepared']['today']['start_at'] != current['today']['start_at']
@@ -156,7 +159,7 @@ class NativeImageBridge:
         channel = status['content']['channels']['sns']
         return receipt_bound_sns(binding, artifact, body,
             {'sns_copy': channel['copy'], 'sns_concept': channel['concept']},
-            status['receipt'], owner_sha256=guard.owner_sha256, limits=self.limits)
+            status['receipt'], owner_sha256=guard.receipt_owner_sha256, limits=self.limits)
 
     def callbacks(self, *, image_approved):
         from app.services.llm_ad_producer import V6ImageBridge

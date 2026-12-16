@@ -11,6 +11,7 @@ import httpx
 from app.services.ad_execution import ExecutionError, prepare_input
 from app.services.image_candidate import image_json_sha256
 from app.services.image_client import ImageAccess
+from app.services.llm_client import _json
 from app.services.service_http import ServiceHTTP
 from app.services.v6z6_image_http import NativeHTTPRoute, PROFILE, RUNTIME
 from app.services.v6z6_native_bridge import NativeImageBridge, checked_business
@@ -26,20 +27,40 @@ class NativeBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.binding, source, self.artifact, receipt = material()
         self.route = NativeHTTPRoute(self.binding.revision_binding(), 'synthetic-store', 'c'*64, 'd'*64)
         self.prepared = prepare_input(source.record['input_snapshot'])
-        self.business = dict(mark='approved synthetic mark', place='Synthetic place', price='0',
+        self.business = dict(mark=self.prepared['store']['name'], place=self.prepared['today']['place'], price='0',
                              date='synthetic date', time='synthetic time')
         self.request = dict(binding=self.route.input_binding,
             snapshot=deepcopy(source.record['input_snapshot']), prepared=deepcopy(self.prepared),
-            job=dict(product='Synthetic meal', facts='Synthetic', year=2026, state='ready',
+            job=dict(product=self.prepared['today']['featured']['name'], facts='Synthetic', year=2026, state='ready',
                      business=deepcopy(self.business)),
             photo_base64=base64.b64encode(source.photo_bytes).decode('ascii'))
         self.source_value = replace(source, submission=deepcopy(self.request),
                                     expected_attempts={'sns': 1, 'landing': 1})
         self.brief = replace(result(lease()), binding=self.route.binding)
         self.brief = replace(self.brief, request_sha256=self.brief.prepared_sha256)
-        receipt['binding']['owner_sha256'] = image_json_sha256(self.request['job'])
+        receipt['binding']['owner_sha256'] = image_json_sha256({**self.request['job'],
+            'design_brief': _json(self.brief.body)['brief']})
+        receipt['binding']['input_snapshot_sha256'] = image_json_sha256(self.request['snapshot'])
+        receipt['binding']['image_parent_job_id'] = None
         receipt['image_status'] = 'partial'
         receipt['channels']['landing'] = {'status': 'hold', 'attempt': 1}
+        receipt['channels']['thumbnail'] = {'status': 'rendered', 'attempt': 1}
+        receipt['storage_confirmation'] = 'not_observed'
+        for name, media, width, height in (
+            ('base-art.png', 'image/png', 2, 3),
+            ('artwork.svg', 'image/svg+xml', None, None),
+            ('information.svg', 'image/svg+xml', None, None),
+            ('information-fields.json', 'application/json', None, None),
+            ('app-512.jpg', 'image/jpeg', 512, 512),
+        ):
+            meta = dict(channel='thumbnail' if name == 'app-512.jpg' else 'sns',
+                attempt=1, content_type=media, byte_length=12,
+                sha256=hashlib.sha256(name.encode()).hexdigest())
+            if width is not None:
+                meta.update(width=width, height=height)
+            if name == 'app-512.jpg':
+                meta['derived_from_sha256'] = self.artifact.sha256
+            receipt['assets'][name] = meta
         self.status = dict(status='partial', image_job_id=str(self.binding.image_job_id),
             image_revision=1, retry_safe=False, rendition=PROFILE,
             runtime_sha256=self.route.worker_sha256, simulated_transport=False,
@@ -48,8 +69,12 @@ class NativeBridgeTests(unittest.IsolatedAsyncioTestCase):
             prepared_sha256=self.brief.prepared_sha256,
             intake_owner_sha256=image_json_sha256(self.request['job']),
             native_sns_sha256=self.artifact.sha256, receipt=receipt,
-            content={'post_ready': False, 'channels': {'sns': {
-                'copy': 'actual synthetic engine copy', 'concept': 'synthetic concept'}}})
+            content={'post_ready': False, 'post_block_reason': 'BRIEF_REQUIRES_BACKEND_VALIDATION',
+                'job_id': str(self.binding.image_job_id), 'revision': 1, 'status': 'partial',
+                'product': self.request['job']['product'], 'business': deepcopy(self.business),
+                'design_brief': _json(self.brief.body)['brief'],
+                'channels': {'sns': {'copy_scope': 'original_engine_label',
+                    'copy': 'actual synthetic engine copy', 'concept': 'synthetic concept'}}})
         self.ready = dict(status='ready', mode='personal-live', engine_version=self.binding.engine.version,
             runtime=RUNTIME, runtime_sha256=self.route.runtime_sha256, generation_ready=False,
             launcher_ready=True, new_generation_admission=True, simulated_transport=False)
@@ -85,7 +110,8 @@ class NativeBridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_receipt_rendered_channel_and_official_png_verifier_gate_post(self):
         observed = await self.bridge.lookup_channel(self.binding, 2)
         self.assertEqual(observed.outcome, 'rendered')
-        self.assertEqual(observed.artifacts, (self.artifact,))
+        self.assertIn(self.artifact, observed.artifacts)
+        self.assertEqual(len(observed.artifacts), 6)
         self.assertEqual(await self.bridge.fetch(self.binding, self.artifact, 2),
                          (self.source_value.photo_bytes, 'image/png'))
         post = await self.bridge.sns_image(self.binding, self.artifact, self.source_value.photo_bytes, 2)
@@ -94,13 +120,20 @@ class NativeBridgeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_status_rejects_changed_revision_attempt_receipt_sha_and_copy(self):
         guard = NativeStatusGuard(self.route, self.request, self.brief.body, {'sns':1,'landing':1})
-        for change in ('revision','attempt','sha','copy','owner','brief','worker'):
+        for change in ('revision','attempt','sha','copy','copy_scope','content_owner',
+                       'owner','receipt_owner','snapshot','thumbnail','missing_asset','brief','worker'):
             value = deepcopy(self.status)
             if change == 'revision': value['binding']['backend_revision'] = 2
             if change == 'attempt': value['receipt']['channels']['sns']['attempt'] = 2
             if change == 'sha': value['native_sns_sha256'] = 'f'*64
             if change == 'copy': value['content']['channels']['sns']['copy'] = ''
+            if change == 'copy_scope': value['content']['channels']['sns']['copy_scope'] = 'unverified'
+            if change == 'content_owner': value['content']['business']['mark'] = 'changed'
             if change == 'owner': value['intake_owner_sha256'] = 'f'*64
+            if change == 'receipt_owner': value['receipt']['binding']['owner_sha256'] = 'f'*64
+            if change == 'snapshot': value['receipt']['binding']['input_snapshot_sha256'] = 'f'*64
+            if change == 'thumbnail': value['receipt']['channels']['thumbnail']['status'] = 'hold'
+            if change == 'missing_asset': del value['receipt']['assets']['artwork.svg']
             if change == 'brief': value['brief_body_sha256'] = 'f'*64
             if change == 'worker': value['runtime_sha256'] = 'f'*64
             with self.subTest(change=change), self.assertRaises(ExecutionError):
@@ -131,3 +164,11 @@ class NativeBridgeTests(unittest.IsolatedAsyncioTestCase):
         changed = deepcopy(self.request)
         changed['job']['business']['price'] = '1000'
         with self.assertRaises(ExecutionError): checked_business(changed, self.prepared, self.business)
+        changed = deepcopy(self.request)
+        changed['job']['product'] = 'Another menu'
+        with self.assertRaises(ExecutionError): checked_business(changed, self.prepared, self.business)
+        for field in ('mark', 'place'):
+            changed = deepcopy(self.request)
+            projected = deepcopy(self.business)
+            changed['job']['business'][field] = projected[field] = 'Other value'
+            with self.assertRaises(ExecutionError): checked_business(changed, self.prepared, projected)

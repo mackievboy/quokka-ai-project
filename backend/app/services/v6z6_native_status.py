@@ -11,11 +11,19 @@ import hashlib
 from app.services.ad_execution import (Binding, ExecutionError, IMAGE_NAMES,
                                        Observation, RevisionBinding, image_artifacts)
 from app.services.image_candidate import image_json_sha256
+from app.services.llm_client import _json
 from app.services.service_http import json_bytes
 from app.services.v6z6_image_http import NativeHTTPRoute, PROFILE
 
 
 _ASSET_CHANNEL = {name: 'landing' if name.startswith('landing') else 'sns' for name in IMAGE_NAMES}
+_NATIVE_FILES = {
+    'sns': {'final.png', 'base-art.png', 'artwork.svg', 'information.svg',
+            'information-fields.json', 'app-512.jpg'},
+    'landing': {'landing.png', 'landing-result.json'},
+}
+_NATIVE_STATES = {'pending', 'running', 'cancel_requested', 'rendered',
+                  'hold', 'failed', 'interrupted', 'cancelled'}
 
 
 @dataclass(frozen=True, repr=False)
@@ -34,13 +42,23 @@ class NativeStatusGuard:
                     or self.expected_attempts != {'sns': 1, 'landing': 1}
                     or self.request['binding'] != self.route.input_binding):
                 raise ValueError()
+            body = _json(self.brief_body)
+            if type(body) is not dict or type(body.get('brief')) is not dict:
+                raise ValueError()
             json_bytes(self.request, 16 * 1024 * 1024)
         except Exception:
             raise ExecutionError('V6_NATIVE_STATUS_CONFIGURATION_REJECTED') from None
 
     @property
-    def owner_sha256(self):
+    def intake_owner_sha256(self):
         return image_json_sha256(self.request['job'])
+
+    @property
+    def receipt_owner_sha256(self):
+        # native_binding.material adds design_brief before the X-050 receipt.
+        # The intake provenance remains the digest of the plain job object.
+        return image_json_sha256({**self.request['job'],
+                                  'design_brief': _json(self.brief_body)['brief']})
 
     @property
     def prepared_sha256(self):
@@ -69,53 +87,73 @@ class NativeStatusGuard:
                     or value.get('binding') != self.route.input_binding
                     or value.get('brief_body_sha256') != hashlib.sha256(self.brief_body).hexdigest()
                     or value.get('prepared_sha256') != self.prepared_sha256
-                    or value.get('intake_owner_sha256') != self.owner_sha256
+                    or value.get('intake_owner_sha256') != self.intake_owner_sha256
                     or type(receipt) is not dict or type(value.get('content')) is not dict):
                 raise ValueError()
             rb = receipt['binding']
             expected = {
                 'backend_store_id': str(binding.store_id), 'backend_job_id': str(binding.job_id),
+                'input_snapshot_sha256': image_json_sha256(self.request['snapshot']),
                 'photo_asset_id': str(binding.source_asset_id), 'source_sha256': binding.source_sha256,
                 'image_job_id': str(binding.image_job_id), 'image_revision': binding.image_revision,
+                'image_parent_job_id': None,
                 'engine_version': binding.engine.version,
                 'engine_package_sha256': binding.engine.package_sha256,
-                'owner_sha256': self.owner_sha256,
+                'owner_sha256': self.receipt_owner_sha256,
             }
             if type(rb) is not dict or any(rb.get(key) != item or type(rb.get(key)) is not type(item)
                                                 for key, item in expected.items()):
                 raise ValueError()
-            if receipt.get('image_status') != status or receipt.get('storage_confirmation') not in (None, 'not_observed'):
+            if (receipt.get('image_status') != status
+                    or receipt.get('storage_confirmation') != 'not_observed'):
                 raise ValueError()
             channels, assets = receipt['channels'], receipt['assets']
             content = value['content']
-            if (type(channels) is not dict or set(channels) != {'sns', 'landing'}
+            if (type(channels) is not dict or set(channels) != {'sns', 'landing', 'thumbnail'}
                     or type(assets) is not dict or not assets or not set(assets) <= set(IMAGE_NAMES)
-                    or type(content.get('channels')) is not dict or content.get('post_ready') is not False):
+                    or type(content.get('channels')) is not dict or content.get('post_ready') is not False
+                    or content.get('post_block_reason') != 'BRIEF_REQUIRES_BACKEND_VALIDATION'
+                    or content.get('job_id') != str(binding.image_job_id)
+                    or type(content.get('revision')) is not int
+                    or content['revision'] != binding.image_revision
+                    or content.get('status') != status
+                    or content.get('product') != self.request['job']['product']
+                    or content.get('business') != self.request['job']['business']
+                    or content.get('design_brief') != _json(self.brief_body)['brief']):
                 raise ValueError()
             rendered = set()
             for channel in ('sns', 'landing'):
                 state = channels[channel]
-                if type(state) is not dict or state.get('status') not in ('rendered', 'hold', 'failed', 'unknown'):
+                if (type(state) is not dict or state.get('status') not in _NATIVE_STATES
+                        or type(state.get('attempt')) is not int
+                        or state['attempt'] != self.expected_attempts[channel]):
                     raise ValueError()
                 if state['status'] == 'rendered':
-                    if type(state.get('attempt')) is not int or state['attempt'] != self.expected_attempts[channel]:
-                        raise ValueError()
                     rendered.add(channel)
                     copy = content['channels'][channel]
                     keys = ('copy', 'concept') if channel == 'sns' else ('copy', 'concept', 'alt', 'design')
-                    if type(copy) is not dict or any(type(copy.get(key)) is not str or not copy[key].strip() for key in keys):
+                    if (type(copy) is not dict or copy.get('copy_scope') != 'original_engine_label'
+                            or any(type(copy.get(key)) is not str or not copy[key].strip() for key in keys)):
                         raise ValueError()
             if not rendered or (status == 'rendered' and rendered != {'sns', 'landing'}):
+                raise ValueError()
+            thumb = channels['thumbnail']
+            if (type(thumb) is not dict or thumb.get('status') != channels['sns']['status']
+                    or type(thumb.get('attempt')) is not int
+                    or thumb['attempt'] != self.expected_attempts['sns']):
                 raise ValueError()
             by_channel = {'sns': {}, 'landing': {}}
             for name, meta in assets.items():
                 channel = _ASSET_CHANNEL[name]
+                asset_channel = 'thumbnail' if name == 'app-512.jpg' else channel
                 if (channel not in rendered or type(meta) is not dict
-                        or meta.get('channel') != channel or type(meta.get('attempt')) is not int
+                        or meta.get('channel') != asset_channel or type(meta.get('attempt')) is not int
                         or meta['attempt'] != self.expected_attempts[channel]):
                     raise ValueError()
                 by_channel[channel][name] = meta
             for channel in rendered:
+                if set(by_channel[channel]) != _NATIVE_FILES[channel]:
+                    raise ValueError()
                 image_artifacts(channel, by_channel[channel])
             if 'sns' in rendered:
                 if value.get('native_sns_sha256') != assets['final.png']['sha256']:
