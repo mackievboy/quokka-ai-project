@@ -11,7 +11,7 @@
 # - /brief·/post 요청·응답 모델과 입력 제한값은 검증 패키지(llm/contracts, #91)로 옮겼다.
 #   Backend도 같은 패키지로 검사한다. 이 파일은 그 이름들을 그대로 다시 내보내므로
 #   `from app.schemas import PostRequest`, `schemas.SHORT_POST_MAX`처럼 전과 같이 쓴다.
-#   여기 남은 것: LLM 출력 전용 모델(BriefDraft, PostDraft …), 옛 /generate 모델, 출력 제한·규칙 단어.
+#   여기 남은 것: LLM 출력 전용 모델(BriefDraft, PostDraft …), v5 생성기 모델, 출력 제한·규칙 단어.
 
 from typing import Literal
 
@@ -149,7 +149,7 @@ ANGLE_WORDS = ("top-down", "overhead", "bird's-eye", "close-up", "eye level", "e
 # 입력 스키마: Backend → LLM
 # ---------------------------------------------------------------------------
 
-# 옛 /generate 입력. 칸(StoreInfo·TodayBusiness)은 패키지 것을 쓴다.
+# v5 생성기 입력. 칸(StoreInfo·TodayBusiness)은 패키지 것을 쓴다.
 # extra="forbid": 모르는 칸 거부, str_strip_whitespace: 앞뒤 공백 지움 (패키지 입력 모델과 같은 설정).
 class AdRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
@@ -207,21 +207,7 @@ class AdContent(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# API 응답 (POST /generate, baseline 6단계, 2026-11-27)
-#
-# LLM 쪽 초안이다. Backend와 shared/contracts/에서 합의하면 이 모양을 맞춘다.
-# 규칙 위반(issues)이 있어도 성공(200)으로 돌려준다. 결과를 버리지 않고
-# 사장님이 미리보기에서 보고 고치거나 다시 생성하게 한다 (4단계 A안).
-# 오류 응답은 Backend 공개 조회 상세안(PR #20 8.7절)의 후보 모양을 따른다:
-#   {"error": {"code": "대문자 이름", "message": "안전한 안내", "fields": [입력 칸]}}
-# code는 대문자로 쓴다. issues의 code도 같은 표기로 맞춘다.
-# ---------------------------------------------------------------------------
-
-
-class GenerateResponse(BaseModel):
-    content: AdContent
-    issues: list[IssueItem]
-    meta: GenerationMeta
+# 생성 API 공통 오류 응답
 
 
 class ErrorDetail(BaseModel):
