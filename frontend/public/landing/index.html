@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#FFF8EF">
+  <meta name="description" content="Quokka Foodtruck 공개 랜딩페이지 개발 템플릿">
+  <title>Quokka Foodtruck · 공개 랜딩 데모</title>
+  <link rel="stylesheet" href="./landing.css">
+  <script src="./landing.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#content">본문으로 바로가기</a>
+  <header class="topbar" aria-label="서비스 정보">
+    <a class="brand" href="#content" aria-label="Quokka Foodtruck 홈">
+      <span class="brand-mark" aria-hidden="true">Q</span>
+      <span>Quokka Foodtruck</span>
+    </a>
+    <span class="demo-badge">개발용 Fixture</span>
+  </header>
+
+  <main id="content" class="page" hidden>
+    <section class="hero" aria-labelledby="store-name">
+      <div class="hero-image" role="img" aria-label="가상 푸드트럭 대표 이미지">
+        <span id="hero-emoji" aria-hidden="true">🚚</span>
+      </div>
+      <div class="hero-copy">
+        <p class="eyebrow">오늘 만나는 푸드트럭</p>
+        <h1 id="store-name"></h1>
+        <p id="store-description" class="description"></p>
+        <div class="status-row">
+          <span id="open-status" class="status"></span>
+          <span id="store-area"></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="menu-heading">
+      <div class="section-heading">
+        <div><p class="eyebrow">MENU</p><h2 id="menu-heading">대표 메뉴</h2></div>
+        <span>가격은 Fixture</span>
+      </div>
+      <div id="menu-list" class="menu-grid"></div>
+    </section>
+
+    <section class="ad-card" aria-labelledby="ad-title">
+      <div class="ad-art" role="img" aria-label="광고 이미지 데모"><span aria-hidden="true">🐟</span></div>
+      <div class="ad-copy">
+        <p class="eyebrow">AI AD · MOCK</p>
+        <h2 id="ad-title"></h2>
+        <p id="ad-caption"></p>
+        <p class="contract-note">광고 이미지와 문구는 연동 구조 확인용 Fixture이며 실제 AI 결과가 아닙니다.</p>
+      </div>
+    </section>
+
+    <section class="info-grid" aria-label="영업 및 위치 정보">
+      <article class="info-card"><p class="eyebrow">OPEN</p><h2>영업 정보</h2><p id="business-hours"></p></article>
+      <article class="info-card"><p class="eyebrow">LOCATION</p><h2>위치 안내</h2><p id="location-copy"></p><button id="map-button" class="text-button" type="button">지도 앱에서 검색</button></article>
+    </section>
+
+    <section class="actions" aria-label="공유">
+      <button id="share-button" class="button secondary" type="button">링크 공유</button>
+      <p id="action-message" class="action-message" role="status" aria-live="polite"></p>
+    </section>
+  </main>
+
+  <section id="empty-state" class="empty-state" hidden aria-labelledby="empty-title">
+    <span aria-hidden="true">🦫</span>
+    <h1 id="empty-title">공개할 매장 정보가 없어요</h1>
+    <p>매장·메뉴·광고 데이터가 준비되면 이 템플릿에 표시됩니다.</p>
+  </section>
+
+  <noscript><p class="noscript">이 개발 템플릿을 확인하려면 JavaScript를 켜 주세요.</p></noscript>
+  <footer>Quokka Foodtruck · 공개 웹 랜딩 개발 템플릿 · 실제 지도 미연동</footer>
+</body>
+</html>

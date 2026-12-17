@@ -12,13 +12,19 @@ import { colors, radius, spacing } from '../../styles/theme'
 type Props = NativeStackScreenProps<RootStackParamList, 'OwnerLogin'>
 
 export function OwnerLoginScreen({ navigation, route }: Props) {
-  const { signIn } = useAppState()
+  const { authError, authPhase, signIn } = useAppState()
   const intent = route.params?.intent ?? 'profile'
   const [phase, setPhase] = useState<'idle' | 'loading' | 'failed' | 'cancelled'>('idle')
   const loginRunRef = useRef<MockLoginRunController | null>(null)
+  const loginAbortRef = useRef<AbortController | null>(null)
   if (!loginRunRef.current) loginRunRef.current = createMockLoginRunController()
 
-  const cancelPendingLogin = () => loginRunRef.current?.cancel() ?? false
+  const cancelPendingLogin = () => {
+    const timerCancelled = loginRunRef.current?.cancel() ?? false
+    loginAbortRef.current?.abort()
+    loginAbortRef.current = null
+    return timerCancelled
+  }
 
   useEffect(() => {
     const cancelOnLeave = () => { cancelPendingLogin() }
@@ -32,12 +38,23 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
   }, [navigation])
 
   const continueWithKakao = (testAccount: 'primary' | 'secondary' = 'primary') => {
-    if (loginRunRef.current?.isPending()) return
+    if (phase === 'loading' || loginRunRef.current?.isPending()) return
     setPhase('loading')
+    const controller = new AbortController()
+    loginAbortRef.current = controller
     loginRunRef.current?.start(() => {
-      signIn('kakao', testAccount)
-      if (intent === 'owner-application') navigation.replace('OwnerRegistration')
-      else navigation.replace('CustomerTabs', { screen: 'CustomerProfile' })
+      void signIn('kakao', testAccount, controller.signal).then((success) => {
+        if (controller.signal.aborted || loginAbortRef.current !== controller) return
+        loginAbortRef.current = null
+        if (!success) {
+          setPhase('failed')
+          return
+        }
+        if (intent === 'owner-application') navigation.replace('OwnerRegistration')
+        else navigation.replace('CustomerTabs', { screen: 'CustomerProfile' })
+      }).catch(() => {
+        if (!controller.signal.aborted) setPhase('failed')
+      })
     }, 450)
   }
 
@@ -63,8 +80,9 @@ export function OwnerLoginScreen({ navigation, route }: Props) {
       <Pressable accessibilityRole="button" accessibilityState={{ disabled: true }} disabled style={[styles.provider, styles.disabledProvider]}><MaterialCommunityIcons name="alpha-n-box" size={21} color={colors.brownSoft} /><Text style={styles.providerText}>네이버 로그인 · 후속 지원 예정</Text></Pressable>
       <Pressable accessibilityRole="button" accessibilityState={{ disabled: true }} disabled style={[styles.provider, styles.disabledProvider]}><MaterialCommunityIcons name="google" size={21} color={colors.brownSoft} /><Text style={styles.providerText}>Google 로그인 · 정책 확인 중</Text></Pressable>
       {phase === 'loading' ? <View style={styles.phase}><ActivityIndicator color={colors.orange} /><Text style={styles.phaseText}>Mock 로그인 진행 중…</Text></View> : null}
-      {phase === 'failed' ? <Text accessibilityLiveRegion="polite" style={styles.error}>로그인에 실패했습니다. 실제 OAuth는 연결되지 않았습니다.</Text> : null}
+      {phase === 'failed' ? <Text accessibilityLiveRegion="polite" style={styles.error}>{authError ?? '로그인에 실패했습니다. 실제 OAuth는 연결되지 않았습니다.'}</Text> : null}
       {phase === 'cancelled' ? <Text accessibilityLiveRegion="polite" style={styles.error}>로그인이 취소되었습니다. 소비자 탐색은 계속할 수 있습니다.</Text> : null}
+      {phase === 'idle' && (authPhase === 'expired' || authPhase === 'error') && authError ? <Text accessibilityLiveRegion="polite" style={styles.error}>{authError}</Text> : null}
       {__DEV__ ? <View style={styles.devActions}><Pressable disabled={phase === 'loading'} onPress={() => continueWithKakao('secondary')}><Text style={styles.devLink}>테스트 계정 B로 로그인</Text></Pressable><Pressable onPress={() => { cancelPendingLogin(); setPhase('failed') }}><Text style={styles.devLink}>실패 상태</Text></Pressable><Pressable onPress={() => { cancelPendingLogin(); setPhase('cancelled') }}><Text style={styles.devLink}>취소 상태</Text></Pressable></View> : null}
       <View style={styles.mockBox}>
         <Text style={styles.mockTitle}>소셜 로그인 UI 데모</Text>
