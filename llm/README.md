@@ -95,7 +95,8 @@ llm/
 ├── prompts/                 # 프롬프트 원문과 CHANGELOG.md
 ├── docs/                    # LLM 쪽 협의안
 ├── tests/                   # pytest (실제 OpenAI·Meta를 부르지 않는 가짜 클라이언트 사용)
-├── requirements.txt         # 서비스 실행용
+├── requirements-runtime.txt # 로컬·Docker 공통 실행 의존성
+├── requirements.txt         # 공통 의존성 + 로컬 ./contracts
 ├── requirements-dev.txt     # + pytest
 └── Dockerfile               # python:3.12-slim, 포트 8001
 ```
@@ -161,3 +162,8 @@ python -m venv .venv
 `POST /instagram/preview`는 Backend 서비스 토큰으로만 호출한다. 본문은 `{"store": ...}`이며 `store`는 기존 준비 요청의 `stores[0]`과 같은 형식이다. 단일 이미지 게시의 매장명·장소·시간·확정 문구·해시태그로 `{"caption": "..."}`를 반환한다. 이미지 URL과 게시 승인은 입력으로 받지 않는다. Meta 클라이언트를 만들거나 컨테이너를 생성하지 않는다.
 
 Backend는 승인 화면에 보여준 문구와 JPEG를 게시 승인에 연결하고, 승인 후 `/instagram/prepare`가 반환한 최종 문구가 승인 내용과 같은지 비교한다. 미리보기만으로는 게시할 수 없다. 공유 계약과 Backend 화면·저장 연결은 후속 협의 대상이다.
+
+
+### SNS JPEG runtime 의존성
+
+Pillow==12.3.0은 requirements-runtime.txt에 선언하며 로컬 requirements.txt와 현재 Docker가 같은 공통 파일을 사용한다. #101 공식 wheel Docker를 결합할 때도 이 핀을 공통 runtime 파일에 유지한다. 공식 wheel 설치 성공과 /health만으로 JPEG 변환기의 설치 여부를 확인할 수 없으므로, 결합 이미지에서 정상 JPEG 요청도 검증한다.

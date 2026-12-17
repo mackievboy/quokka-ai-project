@@ -164,3 +164,27 @@ def test_rejects_unsupported_damaged_and_conflicting_color_metadata():
     for chunks in cases:
         with unittest.TestCase().assertRaisesRegex(JpegConversionError, "SOURCE_PNG_INVALID"):
             convert(metadata_png(*chunks))
+
+
+def high_bit_png(color_type, *, transparent=False, duplicate_header=False):
+    from struct import pack
+    from zlib import crc32, compress
+
+    def chunk(kind, payload):
+        return pack(">I", len(payload)) + kind + payload + pack(">I", crc32(kind + payload))
+
+    if color_type == 0:
+        row = pack(">H", 16384) * 40 + pack(">H", 49152) * 40
+        key = pack(">H", 16384)
+    elif color_type == 2:
+        key = pack(">3H", 0x1234, 0x5678, 0x99AB)
+        row = key * 80
+    else:
+        key = b""
+        row = pack(">4H", 65535, 65535, 65535, 65534) * 80
+    header = chunk(b"IHDR", pack(">IIBBBBB", 80, 100, 16, color_type, 0, 0, 0))
+    if duplicate_header:
+        header = chunk(b"IHDR", pack(">IIBBBBB", 80, 100, 8, 2, 0, 0, 0)) + header
+    metadata = chunk(b"tRNS", key) if transparent else b""
+    return (b"\x89PNG\r\n\x1a\n" + header + metadata
+            + chunk(b"IDAT", compress((b"\x00" + row) * 100)) + chunk(b"IEND", b""))

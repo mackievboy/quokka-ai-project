@@ -1419,3 +1419,37 @@ def test_prepare_signed_url_expiry_and_query_preservation(remaining, expected):
         assert response.json()["meta_attempted"] is False
         assert not meta.requests
     assert not publish_requests(meta)
+
+
+@pytest.mark.parametrize("color_type,transparent,duplicate_header,expected_status,expected_code", [
+    (0, False, False, 422, "SOURCE_PNG_INVALID"),
+    (0, True, False, 422, "SOURCE_ALPHA_UNSUPPORTED"),
+    (2, True, False, 422, "SOURCE_ALPHA_UNSUPPORTED"),
+    (6, False, True, 422, "SOURCE_PNG_INVALID"),
+    (2, False, True, 422, "SOURCE_PNG_INVALID"),
+    (2, False, False, 200, None),
+])
+def test_convert_jpeg_high_bit_depth_and_duplicate_header(
+    color_type, transparent, duplicate_header, expected_status, expected_code,
+):
+    from tests.test_sns_jpeg import high_bit_png
+
+    def blocked_factory():
+        pytest.fail("JPEG validation must not create a Meta client")
+
+    app.dependency_overrides[get_instagram_client_factory] = blocked_factory
+    png = high_bit_png(color_type, transparent=transparent, duplicate_header=duplicate_header)
+    response = http.post("/instagram/convert-jpeg", json={
+        "png_base64": base64.b64encode(png).decode("ascii"),
+        "expected_png_sha256": sha256(png).hexdigest(),
+    }, headers=AUTH)
+    assert response.status_code == expected_status
+    if expected_code:
+        assert response.json()["error"]["code"] == expected_code
+        assert "jpeg_base64" not in response.json()
+    else:
+        body = response.json()
+        assert (body["width"], body["height"]) == (80, 100)
+        assert body["source_png_sha256"] == sha256(png).hexdigest()
+        with Image.open(BytesIO(base64.b64decode(body["jpeg_base64"]))) as image:
+            assert all(abs(actual - expected) <= 2 for actual, expected in zip(image.getpixel((40, 50)), (18, 86, 153)))

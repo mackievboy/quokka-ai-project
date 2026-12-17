@@ -9,7 +9,7 @@ Backend 내부 연동용이다. 두 API 모두 JSON과 `Authorization: Bearer <L
 | `png_base64` | 문자열. 비어 있지 않은 표준 Base64. 원본 PNG 최대 5 MiB, 인코딩 문자열 최대 6,990,508자 |
 | `expected_png_sha256` | 문자열. Backend가 확정 PNG에서 계산한 소문자 16진수 SHA-256 64자리 |
 
-16비트 알파 PNG(색상 유형 4·6)는 디코딩 전 HTTP 422 SOURCE_ALPHA_UNSUPPORTED로 거부한다. 압축 텍스트·ICC 확장 제한 등 Pillow 디코딩의 ValueError는 기존 변환 오류 코드를 보존하면서 HTTP 422 SOURCE_PNG_INVALID로 반환한다.
+16비트 알파 PNG(색상 유형 4·6)와 tRNS가 있는 16비트 회색조·RGB(유형 0·2)는 디코딩 전 HTTP 422 SOURCE_ALPHA_UNSUPPORTED로 거부한다. 불투명 16비트 회색조는 밝기 포화를 피하기 위해 지원 범위에서 제외하고 HTTP 422 SOURCE_PNG_INVALID로 거부한다. IHDR는 최초 청크·13바이트·정확히 한 번이어야 하며 중복 IHDR도 SOURCE_PNG_INVALID로 거부한다. 압축 텍스트·ICC 확장 제한 등 Pillow 디코딩의 ValueError는 기존 변환 오류 코드를 보존하면서 HTTP 422 SOURCE_PNG_INVALID로 반환한다.
 
 입력은 단일 프레임의 불투명 PNG이며 한 변 최대 8,192픽셀, 전체 최대 16,000,000픽셀이다. PNG 청크 길이와 CRC를 검사하며 길이가 0인 IEND가 파일 끝에 있어야 한다. 변환 시 자르기, 여백 추가, 확대를 금지한다. 허용 비율은 4:5부터 1.91:1까지이며 `width * 5 < height * 4` 또는 `width * 100 > height * 191`이면 거부한다. JPEG는 quality 92, subsampling 0으로 인코딩하며 최대 8,000,000바이트다.
 

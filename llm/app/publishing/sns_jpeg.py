@@ -44,19 +44,20 @@ def _validate_png_chunks(source: bytes) -> dict[bytes, bytes]:
         expected_crc, = unpack_from(">I", view, crc_offset)
         if crc32(view[offset + 4:crc_offset]) != expected_crc:
             break
+        if offset == len(signature) and chunk_type != b"IHDR":
+            raise JpegConversionError("SOURCE_PNG_INVALID")
+        if chunk_type == b"IHDR":
+            if offset != len(signature) or length != 13:
+                raise JpegConversionError("SOURCE_PNG_INVALID")
+            metadata[b"IHDR"] = bytes(view[offset + 8:crc_offset])
         if chunk_type in (b"cICP", b"mDCv", b"cLLi"):
             raise JpegConversionError("SOURCE_PNG_INVALID")
-        if chunk_type in (b"eXIf", b"iCCP", b"sRGB", b"gAMA", b"cHRM"):
+        if chunk_type in (b"eXIf", b"iCCP", b"sRGB", b"gAMA", b"cHRM", b"tRNS"):
             if chunk_type in metadata or (seen_pixels and chunk_type != b"eXIf"):
                 raise JpegConversionError("SOURCE_PNG_INVALID")
             metadata[chunk_type] = bytes(view[offset + 8:crc_offset])
         if chunk_type == b"IDAT":
             seen_pixels = True
-        if chunk_type == b"IHDR" and offset == len(signature) and length == 13:
-            depth, color_type = unpack_from("BB", view, offset + 16)
-            # Pillow reduces 16-bit alpha to 8 bits before getextrema can inspect it.
-            if depth == 16 and color_type in (4, 6):
-                raise JpegConversionError("SOURCE_ALPHA_UNSUPPORTED")
         if chunk_type == b"IEND":
             if length == 0 and next_offset == len(view):
                 return metadata
@@ -168,6 +169,13 @@ def convert_sns_png(source: bytes, *, expected_png_sha256: str) -> PublicationJp
         raise JpegConversionError("JPEG_CONVERTER_UNAVAILABLE") from None
 
     metadata = _validate_png_chunks(source)
+    depth, color_type = unpack_from("BB", metadata[b"IHDR"], 8)
+    if depth == 16:
+        # Downconversion loses low alpha/key bits. Reject before decoding.
+        if color_type in (4, 6) or (color_type in (0, 2) and b"tRNS" in metadata):
+            raise JpegConversionError("SOURCE_ALPHA_UNSUPPORTED")
+        if color_type == 0:
+            raise JpegConversionError("SOURCE_PNG_INVALID")
     try:
         with Image.open(BytesIO(source), formats=("PNG",)) as image:
             width, height = image.size

@@ -71,3 +71,22 @@ Backend가 승인 JPEG를 저장한 뒤 30분 GET URL을 발급하고, 다운로
 빈센트님·찬혁님, 확정 JPEG 색정보/방향 정책과 meta_attempted의 세 값 계약에 맞춰 LLM 수정 및 Windows/Linux 전체 회귀 1,024개와 하위 테스트 8개를 통과했습니다. 위 fixture 3개와 발생 불가 조합 설명을 Backend decoder 시험에 사용해 주세요. JPEG 변환 경로는 /instagram/convert-jpeg입니다. 실제 승인 자산·서명 다운로드·해시 연결과 unknown/null 보존을 공동 검증하려고 하니 Backend 기준 브랜치/HEAD 및 시험 환경을 확인 부탁드립니다. 최신 LLM HEAD와 커밋별 fixture는 PR #121에서 확인해 주세요.
 
 세희님, orientation 없음/1은 허용하고 기타 방향·손상 EXIF와 비표준/충돌 색정보는 422로 거부하도록 반영했습니다. ICC는 이름 검사 대신 검증된 기준 sRGB 프로파일 2종의 전체 해시로 제한했습니다. 실제 SNS 표본 3개의 기존 확인 결과는 인계로 기록했고 이번에는 합성 입력·Pillow 12.3.0 회귀를 수행했습니다.
+
+
+## 2591dcd 리뷰 후속 수정 검증
+
+민협님·세희님이 보고한 16비트 회색조 명암 포화와 유형 0·2의 tRNS 누락, 독립 검토의 중복 IHDR 우회를 수정했다. IHDR는 최초·13바이트·정확히 한 번이어야 한다. 16비트 알파 및 tRNS가 있는 유형 0·2는 SOURCE_ALPHA_UNSUPPORTED로 거부하고, 불투명 16비트 회색조와 중복 IHDR는 SOURCE_PNG_INVALID로 거부한다. 모두 HTTP 422다. 불투명 16비트 RGB는 기존 동작을 유지한다.
+
+고정 Pillow 12.3.0에서 실제 JPEG HTTP API 회귀 6개를 추가했다. 수정 전 5개가 HTTP 200으로 잘못 통과했고, 수정 후 올바른 422와 Meta 클라이언트 미생성을 검증했다. 정상 16비트 RGB 사례는 치수·지문과 근사 RGB 픽셀 값까지 확인했다.
+
+최신 Windows·Linux 전체 결과는 각각 1,030 passed, 8 subtests passed이며 실패·제외 0이다. 앞의 1,024개 결과는 이전 2591dcd 기준 기록이다. 실제 실행 명령은 앞과 같고 로그 파일은 review-fixes-windows.log 및 review-fixes-linux.log다.
+
+Pillow==12.3.0을 requirements-runtime.txt로 이관했다. requirements.txt가 공통 runtime을 참조하고, 현 Dockerfile은 두 파일을 함께 복사해 설치한다. 추가한 pydantic 범위는 기존 contracts 패키지 및 #101이 요구하는 범위를 명시한 것이다. #101 병합 시 공통 runtime의 Pillow 행을 보존해야 한다.
+
+현재 Dockerfile의 빌드가 성공했다. 별도 임시 컨텍스트에서 #101 공식 wheel Dockerfile/vendor와 수정된 앱·공통 runtime을 결합해 빌드했고, pip check와 fixture 12개·새 HTTP 회귀 6개·/brief 및 /post 대표 성공 2개가 통과했다. 총 20 passed, 실패·제외 0이며 네트워크 비활성화 실행이다. 기존 wheel 해시는 변경하지 않았다. 이 시험은 #101 코드의 실제 병합이나 배포를 의미하지 않는다.
+
+```sh
+python -B -m pytest -p no:cacheprovider -q tests/test_instagram_fixtures.py tests/test_instagram_api.py::test_convert_jpeg_high_bit_depth_and_duplicate_header tests/test_brief_api.py::test_정상_생성 tests/test_post_api.py::test_필요한_칸만_돌려줌
+```
+
+기존 정상 JPEG 및 prepare fixture의 응답 계약은 유지되므로 JSON을 재생성하지 않았다. Backend 공동 연동·승인 JPEG/R2/서명 다운로드 검증은 앞서 정리한 대로 담당자 환경 준비 후 진행한다.
