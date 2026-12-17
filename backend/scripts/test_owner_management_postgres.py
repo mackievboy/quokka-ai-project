@@ -60,6 +60,7 @@ async def run(port, password, certificate):
         assert not await admin.fetchval("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='quokka_owner_management')")
         assert not await admin.fetchval("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name='menus' AND column_name='description')")
         await admin.execute(migration)
+        await admin.execute((base.launcher.ROOT/'supabase/migrations/202612170003_source_reader_job_scope.sql').read_text(encoding='utf-8'))
         await admin.execute("ALTER ROLE quokka_owner_management_login PASSWORD '"+password+"'")
         await admin.execute("ALTER ROLE quokka_owner_source_reader PASSWORD '"+password+"'")
         manager = await asyncpg.connect(user='quokka_owner_management_login', **options)
@@ -136,6 +137,20 @@ async def run(port, password, certificate):
         resolved=await reader.resolve_job_source(store,job)
         assert resolved.source_asset_id==asset and resolved.source_sha256=='a'*64
         await base.missing(reader.resolve_job_source(foreign,job),'JOB_SOURCE_NOT_READY')
+        async with source_pool.acquire() as connection:
+            async with connection.transaction(readonly=True):
+                for table,column in (('stores','id'),('ad_jobs','id'),('store_memberships','user_id'),
+                                     ('owner_source_assets','id'),('owner_ad_job_sources','job_id')):
+                    assert not await connection.fetch(f'SELECT {column} FROM public.{table}')
+                for column in ('created_by','created_at'):
+                    assert not await connection.fetchval("SELECT has_column_privilege(current_user,'public.owner_ad_job_sources',$1,'SELECT')",column)
+        async with reader.database.transaction(store_id=store,job_id=job) as connection:
+            assert [r['id'] for r in await connection.fetch('SELECT id FROM public.stores')]==[store]
+            assert [r['id'] for r in await connection.fetch('SELECT id FROM public.ad_jobs')]==[job]
+            assert [r['user_id'] for r in await connection.fetch('SELECT user_id FROM public.store_memberships')]==[base.A]
+        async with source_pool.acquire() as connection:
+            assert not await connection.fetch('SELECT id FROM public.ad_jobs')
+        print('PASS: source-reader single store/job/creator scope, missing scope denial, unused columns revoked and pooled context reset',flush=True)
 
         from test_source_jpeg import jpeg
         limits=SourceJPEGLimits(10485760,4096,4096,12000000)

@@ -6,6 +6,7 @@ from uuid import UUID,uuid4
 
 from app.services.source_assets import CompletedJobSource,prepare_job_input
 from app.services.ad_execution import ExecutionError,prepare_input
+from app.core.management_database import SourceReaderDatabase
 from test_owner_ad_jobs import job
 
 
@@ -38,3 +39,11 @@ class SourceJobInputTests(unittest.TestCase):
         for change in ({'job_id':uuid4()},{'store_id':uuid4()},{'store_intro':'a'*51},{'featured_description':'b'*101}):
             with self.subTest(change=change),self.assertRaises(ExecutionError):
                 prepare_job_input(value,replace(source,**change))
+
+
+class SourceReaderScopeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_source_scope_is_required(self):
+        database=SourceReaderDatabase(object())
+        with self.assertRaises(TypeError):
+            async with database.transaction():
+                self.fail('An unscoped source transaction must not open.')

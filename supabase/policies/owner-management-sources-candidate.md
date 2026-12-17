@@ -61,6 +61,20 @@
 
 ## 검증·전환
 
+`202612170003_source_reader_job_scope.sql`을 002 이후 적용한다. source-reader는
+`SourceReaderDatabase.transaction(store_id=...,job_id=...)`에서 검증한 UUID를
+트랜잭션 로컬 `quokka.source_store_id`·`quokka.source_job_id`에 설정한다.
+보조 테이블의 전체 행 허용을 제거하고 해당 매장·작업·작업 생성자만 조회한다.
+사용하지 않는 binding `created_by`·`created_at` 컬럼 권한도 회수한다.
+문맥이 없으면 0행이며 풀 반환 후 문맥은 사라진다. 이 문맥은 내부 reader의 조회 범위이고
+점주 인증을 대체하지 않는다. 자격증명 보유자는 다른 문맥을 설정할 수 있으므로
+클라이언트에 공급하지 않는다. 원본은 완료·미폐기·유효한 현재 권한 조건을 계속 검증한다.
+
+source-reader 소비 코드와 003 정책은 함께 전환해야 한다. 구 워커가 인자 없는
+`transaction()`을 직접 사용한다면 매장·작업 인자를 전달하도록 수정한 뒤 전환한다.
+구 reader는 새 정책에서 문맥이 없어 거절되므로 실행을 닫고 복구를 조율한다.
+복구를 위해 정책을 전체 허용으로 되돌리거나 원본 데이터를 삭제하지 않는다.
+
 새 localhost TLS PostgreSQL의 실제 제한 LOGIN에서 Migration 실패 전체 롤백,
 RLS/과도한 grant 거절, 타 매장/미완료 사진 차단, 대표 메뉴 unique, 원본 변조/부활
 차단, 같은 키 복구, 광고/원본 원자 연결, 고정한 점주 입력과 권한 회수 차단을 검증한다.
