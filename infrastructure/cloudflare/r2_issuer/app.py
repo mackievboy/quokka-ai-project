@@ -1,4 +1,4 @@
-"""Internal issuer for development R2 store thumbnail reads."""
+"""Internal issuer for development R2 thumbnails, ad job results and owner originals."""
 
 import base64
 import hashlib
@@ -7,24 +7,54 @@ import json
 import os
 import re
 import time
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from uuid import UUID
+from uuid import UUID, uuid5
 
+import httpx
 import jwt
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.requests import ClientDisconnect
 
+if __package__:
+    from . import publish_jpeg
+else:
+    import publish_jpeg
+
 ISSUE_PATH = "/internal/r2/temporary-credentials"
+JOB_ISSUE_PATH = "/internal/r2/ad-job-credentials"
+SOURCE_UPLOAD_PATH = "/internal/r2/owner-source-upload-credentials"
+SOURCE_READ_PATH = "/internal/r2/owner-source-read-credentials"
 DEVELOPMENT_BUCKET = "quokka-dev-store-thumbnails"
+RESULTS_BUCKET = "quokka-dev-ad-results"
+SOURCE_BUCKET = "quokka-dev-owner-sources"
 RELAY_TTL_SECONDS = 120
+JOB_TTL_SECONDS = 120
+SOURCE_TTL_SECONDS = 120
 MAX_REQUEST_BYTES = 4096
 REQUEST_FIELDS = ("store_id", "asset_id", "content_type", "purpose")
+JOB_REQUEST_FIELDS = {"store_id", "job_id", "revision", "dispatch_ids", "object_keys"}
+# Native v6z6 initial attempts use these logical names in the UUIDv5 key derivation.
+JOB_ASSETS = {
+    "sns": {"sns_final": "png", "sns_base_art": "png", "sns_artwork": "svg",
+            "sns_information": "svg", "sns_information_fields": "json", "app_thumbnail": "jpg"},
+    "landing": {"landing_image": "png", "landing_result": "json"},
+}
+JOB_SETTINGS = ("R2_JOB_ISSUER_PARENT_ACCESS_KEY_ID", "R2_JOB_ISSUER_PARENT_SECRET_ACCESS_KEY",
+                "R2_JOB_ISSUER_SERVICE_BEARER")
+SOURCE_SETTINGS = (
+    "R2_OWNER_SOURCE_ISSUER_PARENT_ACCESS_KEY_ID",
+    "R2_OWNER_SOURCE_ISSUER_PARENT_SECRET_ACCESS_KEY",
+    "R2_OWNER_SOURCE_ISSUER_UPLOAD_BEARER",
+    "R2_OWNER_SOURCE_ISSUER_READ_BEARER",
+)
 ERRORS = {
     400: ("INVALID_CREDENTIAL_REQUEST", "The credential request is invalid."),
     401: ("SERVICE_AUTHENTICATION_FAILED", "Service authentication failed."),
     403: ("CREDENTIAL_SCOPE_FORBIDDEN", "The requested credential scope is unavailable."),
+    409: ("PUBLISH_JPEG_MISMATCH", "The approved publication JPEG could not be verified."),
     503: ("CREDENTIAL_ISSUANCE_UNAVAILABLE", "Credential issuance is temporarily unavailable."),
 }
 
@@ -68,6 +98,21 @@ class InvalidCredentialRequest(ValueError):
         self.fields = fields
 
 
+@dataclass(frozen=True, repr=False)
+class SourceIssuerSettings:
+    signer: IssuerSettings
+    read_bearer: str
+
+    @classmethod
+    def from_environment(cls, account_id: str) -> "SourceIssuerSettings | None":
+        if not any(name in os.environ for name in SOURCE_SETTINGS):
+            return None
+        access, secret, upload_bearer, read_bearer = (
+            os.environ.get(name, "") for name in SOURCE_SETTINGS
+        )
+        return cls(IssuerSettings(account_id, access, secret, upload_bearer), read_bearer)
+
+
 def _error(status: int, fields: tuple[str, ...] = ()) -> JSONResponse:
     code, message = ERRORS[status]
     headers = {"WWW-Authenticate": "Bearer"} if status == 401 else None
@@ -78,14 +123,17 @@ def _error(status: int, fields: tuple[str, ...] = ()) -> JSONResponse:
     )
 
 
-def _authenticated(request: Request, expected: str) -> bool:
+def _bearer(request: Request) -> str:
     headers = request.headers.getlist("authorization")
     if len(headers) != 1:
-        return False
+        return ""
     scheme, _, token = headers[0].partition(" ")
-    return scheme.lower() == "bearer" and hmac.compare_digest(
-        token.encode("utf-8"), expected.encode("utf-8")
-    )
+    return token if scheme.lower() == "bearer" else ""
+
+
+def _authenticated(request: Request, expected: str) -> bool:
+    token = _bearer(request)
+    return bool(token) and hmac.compare_digest(token.encode("utf-8"), expected.encode("utf-8"))
 
 
 def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -134,14 +182,46 @@ def _validate_payload(payload: dict[str, object]) -> None:
         raise InvalidCredentialRequest(invalid_fields)
 
 
-def _issue_read_credentials(settings: IssuerSettings, object_key: str) -> dict[str, str]:
+def _job_settings(thumbnail: IssuerSettings) -> IssuerSettings | None:
+    if not any(name in os.environ for name in JOB_SETTINGS):
+        return None
+    values = [os.environ.get(name, "") for name in JOB_SETTINGS]
+    if any(re.fullmatch(r"[A-Za-z0-9_+/=-]{1,128}", value) is None for value in values):
+        raise RuntimeError("Missing or invalid R2 job issuer settings.")
+    return IssuerSettings(thumbnail.account_id, *values)
+
+
+def _job_object_keys(payload: dict[str, object]) -> list[str]:
+    dispatches = payload.get("dispatch_ids")
+    revision = payload.get("revision")
+    keys = payload.get("object_keys")
+    if (set(payload) != JOB_REQUEST_FIELDS or not _canonical_uuid(payload.get("store_id"))
+            or not _canonical_uuid(payload.get("job_id")) or type(revision) is not int
+            or not 1 <= revision <= 2147483647 or type(dispatches) is not dict
+            or set(dispatches) != set(JOB_ASSETS)
+            or any(not _canonical_uuid(value) for value in dispatches.values())
+            or len(set(dispatches.values())) != len(JOB_ASSETS)
+            or type(keys) is not list or len(keys) != 8 or any(type(key) is not str for key in keys)):
+        raise InvalidCredentialRequest()
+    prefix = f"stores/{payload['store_id']}/ad-jobs/{payload['job_id']}/revisions/{revision}"
+    expected = [
+        f"{prefix}/{channel}/1/{uuid5(UUID(dispatches[channel]), name)}.{extension}"
+        for channel, assets in JOB_ASSETS.items() for name, extension in assets.items()
+    ]
+    if sorted(keys) != sorted(expected):
+        raise InvalidCredentialRequest()
+    return expected
+
+
+def _sign_credentials(settings: IssuerSettings, bucket: str, actions: list[str],
+                      object_keys: list[str], ttl: int) -> dict[str, str]:
     issued_at = int(time.time())
-    expires_at = issued_at + RELAY_TTL_SECONDS
+    expires_at = issued_at + ttl
     # Cloudflare R2 local signing uses the parent key to sign an action- and path-scoped JWT.
     claims = {
-        "bucket": DEVELOPMENT_BUCKET,
-        "actions": ["GetObject"],
-        "paths": {"prefixPaths": [], "objectPaths": [object_key]},
+        "bucket": bucket,
+        "actions": actions,
+        "paths": {"prefixPaths": [], "objectPaths": object_keys},
         "sub": settings.account_id,
         "iss": settings.parent_access_key_id,
         "aud": settings.r2_host,
@@ -151,7 +231,6 @@ def _issue_read_credentials(settings: IssuerSettings, object_key: str) -> dict[s
     signed_token = jwt.encode(claims, settings.parent_secret_access_key, algorithm="HS256")
     token_bytes = signed_token.encode("ascii")
     return {
-        "object_key": object_key,
         "access_key_id": settings.parent_access_key_id,
         "secret_access_key": hashlib.sha256(token_bytes).hexdigest(),
         "session_token": base64.b64encode(b"jwt/" + token_bytes).decode("ascii"),
@@ -159,10 +238,66 @@ def _issue_read_credentials(settings: IssuerSettings, object_key: str) -> dict[s
     }
 
 
-def create_app(settings: IssuerSettings | None = None) -> FastAPI:
+def _issue_read_credentials(settings: IssuerSettings, object_key: str) -> dict[str, str]:
+    return {"object_key": object_key, **_sign_credentials(
+        settings, DEVELOPMENT_BUCKET, ["GetObject"], [object_key], RELAY_TTL_SECONDS)}
+
+
+def create_app(settings: IssuerSettings | None = None, *, job_settings: IssuerSettings | None = None,
+               source_settings: SourceIssuerSettings | None = None,
+               publish_settings: publish_jpeg.PublishSettings | None = None,
+               publish_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     """Mount the issuer without exposing schema or interactive documentation routes."""
     config = settings if settings is not None else IssuerSettings.from_environment()
-    app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
+    job = _job_settings(config) if settings is None and job_settings is None else job_settings
+    if job is not None and (job.account_id != config.account_id
+            or len({config.parent_access_key_id, config.parent_secret_access_key, config.service_bearer,
+                    job.parent_access_key_id, job.parent_secret_access_key, job.service_bearer}) != 6):
+        raise RuntimeError("Thumbnail and R2 job issuer credentials must be separate.")
+    source = (SourceIssuerSettings.from_environment(config.account_id)
+              if settings is None and source_settings is None else source_settings)
+    source_credentials = set()
+    if source is not None:
+        signer = source.signer
+        source_credentials = {signer.parent_access_key_id, signer.parent_secret_access_key,
+                              signer.service_bearer, source.read_bearer}
+        if (signer.account_id != config.account_id or len(source_credentials) != 4
+                or re.fullmatch(r"[A-Za-z0-9_+/=-]{1,128}", signer.parent_access_key_id) is None
+                or re.fullmatch(r"[!-~]{32,128}", signer.parent_secret_access_key) is None
+                or any(re.fullmatch(r"[A-Za-z0-9._~+/=-]{32,128}", bearer) is None
+                       for bearer in (signer.service_bearer, source.read_bearer))):
+            raise RuntimeError("Missing or invalid R2 owner source issuer settings.")
+        if any(source_credentials.intersection((old.parent_access_key_id, old.parent_secret_access_key,
+                                               old.service_bearer)) for old in (config, job) if old):
+            raise RuntimeError("R2 owner source issuer credentials must be separate.")
+    publication = (publish_jpeg.PublishSettings.from_environment()
+                   if settings is None and publish_settings is None else publish_settings)
+    if publication is not None:
+        other_credentials = source_credentials | {
+            value for old in (config, job) if old
+            for value in (old.parent_access_key_id, old.parent_secret_access_key, old.service_bearer)
+        }
+        if publication.secrets & other_credentials:
+            raise RuntimeError("R2 publish JPEG credentials must be separate.")
+
+    @asynccontextmanager
+    async def lifespan(app):
+        if publication is None:
+            yield
+            return
+        async with httpx.AsyncClient(
+            verify=True, trust_env=False, follow_redirects=False,
+            timeout=httpx.Timeout(publish_jpeg.VERIFY_SECONDS, connect=2),
+            limits=httpx.Limits(max_connections=4, max_keepalive_connections=4),
+            transport=publish_transport,
+        ) as client:
+            app.state.publish_client = client
+            try:
+                yield
+            finally:
+                app.state.publish_client = None
+
+    app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False, lifespan=lifespan)
 
     @app.middleware("http")
     async def prevent_cache(request, call_next):
@@ -189,5 +324,85 @@ def create_app(settings: IssuerSettings | None = None) -> FastAPI:
             # Signing exceptions stay internal because they can contain credential material.
             return _error(503)
         return JSONResponse(credentials)
+
+    if job is not None:
+        @app.post(JOB_ISSUE_PATH)
+        async def issue_job(request: Request) -> JSONResponse:
+            if not _authenticated(request, job.service_bearer):
+                return _error(401)
+            try:
+                object_keys = _job_object_keys(await _read_payload(request))
+            except InvalidCredentialRequest:
+                return _error(400)
+            try:
+                credentials = _sign_credentials(
+                    job, RESULTS_BUCKET, ["PutObject", "GetObject"], object_keys, JOB_TTL_SECONDS)
+            except Exception:
+                return _error(503)
+            return JSONResponse({"bucket": RESULTS_BUCKET, "r2_endpoint": f"https://{job.r2_host}",
+                                 "object_keys": object_keys, **credentials})
+
+    if source is not None:
+        async def issue_source(request: Request, *, upload: bool) -> JSONResponse:
+            authenticated = (_authenticated(request, source.signer.service_bearer)
+                             or (not upload and _authenticated(request, source.read_bearer)))
+            if not authenticated:
+                return _error(401)
+            try:
+                payload = await _read_payload(request)
+                if (set(payload) != {"store_id", "asset_id"}
+                        or not all(_canonical_uuid(value) for value in payload.values())):
+                    raise InvalidCredentialRequest()
+            except InvalidCredentialRequest:
+                return _error(400)
+            key = f"stores/{payload['store_id']}/sources/{payload['asset_id']}.jpg"
+            actions = ["PutObject", "GetObject"] if upload else ["GetObject"]
+            try:
+                credentials = _sign_credentials(source.signer, SOURCE_BUCKET, actions, [key], SOURCE_TTL_SECONDS)
+            except Exception:
+                return _error(503)
+            return JSONResponse({
+                "bucket": SOURCE_BUCKET, "r2_endpoint": f"https://{source.signer.r2_host}",
+                "object_key": key, **credentials,
+            })
+
+        @app.post(SOURCE_UPLOAD_PATH)
+        async def issue_source_upload(request: Request) -> JSONResponse:
+            return await issue_source(request, upload=True)
+
+        @app.post(SOURCE_READ_PATH)
+        async def issue_source_read(request: Request) -> JSONResponse:
+            return await issue_source(request, upload=False)
+
+    if publication is not None:
+        @app.post(publish_jpeg.PATH)
+        async def issue_publish_jpeg(request: Request) -> JSONResponse:
+            try:
+                claims = publish_jpeg.approval_claims(_bearer(request), publication.approval_secret)
+            except (jwt.InvalidTokenError, ValueError, TypeError, OverflowError):
+                return _error(401)
+            try:
+                payload = await _read_payload(request)
+                key = publish_jpeg.asset_key(payload)
+            except (ValueError, TypeError):
+                return _error(400)
+            if any(type(claims[name]) is not str or claims[name] != value for name, value in payload.items()):
+                return _error(403)
+            client = getattr(app.state, "publish_client", None)
+            if client is None:
+                return _error(503)
+            try:
+                await publish_jpeg.verify_jpeg(
+                    client, publication, config.r2_host, key, payload["sha256"], publish_jpeg.now_utc(),
+                )
+                issued_at = publish_jpeg.now_utc()
+                if issued_at.timestamp() >= claims["exp"]:
+                    return _error(401)
+                result = publish_jpeg.response_json(payload, publication, config.r2_host, key, issued_at)
+            except publish_jpeg.InvalidAsset:
+                return _error(409)
+            except Exception:
+                return _error(503)
+            return JSONResponse(result)
 
     return app

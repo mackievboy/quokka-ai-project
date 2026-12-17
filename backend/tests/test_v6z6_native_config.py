@@ -14,6 +14,7 @@ from uuid import uuid4
 from app.services.ad_execution import ExecutionError, prepare_input
 from app.services.image_candidate import image_json_sha256
 from app.services.image_client import ImageAccess
+from app.services.r2_job_credentials import RESULTS_BUCKET, R2JobCredentials
 from app.services.service_http import ServiceCredential
 from app.services.v6z6_native_config import (NativeRuntime, audit_current_reader,
     create_runtime, project_business)
@@ -246,6 +247,28 @@ class NativeConfigTests(unittest.IsolatedAsyncioTestCase):
             audit.assert_awaited_once_with(current, self.profile['current_read_login'])
             self.assertEqual(close_db.await_count, 2)
             self.assertEqual(assemble.await_count, 1)
+
+    async def test_factory_wires_auto_issuer_into_storage_without_issuing_at_startup(self):
+        r2 = self.profile['r2']
+        r2['bucket'] = RESULTS_BUCKET
+        r2['issuer'] = dict(self.profile['llm'])
+        with self.assertRaises(ExecutionError):
+            NativeRuntime(save(self.root, 'ambiguous-r2.json', self.profile))
+        del r2['credentials_dir']
+        runtime = NativeRuntime(save(self.root, 'auto-r2.json', self.profile))
+        with patch('app.services.v6z6_native_config.open_database', new_callable=AsyncMock), \
+             patch('app.services.v6z6_native_config.close_database', new_callable=AsyncMock), \
+             patch('app.services.v6z6_native_config.audit_current_reader', new_callable=AsyncMock), \
+             patch('app.services.v6z6_native_config._service') as services, \
+             patch('app.services.v6z6_native_config.assemble_native_worker', new_callable=AsyncMock) as assemble:
+            async with runtime:
+                provider = runtime.storage.credentials
+                self.assertIsInstance(provider, R2JobCredentials)
+                self.assertIs(provider.repository, runtime.repository)
+                self.assertEqual(provider.binding, self.binding)
+                self.assertEqual(services.call_args.args, (r2['issuer'],))
+                self.assertIs(assemble.await_args.args[-1], runtime.storage)
+                self.assertIsNone(provider.session)
 
     async def test_brief_only_operations_isolate_image_readyz_and_preserve_approval_gates(self):
         # Set allow_purchased_credits=False to prove brief-only ops never require Image cost approval,

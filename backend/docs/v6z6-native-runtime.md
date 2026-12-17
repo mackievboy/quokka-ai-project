@@ -22,9 +22,12 @@
 - `intake_manifest_file`, `intake_sha256`: 공식 wheel 모듈과 바이트를 대조한다.
 - `llm`: `origin`, `ca_file`, `token_file`, `token_expires_at`.
 - `image`: 위 4개 필드에 `scope`, `http_sha256`, `worker_sha256` 추가.
-- `r2`: `endpoint`, `bucket`, `credentials_dir`. 객체별 파일 이름은 기존
-  RC2 방식인 `sha256(object_key).json`; 각 파일의 `object_key`·임시 자격증명·
-  `expires_at`는 읽을 때 검증된다.
+- `r2`: `endpoint`, `bucket`, `issuer`. 자동 발급은 개발 결과 버킷
+  `quokka-dev-ad-results`에서 사용한다. `issuer`에는 내부 HTTPS `origin`(예:
+  `https://r2-issuer:8443`), 발급기 CA의 `ca_file`, 작업 발급 전용 Bearer의
+  `token_file`, 시간대가 포함된 `token_expires_at`을 지정한다.
+  기존 단건 프로필은 `issuer` 대신 `credentials_dir`과
+  `sha256(object_key).json` 파일을 계속 사용할 수 있다.
 - `limits`: `max_width`, `max_height`, `max_pixels`.
 - `registration`: 기본값 `null`. 등록을 승인할 때만 `budgets`, `plan`,
   `request_key`가 있는 private 객체와 명령의 `--allow-register`를 함께 사용한다.
@@ -59,6 +62,9 @@ python -B scripts/run_v6z6_native_once.py --factory app.services.v6z6_native_con
 저장 불명은 기존 dispatch ID `reconcile-channel`을 사용한다. LLM 응답 불명을
 자동 재호출하지 않는다.
 
-현재 profile·현재값 조회 role·인증·R2 임시 자격증명·최종 승인 입력이 공급되지
-않으면 실행은 실패로 닫힌다. 이 문서는 공유 DB migration, 새 권한 부여, 실제
-모델 호출 또는 배포 승인을 뜻하지 않는다.
+자동 발급 모드에서는 등록 트랜잭션이 SNS·랜딩의 최초 dispatch ID를 확정한다.
+검증된 자산을 처음 저장할 때 워커는 현재 작업·리비전의 dispatch ID 두 개를
+DB에서 읽어 R2 키 8개를 계산한다. 첫 인증 GET 전에 내부 발급 서비스로부터
+해당 키의 `PutObject`·`GetObject`를 허용하는 120초 세션을 받아 메모리에서
+재사용한다. 갱신할 때는 DB 범위를 다시 확인한다. 발급 실패나 키 불일치 시 R2
+접근이 중단되며 기존 저장 대조 절차로 같은 dispatch를 복구할 수 있다.

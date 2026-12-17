@@ -83,6 +83,13 @@ async def run(port,password,certificate):
         await enqueue(old_job,legacy);await enqueue(other);await enqueue(identity)
         old_claim=await legacy.claim_stage()
         scoped=V6ExecutionRepository(ep,db_timeout=10,target_binding=revision_binding(await repo.workflow_status(identity,1)))
+        dispatches = await admin.fetch(
+            'SELECT channel,dispatch_id FROM ad_execution.attempts WHERE job_id=$1 AND revision=1 AND attempt=1',
+            identity)
+        assert await scoped.initial_storage_dispatches() == {row['channel']: row['dispatch_id'] for row in dispatches}
+        stale_scope = replace(scoped.target_binding, snapshot_sha256='0'*64)
+        await execution.rejects(V6ExecutionRepository(ep, target_binding=stale_scope).initial_storage_dispatches(),
+                                'R2_JOB_SCOPE_UNAVAILABLE')
         value=await scoped.claim_stage()
         assert old_claim.binding.job_id==old_job and value.binding.job_id==identity
         assert (await repo.workflow_status(other,1))['state']=='queued'

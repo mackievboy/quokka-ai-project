@@ -4,7 +4,7 @@ import json
 from uuid import UUID, uuid4
 
 from app.services.ad_execution import ExecutionError, RevisionBinding, StageResult
-from app.services.ad_execution_sql import ExecutionRepository
+from app.services.ad_execution_sql import AUTHORIZED, CONTEXT, CURRENT, ExecutionRepository, binding
 from app.services.llm_ad_results import decode_result, encode_result
 from app.services.service_http import json_bytes
 
@@ -37,6 +37,21 @@ class V6ExecutionRepository(ExecutionRepository):
 
     async def reconcile_claim(self, dispatch_id, *, trial_binding=None):
         return await super().reconcile_claim(dispatch_id,trial_binding=self._scope(trial_binding))
+
+    async def initial_storage_dispatches(self):
+        target = self.target_binding
+        if target is None:
+            raise ExecutionError('R2_JOB_SCOPE_UNAVAILABLE')
+        async with self.transaction() as connection:
+            rows = await connection.fetch(CONTEXT + ' WHERE a.store_id=$1 AND a.job_id=$2 '
+                'AND a.revision=$3 AND a.attempt=1 AND NOT r.cancel_requested AND '
+                + CURRENT + ' AND ' + AUTHORIZED + self._format_filter(),
+                target.store_id, target.job_id, target.revision)
+        attempts = [binding(row) for row in rows]
+        if (len(attempts) != 2 or {value.channel for value in attempts} != {'sns', 'landing'}
+                or any(value.revision_binding() != target for value in attempts)):
+            raise ExecutionError('R2_JOB_SCOPE_UNAVAILABLE')
+        return {value.channel: value.dispatch_id for value in attempts}
 
     async def _locked_stage(self, connection, value):
         if self.target_binding is not None and value.binding != self.target_binding:

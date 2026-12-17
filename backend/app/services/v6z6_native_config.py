@@ -29,6 +29,7 @@ from app.services.image_client import ImageAccess
 from app.services.image_trial_config import read_file, read_object
 from app.services.llm_ad_execution_sql import V6ExecutionRepository
 from app.services.llm_ad_results import decode_result
+from app.services.r2_job_credentials import R2JobCredentials, RESULTS_BUCKET
 from app.services.service_http import ServiceCredential, ServiceHTTP, ServiceHTTPSettings, json_bytes
 from app.services.storage import R2PrivateStore, WriteCredentials
 from app.services.v6z6_current_input import SQLCurrentInputReader
@@ -47,7 +48,7 @@ PROFILE_FIELDS = {'actor_id', 'binding_file', 'snapshot_file', 'submission_file'
     'intake_sha256', 'llm', 'image', 'r2', 'limits', 'registration'}
 SERVICE_FIELDS = {'origin', 'ca_file', 'token_file', 'token_expires_at'}
 IMAGE_FIELDS = SERVICE_FIELDS | {'scope', 'http_sha256', 'worker_sha256'}
-R2_FIELDS = {'endpoint', 'bucket', 'credentials_dir'}
+R2_FIELDS = {'endpoint', 'bucket'}
 
 
 def _private_object(path, limit=65536):
@@ -82,13 +83,13 @@ def _path(value):
     return value
 
 
-def _service(spec, *, timeout):
+def _service(spec, *, timeout, max_request_bytes=16 * 1024 * 1024, max_response_bytes=32 * 1024 * 1024):
     expiry = datetime.fromisoformat(spec['token_expires_at'])
     if expiry.tzinfo is None or expiry <= datetime.now(timezone.utc):
         raise ExecutionError('V6_SERVICE_CREDENTIAL_EXPIRED')
     context = ssl.create_default_context(cafile=_path(spec['ca_file']))
     return ServiceHTTP(ServiceHTTPSettings(spec['origin'], timeout, 2,
-        16 * 1024 * 1024, 32 * 1024 * 1024, 2, context))
+        max_request_bytes, max_response_bytes, 2, context))
 
 
 def _database(dsn_file, ca_file, *, expected=None):
@@ -180,8 +181,15 @@ class NativeRuntime:
         if (set(profile) != PROFILE_FIELDS or type(profile['llm']) is not dict
                 or set(profile['llm']) != SERVICE_FIELDS or type(profile['image']) is not dict
                 or set(profile['image']) != IMAGE_FIELDS or type(profile['r2']) is not dict
-                or set(profile['r2']) != R2_FIELDS or type(profile['limits']) is not dict
+                or type(profile['limits']) is not dict
                 or set(profile['limits']) != {'max_width', 'max_height', 'max_pixels'}):
+            raise ExecutionError('V6_PRIVATE_PROFILE_REJECTED')
+        r2 = profile['r2']
+        if set(r2) == R2_FIELDS | {'issuer'}:
+            if (type(r2['issuer']) is not dict or set(r2['issuer']) != SERVICE_FIELDS
+                    or r2['bucket'] != RESULTS_BUCKET):
+                raise ExecutionError('V6_PRIVATE_PROFILE_REJECTED')
+        elif set(r2) != R2_FIELDS | {'credentials_dir'}:
             raise ExecutionError('V6_PRIVATE_PROFILE_REJECTED')
         self.profile = profile
         self.binding = _binding(_private_object(profile['binding_file']))
@@ -273,19 +281,30 @@ class NativeRuntime:
                 return ImageAccess(self.binding.store_id, self.route.scope,
                                    await token(self.profile['image']))
 
-            async def r2_credentials(key, remaining):
-                prefix = f'stores/{self.binding.store_id}/ad-jobs/{self.binding.job_id}/revisions/{self.binding.revision}/'
-                if not key.startswith(prefix):
-                    raise ExecutionError('INVALID_STORAGE_CREDENTIALS')
-                name = hashlib.sha256(key.encode()).hexdigest() + '.json'
-                value = await asyncio.to_thread(_private_object,
-                    str(Path(_path(self.profile['r2']['credentials_dir'])) / name), 32768)
-                return WriteCredentials(value['object_key'], value['access_key_id'],
-                    value['secret_access_key'], value['session_token'], datetime.fromisoformat(value['expires_at']))
+            r2 = self.profile['r2']
+            if 'issuer' in r2:
+                issuer = await stack.enter_async_context(_service(r2['issuer'], timeout=5,
+                    max_request_bytes=4096, max_response_bytes=16384))
+
+                async def issuer_bearer():
+                    return await token(r2['issuer'])
+
+                r2_credentials = R2JobCredentials(issuer, issuer_bearer, self.repository,
+                    self.binding, r2['endpoint'], r2['bucket'])
+            else:
+                async def r2_credentials(key, remaining):
+                    prefix = (f'stores/{self.binding.store_id}/ad-jobs/{self.binding.job_id}/'
+                              f'revisions/{self.binding.revision}/')
+                    if not key.startswith(prefix):
+                        raise ExecutionError('INVALID_STORAGE_CREDENTIALS')
+                    name = hashlib.sha256(key.encode()).hexdigest() + '.json'
+                    value = await asyncio.to_thread(_private_object,
+                        str(Path(_path(r2['credentials_dir'])) / name), 32768)
+                    return WriteCredentials(value['object_key'], value['access_key_id'],
+                        value['secret_access_key'], value['session_token'], datetime.fromisoformat(value['expires_at']))
 
             self.storage = await stack.enter_async_context(R2PrivateStore(
-                self.profile['r2']['endpoint'], self.profile['r2']['bucket'], r2_credentials,
-                max_bytes=32 * 1024 * 1024))
+                r2['endpoint'], r2['bucket'], r2_credentials, max_bytes=32 * 1024 * 1024))
 
             async def source_reader(binding, *, purpose, remaining):
                 if binding != self.binding or purpose not in ('read', 'generate'):
