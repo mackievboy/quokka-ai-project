@@ -16,8 +16,9 @@ from app.services.ad_jobs import OwnerRuntime
 
 
 class ManagementRuntime(OwnerRuntime):
-    def __init__(self,verifier,repository,*,decoder,uploader,reservation_seconds,deadline_seconds=12,photo_concurrency=1):
-        super().__init__(verifier,repository,deadline_seconds)
+    def __init__(self,verifier,repository,*,decoder,uploader,reservation_seconds,deadline_seconds=12,
+                 photo_concurrency=1,mock_image_handoff=None):
+        super().__init__(verifier,repository,deadline_seconds,mock_image_handoff=mock_image_handoff)
         if reservation_seconds is not None and (type(reservation_seconds) is not int or not 1<=reservation_seconds<=86400):
             raise ValueError('An explicit bounded upload reservation lifetime is required.')
         self.decoder,self.uploader,self.reservation_seconds=decoder,uploader,reservation_seconds

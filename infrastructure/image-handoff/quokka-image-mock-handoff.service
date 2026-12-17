@@ -1,0 +1,23 @@
+[Unit]
+Description=Quokka synthetic Image handoff file publisher and collector
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -B /opt/quokka-image-handoff/mock-auto/sftp_mock_worker.py --until 2026-12-18T19:00:00+09:00
+Restart=on-failure
+RestartSec=10s
+UMask=0077
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER
+ReadWritePaths=/var/lib/quokka-image-handoff/outbox /var/lib/quokka-image-handoff/inbox /var/lib/quokka-image-sftp/outbox /var/lib/quokka-image-sftp/inbox
+
+[Install]
+WantedBy=multi-user.target

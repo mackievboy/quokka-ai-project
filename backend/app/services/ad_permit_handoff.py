@@ -28,6 +28,7 @@ from uuid import UUID
 from app.services.ad_auto_worker import BindingPermit
 from app.services.ad_execution import EnginePin, ExecutionError, RevisionBinding, digest, positive
 from app.services.image_candidate import image_json_sha256
+from app.services.image_store_scopes import ImageStoreScopes
 from app.services.service_http import json_bytes
 
 MAX_PERMIT_JSON_BYTES = 65536
@@ -664,18 +665,21 @@ class FileBindingPermitProvider:
         self,
         *,
         signals_root: Path,
-        open_signal_path: Path,
+        open_signal_path: Path | None,
         runtime_pins: ImageRuntimePins,
         expected_policy_id: UUID,
         facts_resolver: BindingFactsResolver,
         receipt_ledger: PermitReceiptLedger,
         require_owner_only: bool = True,
+        store_scopes: ImageStoreScopes | None = None,
     ):
         if (
             not isinstance(signals_root, Path)
             or not signals_root.is_absolute()
-            or not isinstance(open_signal_path, Path)
-            or not open_signal_path.is_absolute()
+            or (open_signal_path is None and store_scopes is None)
+            or (open_signal_path is not None
+                and (not isinstance(open_signal_path, Path) or not open_signal_path.is_absolute()))
+            or (store_scopes is not None and not isinstance(store_scopes, ImageStoreScopes))
             or type(runtime_pins) is not ImageRuntimePins
             or not isinstance(expected_policy_id, UUID)
         ):
@@ -687,11 +691,18 @@ class FileBindingPermitProvider:
         self.facts_resolver = facts_resolver
         self.receipt_ledger = receipt_ledger
         self.require_owner_only = require_owner_only
+        self.store_scopes = store_scopes
 
     async def get_permit(self, binding: RevisionBinding, now: datetime) -> BindingPermit | None:
         if type(binding) is not RevisionBinding:
             raise ExecutionError('BINDING_PERMIT_MISMATCH')
+        configured_scope = None
+        if self.store_scopes is not None:
+            configured_scope = self.store_scopes.for_store(binding.store_id)
+            if configured_scope is None:
+                raise ExecutionError('BINDING_SCOPE_MISMATCH')
         signal_dir = self.signals_root / str(binding.image_job_id)
+        open_path = self.open_signal_path if self.open_signal_path is not None else signal_dir / 'open.json'
         issue_path = signal_dir / 'issue-result.json'
         intake_path = signal_dir / 'intake-approval.json'
         permit_path = signal_dir / 'job-permit.json'
@@ -699,16 +710,18 @@ class FileBindingPermitProvider:
             issue_path.exists()
             and intake_path.exists()
             and permit_path.exists()
-            and self.open_signal_path.exists()
+            and open_path.exists()
         ):
             return None
 
         issue_bytes = _read_private_regular_bytes(issue_path, MAX_PERMIT_JSON_BYTES, require_owner_only=self.require_owner_only)
         intake_bytes = _read_private_regular_bytes(intake_path, MAX_PERMIT_JSON_BYTES, require_owner_only=self.require_owner_only)
         permit_bytes = _read_private_regular_bytes(permit_path, MAX_PERMIT_JSON_BYTES, require_owner_only=self.require_owner_only)
-        open_bytes = _read_private_regular_bytes(self.open_signal_path, MAX_PERMIT_JSON_BYTES, require_owner_only=self.require_owner_only)
+        open_bytes = _read_private_regular_bytes(open_path, MAX_PERMIT_JSON_BYTES, require_owner_only=self.require_owner_only)
 
         facts = await self.facts_resolver.resolve_permit_expectations(binding)
+        if configured_scope is not None and facts['scope'] != configured_scope:
+            raise ExecutionError('BINDING_SCOPE_MISMATCH')
         bundle = verify_permit_signals(
             binding=binding,
             expected_scope=facts['scope'],
