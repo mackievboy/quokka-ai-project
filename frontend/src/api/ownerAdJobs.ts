@@ -25,7 +25,14 @@ export interface OwnerBusinessSession {
   adSelectable: boolean
 }
 export interface OwnerBusinessSessionPage { items: OwnerBusinessSession[]; nextAfter: string | null }
-export interface OwnerAdJobCreateInput { menuIds: string[]; featuredMenuId: string; sessionId: string; mood: string | null; promotion: string | null }
+export interface OwnerAdJobCreateInput {
+  menuIds: string[]
+  featuredMenuId: string
+  sessionId: string
+  sourceAssetId?: string | null
+  mood: string | null
+  promotion: string | null
+}
 export interface OwnerAdJobSnapshotStore { id: string; name: string; category_code: string; category_name: string }
 export interface OwnerAdJobSnapshotMenu { id: string; name: string; price: number | null; currency: 'KRW'; is_sold_out: boolean }
 export interface OwnerAdJobSnapshotSession { id: string; start_at: string; end_at: string; region_code: string | null; place_name: string | null; latitude: number | null; longitude: number | null }
@@ -35,6 +42,7 @@ export interface OwnerAdJobInputSnapshot {
   menus: OwnerAdJobSnapshotMenu[]
   session: OwnerAdJobSnapshotSession
   featured_menu_id: string
+  source_asset_id?: string | null
   mood: string | null
   promotion: string | null
 }
@@ -83,19 +91,36 @@ export function normalizeOwnerAdJobInput(input: OwnerAdJobCreateInput) {
     if (Array.from(normalized).length > max || normalized.length > max || /[\u0000-\u001F\u007F]/u.test(normalized)) throw new TypeError('job text')
     return normalized || null
   }
-  return {
+  const normalizedInput: {
+    menu_ids: string[]
+    featured_menu_id: string
+    session_id: string
+    source_asset_id?: string | null
+    mood: string | null
+    promotion: string | null
+  } = {
     menu_ids,
     featured_menu_id: input.featuredMenuId,
     session_id: input.sessionId,
     mood: normalize(input.mood, OWNER_AD_CREATE_LIMITS.mood),
     promotion: normalize(input.promotion, OWNER_AD_CREATE_LIMITS.promotion),
   }
+  if (input.sourceAssetId !== undefined) {
+    if (input.sourceAssetId !== null && !UUID.test(input.sourceAssetId)) {
+      throw new TypeError('sourceAssetId')
+    }
+    normalizedInput.source_asset_id = input.sourceAssetId
+  }
+  return normalizedInput
 }
 
 function nullableText(value: unknown, max: number) { return value === null ? null : text(value, max) }
 function nullableNumber(value: unknown) { if (value === null) return null; if (typeof value !== 'number' || !Number.isFinite(value)) fail(); return value }
-function parseInputSnapshot(value: unknown) {
-  if (!record(value) || !keys(value, ['schema_version', 'store', 'menus', 'session', 'featured_menu_id', 'mood', 'promotion']) || value.schema_version !== 1 || !record(value.store) || !record(value.session) || !Array.isArray(value.menus) || value.menus.length < 1 || value.menus.length > 10) fail()
+const INPUT_SNAPSHOT_REQUIRED_KEYS = ['schema_version', 'store', 'menus', 'session', 'featured_menu_id', 'mood', 'promotion'] as const
+const INPUT_SNAPSHOT_OPTIONAL_KEYS = new Set(['source_asset_id'])
+
+function parseInputSnapshot(value: unknown): OwnerAdJobInputSnapshot {
+  if (!record(value) || !keysWithOptional(value, INPUT_SNAPSHOT_REQUIRED_KEYS, INPUT_SNAPSHOT_OPTIONAL_KEYS) || value.schema_version !== 1 || !record(value.store) || !record(value.session) || !Array.isArray(value.menus) || value.menus.length < 1 || value.menus.length > 10) fail()
   if (!keys(value.store, ['id', 'name', 'category_code', 'category_name'])) fail()
   const store = { id: uuid(value.store.id), name: text(value.store.name, 200), category_code: text(value.store.category_code, 100), category_name: text(value.store.category_name, 200) }
   if (!keys(value.session, ['id', 'start_at', 'end_at', 'region_code', 'place_name', 'latitude', 'longitude'])) fail()
@@ -109,7 +134,11 @@ function parseInputSnapshot(value: unknown) {
   })
   const featured_menu_id = uuid(value.featured_menu_id)
   if (!seen.has(featured_menu_id)) fail()
-  return { schema_version: 1 as const, store, menus, session, featured_menu_id, mood: nullableText(value.mood, 100), promotion: nullableText(value.promotion, 1000) }
+  const snapshot: OwnerAdJobInputSnapshot = { schema_version: 1 as const, store, menus, session, featured_menu_id, mood: nullableText(value.mood, 100), promotion: nullableText(value.promotion, 1000) }
+  if ('source_asset_id' in value) {
+    snapshot.source_asset_id = value.source_asset_id === null ? null : uuid(value.source_asset_id)
+  }
+  return snapshot
 }
 
 function parseJob(value: unknown): OwnerAdJob {
@@ -120,6 +149,8 @@ function parseJob(value: unknown): OwnerAdJob {
   const parsed: OwnerAdJob = { id: uuid(value.id), storeId, state: state(value.state), version: value.version as number, inputSnapshot, createdAt: time(value.created_at), updatedAt: time(value.updated_at) }
   if ('source_asset_id' in value) {
     parsed.sourceAssetId = value.source_asset_id === null ? null : uuid(value.source_asset_id)
+  } else if (inputSnapshot.source_asset_id !== undefined) {
+    parsed.sourceAssetId = inputSnapshot.source_asset_id
   }
   return parsed
 }

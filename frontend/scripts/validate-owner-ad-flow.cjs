@@ -16,12 +16,15 @@ const {
   parseOwnerMenuPage,
 } = require('../src/api/ownerAdJobs.ts')
 const {
+  classifyOwnerAdSubmissionFailure,
   createOwnerAdFlow,
   createOwnerExistingAdJobFlow,
   describeMenuUnavailability,
   describeSessionUnavailability,
   formatKstDateTime,
   formatKstSessionRange,
+  isAdSessionDurationWithinLimit,
+  isAdSessionSelectable,
   loadOwnerAdJobPage,
   loadOwnerBusinessSessionPage,
   loadOwnerMenuPage,
@@ -120,6 +123,10 @@ function createStatefulBackendScreensHarness(screenName, initialRouteParams) {
     'react/jsx-runtime': require('react/jsx-runtime'),
     'expo-clipboard': { setStringAsync: async (v) => { copied.push(v) } },
     'expo-crypto': { randomUUID: () => '55555555-5555-4555-8555-555555555555' },
+    'expo-image-picker': {
+      requestMediaLibraryPermissionsAsync: async () => ({ granted: true }),
+      launchImageLibraryAsync: async () => ({ canceled: true, assets: [] }),
+    },
     '@react-navigation/native': { useIsFocused: () => envState.focused },
     'react-native': {
       Image: (p) => {
@@ -150,9 +157,11 @@ function createStatefulBackendScreensHarness(screenName, initialRouteParams) {
       },
     },
     '../../api/client': require('../src/api/client.ts'),
+    '../../api/ownerManagement': require('../src/api/ownerManagement.ts'),
     '../../components/AppCard': { AppCard: el('section') },
     '../../components/AppScreen': { AppScreen: (p) => React.createElement('main', null, p.title, p.children) },
     '../../components/Chip': { Chip: (p) => React.createElement('span', null, p.label) },
+    '../../components/ConfirmModal': { ConfirmModal: (p) => (p.visible ? React.createElement('div', { 'data-confirm-modal': 'open' }, p.title, p.message) : null) },
     '../../components/FormField': { FormField: () => null },
     '../../components/StatusBadge': { StatusBadge: (p) => React.createElement('span', { 'data-badge': p.tone }, p.label) },
     '../../components/StatusView': {
@@ -165,7 +174,9 @@ function createStatefulBackendScreensHarness(screenName, initialRouteParams) {
     },
     '../../features/ownerApi/adFlow': require('../src/features/ownerApi/adFlow.ts'),
     '../../features/ownerApi/adLifecycle': require('../src/features/ownerApi/adLifecycle.ts'),
+    '../../features/ownerApi/sourceJpegPicker': require('../src/features/ownerApi/sourceJpegPicker.ts'),
     '../../api/ownerAdResults': require('../src/api/ownerAdResults.ts'),
+    '../../api/ownerInstagram': require('../src/api/ownerInstagram.ts'),
     '../../api/ownerResultAssets': require('../src/api/ownerResultAssets.ts'),
     '../../hooks/useAppState': {
       useAppState: () => ({
@@ -173,6 +184,8 @@ function createStatefulBackendScreensHarness(screenName, initialRouteParams) {
         authPhase: envState.authPhase,
         getAccessToken: async () => envState.token,
         backendOwnerStores: envState.backendOwnerStores,
+        selectedBackendStoreId: null,
+        setSelectedBackendStoreId: () => {},
         hasOwnerAccess: envState.hasOwnerAccess,
       }),
     },
@@ -323,6 +336,55 @@ async function main() {
   assert.match(ownerAdFailure(new ApiClientError('secret', 'http', 403)), /권한/)
   assert.match(ownerAdFailure(new ApiClientError('secret', 'timeout')), /응답을 확인하지 못/)
   assert.equal(ownerAdStateLabel.needs_reconciliation, '결과 확인 중')
+
+  // 1B. 422 INVALID_SELECTION (24h session limit) vs indeterminate failure classification
+  const sessionRejected = classifyOwnerAdSubmissionFailure(new ApiClientError('invalid session', 'http', 422, 'INVALID_SELECTION', ['session_id']))
+  assert.equal(sessionRejected.kind, 'rejected')
+  assert.equal(sessionRejected.isDefinitiveRejection, true)
+  assert.equal(sessionRejected.httpStatus, 422)
+  assert.equal(sessionRejected.backendCode, 'INVALID_SELECTION')
+  assert.deepEqual(sessionRejected.fields, ['session_id'])
+  assert.match(sessionRejected.message, /24시간 이내/)
+  assert.equal(classifyOwnerAdSubmissionFailure(new ApiClientError('bad source', 'http', 422, 'INVALID_SELECTION', ['source_asset_id'])).isDefinitiveRejection, true)
+  assert.equal(classifyOwnerAdSubmissionFailure(new ApiClientError('bad menu', 'http', 422, 'INVALID_SELECTION', ['menu_ids'])).isDefinitiveRejection, true)
+  assert.equal(classifyOwnerAdSubmissionFailure(new ApiClientError('conflict', 'http', 409, 'IDEMPOTENCY_CONFLICT')).isDefinitiveRejection, true)
+  assert.equal(classifyOwnerAdSubmissionFailure(new ApiClientError('unauth', 'http', 401)).isDefinitiveRejection, true)
+  assert.equal(classifyOwnerAdSubmissionFailure(new ApiClientError('forbidden', 'http', 403)).isDefinitiveRejection, true)
+  assert.equal(classifyOwnerAdSubmissionFailure(new ApiClientError('not found', 'http', 404)).isDefinitiveRejection, true)
+  for (const indeterminateErr of [
+    new ApiClientError('timed out', 'timeout'),
+    new ApiClientError('offline', 'network'),
+    new ApiClientError('server err', 'http', 500),
+    new ApiClientError('unavailable', 'http', 503),
+    new ApiClientError('bad body', 'invalid-response'),
+  ]) {
+    const classified = classifyOwnerAdSubmissionFailure(indeterminateErr)
+    assert.equal(classified.kind, 'indeterminate')
+    assert.equal(classified.isDefinitiveRejection, false)
+  }
+
+  // 1C. 24-hour session duration pre-submission guard (including 103h real-device case)
+  const over24hSession = {
+    id: sessionId3,
+    startAt: '2026-12-18T00:00:00Z',
+    endAt: '2026-12-22T07:00:00Z',
+    earlyEndAt: null,
+    placeName: '논현동 103시간 회차',
+    status: 'confirmed',
+    isClosedAll: false,
+    adSelectable: true,
+  }
+  assert.equal(isAdSessionDurationWithinLimit(over24hSession), false)
+  assert.equal(isAdSessionSelectable(over24hSession), false)
+  assert.equal(describeSessionUnavailability(over24hSession, Date.parse('2026-12-17T00:00:00Z')), '24시간 초과')
+  const exact24hSession = {
+    ...over24hSession,
+    startAt: '2026-12-20T02:00:00Z',
+    endAt: '2026-12-21T02:00:00Z',
+  }
+  assert.equal(isAdSessionDurationWithinLimit(exact24hSession), true)
+  assert.equal(isAdSessionSelectable(exact24hSession), true)
+  assert.equal(describeSessionUnavailability(exact24hSession, Date.parse('2026-12-18T00:00:00Z')), null)
 
   // 2. Result DTO & image source checks
   const resultPath = `/owner/stores/${storeId}/ad-jobs/${jobId}/result`
@@ -732,6 +794,132 @@ async function main() {
       assert.equal(activeBlobUrls.size, 0, 'Account switch must revoke all Blob Object URLs')
       assert.equal(fetchLog.slice(switchLogStart).some(r => r.method === 'POST'), false, 'Account switch must never issue POST')
       detailSwitch.unmount()
+    }
+
+    // 6D. BackendAdCreatorScreen blocks >24h (103h) session even if server marks ad_selectable=true
+    {
+      const prevFetch = globalThis.fetch
+      globalThis.fetch = async (target, init = {}) => {
+        const url = new URL(target)
+        const method = (init.method ?? 'GET').toUpperCase()
+        if (url.pathname === `/owner/stores/${storeId}/menus` && method === 'GET') {
+          return Response.json({
+            items: [{ id: menuId, name: '츄러스', price: 4500, currency: 'KRW', is_selling: true, is_sold_out: false, ad_selectable: true }],
+            next_after: null,
+          })
+        }
+        if (url.pathname === `/owner/stores/${storeId}/business-sessions` && method === 'GET') {
+          return Response.json({
+            items: [{
+              id: sessionId,
+              start_at: '2026-12-18T00:00:00Z',
+              end_at: '2026-12-22T07:00:00Z',
+              early_end_at: null,
+              place_name: '논현동 103시간 회차',
+              status: 'confirmed',
+              is_closed_all: false,
+              ad_selectable: true,
+            }],
+            next_after: null,
+          })
+        }
+        throw new Error(`Unexpected fetch in 6D: ${method} ${url.pathname}`)
+      }
+      try {
+        const creator24h = createStatefulBackendScreensHarness('BackendAdCreatorScreen', undefined)
+        creator24h.render()
+        await flushMicrotasks()
+        const snap24h = creator24h.render()
+        assert.ok(snap24h.html.includes('논현동 103시간 회차'))
+        assert.ok(snap24h.html.includes('24시간 초과'), 'Over-24h session must show 24시간 초과 badge')
+        const disabledSession = snap24h.pressables.filter(p => p.disabled)
+        assert.equal(disabledSession.length, 1, '103h session must be disabled')
+        disabledSession[0].onPress?.()
+        const afterTap = creator24h.render()
+        const submitBtn = afterTap.buttons.find(b => b.label === '접수 내용 확인')
+        assert.ok(submitBtn && submitBtn.disabled, 'Submit button must remain disabled when only >24h session exists')
+        assert.equal(creator24h.navCalls.length, 0)
+        creator24h.unmount()
+      } finally {
+        globalThis.fetch = prevFetch
+      }
+    }
+
+    // 6E. BackendAdJobScreen: 422 INVALID_SELECTION (fields: ['session_id']) shows definitive rejection, NEVER '접수 대기' or '작업 상태를 확인하지 못했어요'
+    {
+      const prevFetch = globalThis.fetch
+      const postKeys = []
+      globalThis.fetch = async (target, init = {}) => {
+        const url = new URL(target)
+        const method = (init.method ?? 'GET').toUpperCase()
+        if (url.pathname === `/owner/stores/${storeId}/ad-jobs` && method === 'POST') {
+          postKeys.push(init.headers?.['Idempotency-Key'])
+          return Response.json({ error: { code: 'INVALID_SELECTION', fields: ['session_id'] } }, { status: 422 })
+        }
+        throw new Error(`Unexpected fetch in 6E: ${method} ${url.pathname}`)
+      }
+      try {
+        const rejectedJob = createStatefulBackendScreensHarness('BackendAdJobScreen', {
+          backendSelection: { storeId, storeName: '쿼카 닭강정', input, key: 'rejection-key-422' },
+        })
+        rejectedJob.render()
+        await flushMicrotasks()
+        const snap422 = rejectedJob.render()
+        assert.deepEqual(postKeys, ['rejection-key-422'])
+        assert.ok(snap422.html.includes('접수 거절'), '422 must render 접수 거절 badge')
+        assert.ok(snap422.html.includes('광고 접수가 거절되었어요'), '422 must render definitive rejection error title')
+        assert.ok(snap422.html.includes('24시간 이내'), '422 INVALID_SELECTION session_id must explain 24h limit')
+        assert.equal(snap422.html.includes('접수 대기'), false, 'Definitive 422 rejection must NEVER render 접수 대기')
+        assert.equal(snap422.html.includes('작업 상태를 확인하지 못했어요'), false, 'Definitive 422 rejection must NEVER render status-check failure')
+        assert.equal(snap422.html.includes('광고 작업이 서버에 접수되었습니다'), false, 'Definitive 422 rejection must NEVER claim server admission')
+        assert.equal(snap422.html.includes('확정된 광고 결과가 아직 없어요'), false, 'Definitive 422 rejection must NOT render empty result card')
+        assert.equal(snap422.buttons.some(b => b.label === '같은 접수 키로 다시 확인'), false, 'Definitive 422 rejection must not offer indeterminate same-key retry')
+        assert.ok(snap422.buttons.some(b => b.label === '광고 입력 다시 선택'), 'Definitive 422 rejection must direct user back to input')
+        rejectedJob.unmount()
+      } finally {
+        globalThis.fetch = prevFetch
+      }
+    }
+
+    // 6F. BackendAdJobScreen: indeterminate 503 preserves same-key retry without auto key regeneration, then replays cleanly
+    {
+      const prevFetch = globalThis.fetch
+      const postKeys = []
+      let attemptCount = 0
+      globalThis.fetch = async (target, init = {}) => {
+        const url = new URL(target)
+        const method = (init.method ?? 'GET').toUpperCase()
+        if (url.pathname === `/owner/stores/${storeId}/ad-jobs` && method === 'POST') {
+          postKeys.push(init.headers?.['Idempotency-Key'])
+          attemptCount += 1
+          if (attemptCount === 1) {
+            return Response.json({ error: { code: 'SERVICE_UNAVAILABLE', fields: [] } }, { status: 503 })
+          }
+          return Response.json({ item: job, replayed: true }, { status: 200 })
+        }
+        throw new Error(`Unexpected fetch in 6F: ${method} ${url.pathname}`)
+      }
+      try {
+        const indeterminateJob = createStatefulBackendScreensHarness('BackendAdJobScreen', {
+          backendSelection: { storeId, storeName: '쿼카 닭강정', input, key: 'indeterminate-key-503' },
+        })
+        indeterminateJob.render()
+        await flushMicrotasks()
+        const snap503 = indeterminateJob.render()
+        assert.ok(snap503.html.includes('접수 결과 미확인'), 'Indeterminate 503 must render 접수 결과 미확인')
+        assert.ok(snap503.html.includes('광고 접수 응답을 확인하지 못했어요'))
+        assert.equal(snap503.html.includes('접수 대기'), false, 'Indeterminate 503 must NEVER claim 접수 대기')
+        const sameKeyBtn = snap503.buttons.find(b => b.label === '같은 접수 키로 다시 확인')
+        assert.ok(sameKeyBtn && !sameKeyBtn.disabled, 'Indeterminate 503 must preserve same-key retry button')
+        sameKeyBtn.onPress()
+        await flushMicrotasks()
+        const snapReplayed = indeterminateJob.render()
+        assert.deepEqual(postKeys, ['indeterminate-key-503', 'indeterminate-key-503'], 'Retry must reuse exact same Idempotency-Key')
+        assert.ok(snapReplayed.html.includes('접수 완료'), 'Replayed 200 admission must transition to admitted state')
+        indeterminateJob.unmount()
+      } finally {
+        globalThis.fetch = prevFetch
+      }
     }
   } finally {
     process.env = savedEnv

@@ -1,7 +1,7 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { useState } from 'react'
-import { Alert, Linking, Pressable, StyleSheet, Switch, Text, View } from 'react-native'
+import { Alert, Image, Linking, Pressable, StyleSheet, Switch, Text, View } from 'react-native'
 
 import { AppButton } from '../../components/AppButton'
 import { AppCard } from '../../components/AppCard'
@@ -11,6 +11,8 @@ import { TrukuIllustration } from '../../components/TrukuIllustration'
 import type { RootStackParamList } from '../../navigation/types'
 import { colors, radius, spacing } from '../../styles/theme'
 import { useAppState } from '../../hooks/useAppState'
+
+const CANDY_TRUKU_HINT = require('../../assets/truku/christmas-approved/truku_christmas_candy_secret.png')
 
 type Props = NativeStackScreenProps<RootStackParamList, 'CustomerInfo'>
 
@@ -58,7 +60,7 @@ export function CustomerInfoScreen({ navigation, route }: Props) {
       </> : null}
       {page === 'guide' ? faqs.map(([question, answer], index) => <Pressable accessibilityRole="button" key={question} onPress={() => setExpanded(expanded === index ? null : index)}><AppCard><View style={styles.faqTop}><Text style={styles.cardTitle}>{question}</Text><MaterialCommunityIcons name={expanded === index ? 'chevron-up' : 'chevron-down'} size={22} color={colors.brownSoft} /></View>{expanded === index ? <Text style={styles.cardText}>{answer}</Text> : null}</AppCard></Pressable>) : null}
       {page === 'support' ? <><View style={styles.supportIntro}><View style={styles.flex}><Text style={styles.supportTitle}>도움이 필요하신가요?</Text><Text style={styles.cardText}>문의 채널은 준비 중입니다.</Text></View><TrukuIllustration mood="hello" christmasPose="question" size={78} /></View><AppButton disabled label="문의 채널 준비 중" onPress={() => void openSupport()} /><AppCard><Text style={styles.cardTitle}>문의 전 확인</Text><Text style={styles.cardText}>앱 버전, 발생 화면, 재현 방법을 함께 적으면 문제 확인에 도움이 됩니다. 실제 개인정보와 인증정보는 보내지 마세요.</Text></AppCard></> : null}
-      {page === 'app-info' ? <><AppCard style={styles.brand}><TrukuIllustration mood="hello" size={110} /><Text style={styles.brandTitle}>트럭세권</Text><Text style={styles.meta}>트럭세권 · 0.1.0</Text></AppCard><Pressable accessibilityRole="button" onPress={() => navigation.push('CustomerInfo', { page: 'privacy' })}><AppCard style={styles.linkRow}><Text style={styles.cardTitle}>개인정보처리방침</Text><MaterialCommunityIcons name="chevron-right" size={22} color={colors.brownSoft} /></AppCard></Pressable><Pressable accessibilityRole="button" onPress={() => navigation.push('CustomerInfo', { page: 'terms' })}><AppCard style={styles.linkRow}><Text style={styles.cardTitle}>이용약관</Text><MaterialCommunityIcons name="chevron-right" size={22} color={colors.brownSoft} /></AppCard></Pressable></> : null}
+      {page === 'app-info' ? <><AppCard style={styles.brand}><TrukuIllustration mood="hello" size={110} /><Text style={styles.brandTitle}>트럭세권</Text><Text style={styles.meta}>트럭세권 · 0.1.0</Text></AppCard><Pressable accessibilityRole="button" onPress={() => navigation.push('CustomerInfo', { page: 'privacy' })}><AppCard style={styles.linkRow}><Text style={styles.cardTitle}>개인정보처리방침</Text><MaterialCommunityIcons name="chevron-right" size={22} color={colors.brownSoft} /></AppCard></Pressable><Pressable accessibilityRole="button" onPress={() => navigation.push('CustomerInfo', { page: 'terms' })}><AppCard style={styles.linkRow}><Text style={styles.cardTitle}>이용약관</Text><MaterialCommunityIcons name="chevron-right" size={22} color={colors.brownSoft} /></AppCard></Pressable><Pressable accessibilityRole="button" accessibilityLabel="트쿠가 무언가 숨기고 있어요" onPress={() => navigation.navigate('SecretChristmasEvent')} style={({ pressed }) => [styles.secretHintWrap, pressed && styles.secretHintPressed]}><Image source={CANDY_TRUKU_HINT} accessible={false} resizeMode="contain" style={styles.secretHintTruku} /><Text style={styles.secretHintCaption}>트쿠가 무언가 숨기고 있어요...</Text></Pressable></> : null}
       {page === 'privacy' ? <Policy title="개인정보처리방침 화면 구조" /> : null}
       {page === 'terms' ? <Policy title="이용약관 화면 구조" /> : null}
     </AppScreen>
@@ -74,4 +76,8 @@ const styles = StyleSheet.create({
   supportIntro: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingVertical: spacing.sm },
   supportTitle: { color: colors.brown, fontSize: 19, fontWeight: '900' },
   notification: { flexDirection: 'row', gap: spacing.md }, notificationIcon: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 22, backgroundColor: colors.orangeSoft }, flex: { flex: 1 }, cardTitle: { color: colors.brown, fontSize: 14, fontWeight: '900' }, cardText: { color: colors.brownSoft, marginTop: 5, fontSize: 12, lineHeight: 19 }, meta: { color: colors.brownSoft, marginTop: spacing.sm, fontSize: 10 }, demoToggle: { color: colors.orange, fontSize: 11, fontWeight: '900', textAlign: 'right' }, settings: { gap: spacing.lg }, settingRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingBottom: spacing.md, borderBottomWidth: 1, borderBottomColor: colors.line }, mockText: { color: colors.brownSoft, fontSize: 11, lineHeight: 17 }, faqTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md }, brand: { alignItems: 'center', backgroundColor: colors.orangeSoft }, brandTitle: { color: colors.brown, marginTop: spacing.sm, fontSize: 22, fontWeight: '900' }, linkRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  secretHintWrap: { alignItems: 'center', justifyContent: 'center', marginTop: spacing.xl, paddingVertical: spacing.md, paddingHorizontal: spacing.lg, borderRadius: radius.lg },
+  secretHintPressed: { opacity: 0.78, transform: [{ scale: 0.97 }] },
+  secretHintTruku: { width: 92, height: 92 },
+  secretHintCaption: { color: colors.brownSoft, marginTop: 6, fontSize: 11, fontWeight: '700', letterSpacing: -0.2 },
 })

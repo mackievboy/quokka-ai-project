@@ -1,16 +1,23 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs'
-import { DefaultTheme, NavigationContainer, useNavigation } from '@react-navigation/native'
+import { DefaultTheme, NavigationContainer, useNavigationContainerRef } from '@react-navigation/native'
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
 import { StatusBar } from 'expo-status-bar'
 import * as Linking from 'expo-linking'
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context'
-import type { ComponentProps } from 'react'
-import { Keyboard, Pressable, View, StyleSheet, Text } from 'react-native'
-import type { NativeStackHeaderProps, NativeStackNavigationProp } from '@react-navigation/native-stack'
+import { useEffect, useRef, useState, type ComponentProps } from 'react'
+import { Keyboard, Pressable, View, StyleSheet } from 'react-native'
+import type { NativeStackHeaderProps } from '@react-navigation/native-stack'
 
 import { AppStateProvider, useAppState } from './src/hooks/useAppState'
 import { SeasonalThemeProvider, useSeasonalTheme } from './src/features/seasonal/SeasonalTheme'
+import {
+  clearNavigationSnapshot,
+  isRestorableSnapshot,
+  loadNavigationSnapshot,
+  saveNavigationSnapshot,
+  type PersistedNavigationSnapshot,
+} from './src/navigation/sessionNavigationPersistence'
 import type { CustomerTabParamList, OwnerTabParamList, RootStackParamList } from './src/navigation/types'
 import { AdminApplicationsScreen } from './src/pages/admin/AdminApplicationsScreen'
 import { AdminDashboardScreen } from './src/pages/admin/AdminDashboardScreen'
@@ -28,6 +35,7 @@ import { CustomerInfoScreen } from './src/pages/customer/CustomerInfoScreen'
 import { CustomerMapScreen } from './src/pages/customer/CustomerMapScreen'
 import { CustomerProfileScreen } from './src/pages/customer/CustomerProfileScreen'
 import { CustomerSearchScreen } from './src/pages/customer/CustomerSearchScreen'
+import { SecretChristmasEventScreen } from './src/pages/customer/SecretChristmasEventScreen'
 import { TrukuGalleryScreen } from './src/pages/dev/TrukuGalleryScreen'
 import { TrukuHomeConceptScreen } from './src/pages/dev/TrukuHomeConceptScreen'
 import { ChristmasAssetGalleryScreen } from './src/pages/dev/ChristmasAssetGalleryScreen'
@@ -42,6 +50,7 @@ import { AdManagementScreen } from './src/pages/owner/AdManagementScreen'
 import { AdResultScreen } from './src/pages/owner/AdResultScreen'
 import { AdReviewScreen } from './src/pages/owner/AdReviewScreen'
 import { BackendAdCreatorScreen, BackendAdHistoryScreen, BackendAdReviewScreen, BackendAdJobScreen } from './src/pages/owner/BackendAdFlowScreens'
+import { BackendMenuManagementScreen, BackendScheduleManagementScreen, BackendStoreManagementScreen } from './src/pages/owner/BackendOwnerManagementScreens'
 import { OwnerArchiveReviewScreen } from './src/pages/owner/OwnerArchiveReviewScreen'
 import { OwnerRc2ResultReviewScreen } from './src/pages/owner/OwnerRc2ResultReviewScreen'
 import { isDevArchiveReviewEnabled } from './src/features/ownerApi/archiveReviewTarget'
@@ -54,8 +63,6 @@ import { ScheduleManagementScreen } from './src/pages/owner/ScheduleManagementSc
 import { TruckManagementScreen } from './src/pages/owner/TruckManagementScreen'
 import { UIStateGalleryScreen } from './src/pages/owner/UIStateGalleryScreen'
 import { PublicLandingScreen } from './src/pages/landing/PublicLandingScreen'
-import { AppButton } from './src/components/AppButton'
-import { AppCard } from './src/components/AppCard'
 import { AppScreen } from './src/components/AppScreen'
 import { StatusView } from './src/components/StatusView'
 import { colors, premiumColors } from './src/styles/theme'
@@ -123,13 +130,11 @@ function CustomerTabNavigator() {
 }
 
 function OwnerTabNavigator() {
-  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
   const { bottom } = useSafeAreaInsets()
-  const { hasOwnerAccess, ownerApiMode, backendOwnerLoading, backendOwnerStores, refreshBackendOwnerStores } = useAppState()
+  const { hasOwnerAccess, ownerApiMode, backendOwnerLoading } = useAppState()
   const { season } = useSeasonalTheme()
-  if (ownerApiMode === 'backend' && backendOwnerLoading) return <AppScreen eyebrow="OWNER STUDIO" title="점주 스튜디오"><StatusView tone="loading" title="매장 관리 권한을 확인하고 있어요" description="서버에서 관리 가능한 매장 정보를 불러오는 중입니다." /></AppScreen>
+  if (ownerApiMode === 'backend' && backendOwnerLoading) return <AppScreen eyebrow="OWNER STUDIO" title="점주 스튜디오"><StatusView tone="loading" title="매장 관리 권한을 확인하고 있어요" description="관리 가능한 매장 정보를 불러오는 중입니다." /></AppScreen>
   if (!hasOwnerAccess) return <OwnerAccessRequiredScreen />
-  if (ownerApiMode === 'backend') return <AppScreen eyebrow="OWNER STUDIO" title="관리 매장" subtitle="서버에서 확인된 관리 매장을 확인하세요.">{backendOwnerStores.map(store => <AppCard key={store.id}><Text style={{ color: colors.brown, fontSize: 15, fontWeight: '900' }}>{store.name}</Text><Text style={{ color: colors.brownSoft, marginTop: 4, fontSize: 11 }}>매장 권한 확인 완료 · 카테고리 {store.categoryCode}</Text></AppCard>)}<StatusView tone="info" title="점주 전용 메뉴·영업 회차·광고 이력 연동 완료" description="비공개 매장을 포함한 관리 매장의 메뉴·영업 회차를 인증 조회해 광고 작업을 접수하고, 접수 이력에서 기존 결과와 이미지를 읽기 전용으로 확인할 수 있습니다. 매장·메뉴·일정 수정 API는 후속 연동 대상입니다." />{isDevRc2ResultReviewEnabled() ? <AppButton variant="secondary" label="RC2 결과 조회 (읽기 전용)" onPress={() => navigation.navigate('OwnerRc2ResultReview')} /> : null}<AppButton label="광고 작업 접수" onPress={() => navigation.navigate('OwnerAdCreator')} /><AppButton variant="secondary" label="광고 작업 이력" onPress={() => navigation.navigate('BackendAdHistory')} /><AppButton variant="secondary" label="관리 매장 새로고침" onPress={refreshBackendOwnerStores} /><AppButton variant="ghost" label="계정 설정" onPress={() => navigation.navigate('AccountSettings')} /><AppButton variant="ghost" label="소비자 화면으로 돌아가기" onPress={() => navigation.navigate('CustomerTabs')} /></AppScreen>
   return (
     <OwnerTabs.Navigator screenOptions={ownerTabScreenOptions(season === 'christmas', bottom)}>
       <OwnerTabs.Screen name="OwnerDashboard" component={OwnerDashboardScreen} options={{ title: '홈' }} />
@@ -147,6 +152,9 @@ function ApprovedAdGenerating(props: ComponentProps<typeof AdGeneratingScreen>) 
 function ApprovedBackendAdReview(props: ComponentProps<typeof BackendAdReviewScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'backend' ? <BackendAdReviewScreen {...props} /> : <OwnerAccessRequiredScreen /> }
 function ApprovedBackendAdJob(props: ComponentProps<typeof BackendAdJobScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'backend' ? <BackendAdJobScreen {...props} /> : <OwnerAccessRequiredScreen /> }
 function ApprovedBackendAdHistory(props: ComponentProps<typeof BackendAdHistoryScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'backend' ? <BackendAdHistoryScreen {...props} /> : <OwnerAccessRequiredScreen /> }
+function ApprovedBackendStoreManagement(props: ComponentProps<typeof BackendStoreManagementScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'backend' ? <BackendStoreManagementScreen {...props} /> : <OwnerAccessRequiredScreen /> }
+function ApprovedBackendMenuManagement(props: ComponentProps<typeof BackendMenuManagementScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'backend' ? <BackendMenuManagementScreen {...props} /> : <OwnerAccessRequiredScreen /> }
+function ApprovedBackendScheduleManagement(props: ComponentProps<typeof BackendScheduleManagementScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'backend' ? <BackendScheduleManagementScreen {...props} /> : <OwnerAccessRequiredScreen /> }
 function ApprovedAdResult(props: ComponentProps<typeof AdResultScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'mock' ? <AdResultScreen {...props} /> : <OwnerAccessRequiredScreen /> }
 function ApprovedAdDetail(props: ComponentProps<typeof AdDetailScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'mock' ? <AdDetailScreen {...props} /> : <OwnerAccessRequiredScreen /> }
 function ApprovedOwnerProfile(props: ComponentProps<typeof OwnerProfileSettingsScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'mock' ? <OwnerProfileSettingsScreen {...props} /> : <OwnerAccessRequiredScreen /> }
@@ -172,51 +180,125 @@ const navigationTheme = {
   colors: { ...DefaultTheme.colors, background: colors.background, card: colors.background, text: colors.brown, border: colors.line, primary: colors.orange },
 }
 
+function RootNavigationShell() {
+  const navigationRef = useNavigationContainerRef<RootStackParamList>()
+  const { account, authPhase, startupReady, hasOwnerAccess, ownerApiMode, backendOwnerLoading } = useAppState()
+  const accountId = authPhase === 'authenticated' && account ? account.id : null
+  const pendingSnapshotRef = useRef<PersistedNavigationSnapshot | null>(null)
+  const restoreHandledRef = useRef(false)
+  const [snapshotLoaded, setSnapshotLoaded] = useState(false)
+  const [navReady, setNavReady] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    void loadNavigationSnapshot().then((snapshot) => {
+      if (!active) return
+      pendingSnapshotRef.current = snapshot
+      setSnapshotLoaded(true)
+    })
+    return () => { active = false }
+  }, [])
+
+  useEffect(() => {
+    if (authPhase === 'anonymous' || authPhase === 'expired') {
+      pendingSnapshotRef.current = null
+      void clearNavigationSnapshot()
+    }
+  }, [authPhase])
+
+  useEffect(() => {
+    if (restoreHandledRef.current || !startupReady || !snapshotLoaded || !navReady || !navigationRef.isReady()) return
+    if (ownerApiMode === 'backend' && authPhase === 'authenticated' && backendOwnerLoading) return
+    const snapshot = pendingSnapshotRef.current
+    restoreHandledRef.current = true
+    pendingSnapshotRef.current = null
+    if (!snapshot) return
+    if (!isRestorableSnapshot(snapshot, { accountId, hasOwnerAccess })) {
+      void clearNavigationSnapshot()
+      return
+    }
+    const currentRoot = navigationRef.getCurrentRoute()?.name
+    if (currentRoot && currentRoot !== 'SessionBootstrap' && currentRoot !== 'CustomerHome' && currentRoot !== 'Onboarding') {
+      return
+    }
+    if (snapshot.rootName === 'OwnerTabs') {
+      navigationRef.reset({
+        index: 0,
+        routes: [{
+          name: 'OwnerTabs',
+          state: { routes: [{ name: (snapshot.nestedTabName ?? 'OwnerDashboard') as keyof OwnerTabParamList }] },
+        }],
+      })
+    } else if (snapshot.rootName === 'OwnerAdCreator' || snapshot.rootName === 'BackendAdHistory' || snapshot.rootName === 'BackendStoreManagement' || snapshot.rootName === 'BackendMenuManagement' || snapshot.rootName === 'BackendScheduleManagement') {
+      navigationRef.reset({
+        index: 1,
+        routes: [{ name: 'OwnerTabs' }, { name: snapshot.rootName as keyof RootStackParamList }],
+      })
+    }
+  }, [accountId, authPhase, backendOwnerLoading, hasOwnerAccess, navReady, navigationRef, ownerApiMode, snapshotLoaded, startupReady])
+
+  return (
+    <NavigationContainer
+      ref={navigationRef}
+      theme={navigationTheme}
+      linking={linking}
+      onReady={() => setNavReady(true)}
+      onStateChange={(state) => {
+        void saveNavigationSnapshot(state, accountId)
+      }}
+    >
+      <StatusBar style="dark" />
+      <RootStack.Navigator screenOptions={{ header: (props) => <CompactStackHeader {...props} />, headerShadowVisible: false, headerStyle: { backgroundColor: colors.background }, headerTintColor: colors.brown, headerTitleStyle: { fontWeight: '900' }, contentStyle: { backgroundColor: colors.background } }}>
+        <RootStack.Screen name="SessionBootstrap" component={SessionBootstrapScreen} options={{ headerShown: false }} />
+        <RootStack.Screen name="Splash" component={SplashScreen} options={{ headerShown: false }} />
+        <RootStack.Screen name="Onboarding" component={OnboardingScreen} options={{ headerShown: false }} />
+        <RootStack.Screen name="CustomerTabs" component={CustomerTabNavigator} options={{ headerShown: false }} />
+        <RootStack.Screen name="CustomerSearch" component={CustomerSearchScreen} options={{ headerShown: false }} />
+        {__DEV__ ? <RootStack.Screen name="PublicReadPreview" component={PublicReadPreviewScreen} options={{ title: '' }} /> : null}
+        <RootStack.Screen name="TruckDetail" component={TruckDetailScreen} options={{ headerShown: false }} />
+        <RootStack.Screen name="CustomerInfo" component={CustomerInfoScreen} options={{ title: '' }} />
+        <RootStack.Screen name="AccountSettings" component={AccountSettingsScreen} options={{ title: '' }} />
+        <RootStack.Screen name="PublicLanding" component={PublicLandingScreen} options={{ title: '' }} />
+        <RootStack.Screen name="OwnerLogin" component={OwnerLoginScreen} options={{ headerShown: false }} />
+        <RootStack.Screen name="OwnerRegistration" component={OwnerRegistrationScreen} options={{ title: '' }} />
+        <RootStack.Screen name="OwnerApplicationStatus" component={OwnerApplicationStatusRoute} options={{ title: '' }} />
+        <RootStack.Screen name="OwnerTabs" component={OwnerTabNavigator} options={{ headerShown: false }} />
+        <RootStack.Screen name="OwnerSchedule" component={ApprovedSchedule} options={{ title: '' }} />
+        <RootStack.Screen name="OwnerAdCreator" component={ApprovedAdCreator} options={{ title: '' }} />
+        <RootStack.Screen name="OwnerAdReview" component={ApprovedAdReview} options={{ title: '' }} />
+        <RootStack.Screen name="OwnerAdGenerating" component={ApprovedAdGenerating} options={{ title: '' }} />
+        <RootStack.Screen name="BackendAdReview" component={ApprovedBackendAdReview} options={{ title: '' }} />
+        <RootStack.Screen name="BackendAdJob" component={ApprovedBackendAdJob} options={{ title: '' }} />
+        <RootStack.Screen name="BackendAdHistory" component={ApprovedBackendAdHistory} options={{ title: '' }} />
+        <RootStack.Screen name="BackendStoreManagement" component={ApprovedBackendStoreManagement} options={{ title: '' }} />
+        <RootStack.Screen name="BackendMenuManagement" component={ApprovedBackendMenuManagement} options={{ title: '' }} />
+        <RootStack.Screen name="BackendScheduleManagement" component={ApprovedBackendScheduleManagement} options={{ title: '' }} />
+        <RootStack.Screen name="OwnerAdResult" component={ApprovedAdResult} options={{ title: '' }} />
+        {isDevArchiveReviewEnabled() ? <RootStack.Screen name="OwnerArchiveReview" component={OwnerArchiveReviewScreen} options={{ title: 'X-024 비게시 결과' }} /> : null}
+        {isDevRc2ResultReviewEnabled() ? <RootStack.Screen name="OwnerRc2ResultReview" component={OwnerRc2ResultReviewScreen} options={{ title: 'RC2 결과 조회 (읽기 전용)' }} /> : null}
+        <RootStack.Screen name="SecretChristmasEvent" component={SecretChristmasEventScreen} options={{ headerShown: false }} />
+        <RootStack.Screen name="OwnerAdDetail" component={ApprovedAdDetail} options={{ title: '' }} />
+        <RootStack.Screen name="OwnerProfileSettings" component={ApprovedOwnerProfile} options={{ title: '' }} />
+        <RootStack.Screen name="UIStateGallery" component={UIStateGalleryScreen} options={{ title: '' }} />
+        {__DEV__ ? <RootStack.Screen name="TrukuGallery" component={TrukuGalleryScreen} options={{ headerShown: false }} /> : null}
+        {__DEV__ ? <RootStack.Screen name="TrukuHomeConcept" component={TrukuHomeConceptScreen} options={{ headerShown: false }} /> : null}
+        {__DEV__ ? <RootStack.Screen name="ChristmasAssetGallery" component={ChristmasAssetGalleryScreen} options={{ headerShown: false }} /> : null}
+        <RootStack.Screen name="AdminDashboard" component={AdminDashboardRoute} options={{ title: '' }} />
+        <RootStack.Screen name="AdminApplications" component={AdminApplicationsRoute} options={{ title: '' }} />
+        <RootStack.Screen name="AdminApplicationDetail" component={AdminApplicationDetailRoute} options={{ title: '' }} />
+        <RootStack.Screen name="AdminAdReviews" component={AdminAdReviewsRoute} options={{ title: '' }} />
+        <RootStack.Screen name="AdminAdReviewDetail" component={AdminAdReviewDetailRoute} options={{ title: '' }} />
+      </RootStack.Navigator>
+    </NavigationContainer>
+  )
+}
+
 export default function App() {
   return (
     <SafeAreaProvider style={{ flex: 1, minHeight: 0 }}>
       <AppStateProvider>
         <SeasonalThemeProvider>
-        <NavigationContainer theme={navigationTheme} linking={linking}>
-          <StatusBar style="dark" />
-          <RootStack.Navigator screenOptions={{ header: (props) => <CompactStackHeader {...props} />, headerShadowVisible: false, headerStyle: { backgroundColor: colors.background }, headerTintColor: colors.brown, headerTitleStyle: { fontWeight: '900' }, contentStyle: { backgroundColor: colors.background } }}>
-            <RootStack.Screen name="SessionBootstrap" component={SessionBootstrapScreen} options={{ headerShown: false }} />
-            <RootStack.Screen name="Splash" component={SplashScreen} options={{ headerShown: false }} />
-            <RootStack.Screen name="Onboarding" component={OnboardingScreen} options={{ headerShown: false }} />
-            <RootStack.Screen name="CustomerTabs" component={CustomerTabNavigator} options={{ headerShown: false }} />
-            <RootStack.Screen name="CustomerSearch" component={CustomerSearchScreen} options={{ headerShown: false }} />
-            {__DEV__ ? <RootStack.Screen name="PublicReadPreview" component={PublicReadPreviewScreen} options={{ title: '' }} /> : null}
-            <RootStack.Screen name="TruckDetail" component={TruckDetailScreen} options={{ headerShown: false }} />
-            <RootStack.Screen name="CustomerInfo" component={CustomerInfoScreen} options={{ title: '' }} />
-            <RootStack.Screen name="AccountSettings" component={AccountSettingsScreen} options={{ title: '' }} />
-            <RootStack.Screen name="PublicLanding" component={PublicLandingScreen} options={{ title: '' }} />
-            <RootStack.Screen name="OwnerLogin" component={OwnerLoginScreen} options={{ headerShown: false }} />
-            <RootStack.Screen name="OwnerRegistration" component={OwnerRegistrationScreen} options={{ title: '' }} />
-            <RootStack.Screen name="OwnerApplicationStatus" component={OwnerApplicationStatusRoute} options={{ title: '' }} />
-            <RootStack.Screen name="OwnerTabs" component={OwnerTabNavigator} options={{ headerShown: false }} />
-            <RootStack.Screen name="OwnerSchedule" component={ApprovedSchedule} options={{ title: '' }} />
-            <RootStack.Screen name="OwnerAdCreator" component={ApprovedAdCreator} options={{ title: '' }} />
-            <RootStack.Screen name="OwnerAdReview" component={ApprovedAdReview} options={{ title: '' }} />
-            <RootStack.Screen name="OwnerAdGenerating" component={ApprovedAdGenerating} options={{ title: '' }} />
-            <RootStack.Screen name="BackendAdReview" component={ApprovedBackendAdReview} options={{ title: '' }} />
-            <RootStack.Screen name="BackendAdJob" component={ApprovedBackendAdJob} options={{ title: '' }} />
-            <RootStack.Screen name="BackendAdHistory" component={ApprovedBackendAdHistory} options={{ title: '' }} />
-            <RootStack.Screen name="OwnerAdResult" component={ApprovedAdResult} options={{ title: '' }} />
-            {isDevArchiveReviewEnabled() ? <RootStack.Screen name="OwnerArchiveReview" component={OwnerArchiveReviewScreen} options={{ title: 'X-024 비게시 결과' }} /> : null}
-            {isDevRc2ResultReviewEnabled() ? <RootStack.Screen name="OwnerRc2ResultReview" component={OwnerRc2ResultReviewScreen} options={{ title: 'RC2 결과 조회 (읽기 전용)' }} /> : null}
-            <RootStack.Screen name="OwnerAdDetail" component={ApprovedAdDetail} options={{ title: '' }} />
-            <RootStack.Screen name="OwnerProfileSettings" component={ApprovedOwnerProfile} options={{ title: '' }} />
-            <RootStack.Screen name="UIStateGallery" component={UIStateGalleryScreen} options={{ title: '' }} />
-            {__DEV__ ? <RootStack.Screen name="TrukuGallery" component={TrukuGalleryScreen} options={{ headerShown: false }} /> : null}
-            {__DEV__ ? <RootStack.Screen name="TrukuHomeConcept" component={TrukuHomeConceptScreen} options={{ headerShown: false }} /> : null}
-            {__DEV__ ? <RootStack.Screen name="ChristmasAssetGallery" component={ChristmasAssetGalleryScreen} options={{ headerShown: false }} /> : null}
-            <RootStack.Screen name="AdminDashboard" component={AdminDashboardRoute} options={{ title: '' }} />
-            <RootStack.Screen name="AdminApplications" component={AdminApplicationsRoute} options={{ title: '' }} />
-            <RootStack.Screen name="AdminApplicationDetail" component={AdminApplicationDetailRoute} options={{ title: '' }} />
-            <RootStack.Screen name="AdminAdReviews" component={AdminAdReviewsRoute} options={{ title: '' }} />
-            <RootStack.Screen name="AdminAdReviewDetail" component={AdminAdReviewDetailRoute} options={{ title: '' }} />
-          </RootStack.Navigator>
-        </NavigationContainer>
+          <RootNavigationShell />
         </SeasonalThemeProvider>
       </AppStateProvider>
     </SafeAreaProvider>

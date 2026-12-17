@@ -101,6 +101,13 @@ export function CustomerSearchScreen() {
     longitude: distanceSort ? distanceOrigin?.longitude : undefined,
     limit: 20,
   })
+  const wasFocusedRef = useRef(focused)
+  useEffect(() => {
+    if (focused && !wasFocusedRef.current && backendMode) {
+      publicStores.reload()
+    }
+    wasFocusedRef.current = focused
+  }, [backendMode, focused])
   useEffect(() => {
     setQuery(params?.initialQuery ?? '')
     setAppliedQuery(params?.initialQuery ?? '')

@@ -173,6 +173,7 @@ export function CustomerHomeScreen() {
       {winter ? <View style={[styles.winterHeroCard, { marginHorizontal: side }]}>
         <ImageBackground source={premiumPhotography.hero} resizeMode="cover" style={styles.winterHeroPhoto}>
           <View pointerEvents="none" style={styles.winterHeroShade} />
+          <ChristmasHeroTrim />
           <View style={styles.winterHeroCopy}>
             <Text style={styles.approvedEyebrow}>STREET FOOD · CHRISTMAS</Text>
             <Text style={[styles.winterHeroTitle, compact && styles.winterHeroTitleCompact]}>지금, 우리 동네{'\n'}푸드트럭을{'\n'}만나보세요.</Text>

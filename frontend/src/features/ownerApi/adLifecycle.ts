@@ -180,11 +180,14 @@ function resolvePublishView(
   publishState: OwnerPublishContractState | null,
   result: OwnerAdResult | null,
   blocksDuplicateExecution: boolean,
+  endpointReady = false,
 ): AdPublishView {
   const key: AdPublishKey = publishState ?? 'not_prepared'
   const allowedByBackend = Boolean(result?.allowedActions.includes('publish')) && !blocksDuplicateExecution && key !== 'unknown' && key !== 'published'
 
-  const contractStatusNote = 'Instagram 게시 계약(PR #88·#94 v1) 합의 완료 · Backend 게시 HTTP API 연동 대기 중 (실제 게시 미활성)'
+  const contractStatusNote = endpointReady
+    ? 'Instagram 게시 API 연결됨 · 점주 수동 준비 및 If-Match 승인 필요'
+    : 'Instagram 게시 계약(PR #88·#94 v1) 합의 완료 · Backend 게시 HTTP API 연동 대기 중 (실제 게시 미활성)'
 
   if (key === 'unknown') {
     return {
@@ -195,7 +198,7 @@ function resolvePublishView(
       contractStatusNote,
       publishControl: {
         allowedByBackend: false,
-        endpointReady: false,
+        endpointReady,
         enabled: false,
         reason: '게시 결과 불명 상태에서는 중복 게시를 차단합니다. 대조 확인이 필요합니다.',
       },
@@ -210,7 +213,7 @@ function resolvePublishView(
       contractStatusNote,
       publishControl: {
         allowedByBackend: false,
-        endpointReady: false,
+        endpointReady,
         enabled: false,
         reason: '이미 게시 완료된 결과는 중복 게시하지 않습니다.',
       },
@@ -225,29 +228,35 @@ function resolvePublishView(
       contractStatusNote,
       publishControl: {
         allowedByBackend,
-        endpointReady: false,
-        enabled: false,
-        reason: allowedByBackend
-          ? 'Backend 게시 실행 API 연결 후 활성화됩니다.'
-          : '현재 상태에서는 게시를 실행할 수 없습니다.',
+        endpointReady,
+        enabled: allowedByBackend && endpointReady,
+        reason: allowedByBackend && endpointReady
+          ? '준비된 게시 내용을 확인하고 수동으로 승인·게시할 수 있습니다.'
+          : allowedByBackend
+            ? 'Backend 게시 실행 API 연결 후 활성화됩니다.'
+            : '현재 상태에서는 게시를 실행할 수 없습니다.',
       },
     }
   }
   return {
     key: 'not_prepared',
     label: '게시 준비 전',
-    description: '생성 완료와 SNS 게시는 별도 단계입니다. 게시 준비·실행 API는 아직 연결되지 않았습니다.',
+    description: endpointReady
+      ? '생성 완료와 SNS 게시는 별도 단계입니다. 게시 자산 준비 및 prepare를 직접 실행해 주세요.'
+      : '생성 완료와 SNS 게시는 별도 단계입니다. 게시 준비·실행 API는 아직 연결되지 않았습니다.',
     tone: 'info',
     contractStatusNote,
     publishControl: {
       allowedByBackend,
-      endpointReady: false,
-      enabled: false,
+      endpointReady,
+      enabled: allowedByBackend && endpointReady,
       reason: blocksDuplicateExecution
         ? '결과 불명 상태에서는 SNS 게시를 차단합니다.'
-        : allowedByBackend
-          ? 'Backend SNS 게시 HTTP API 연결 대기 중입니다.'
-          : 'Backend가 게시 동작을 허용한 경우에만 활성화됩니다.',
+        : allowedByBackend && endpointReady
+          ? '게시 준비를 시작할 수 있습니다.'
+          : allowedByBackend
+            ? 'Backend SNS 게시 HTTP API 연결 대기 중입니다.'
+            : 'Backend가 게시 동작을 허용한 경우에만 활성화됩니다.',
     },
   }
 }
@@ -256,6 +265,7 @@ export function resolveAdLifecycleView(
   job: OwnerAdJob | null,
   result: OwnerAdResult | null,
   explicitPublishState?: OwnerPublishContractState | null,
+  options?: { publishEndpointReady?: boolean },
 ): AdLifecycleView {
   const key = resolveLifecycleKey(job, result)
   const publishState = explicitPublishState ?? result?.publishState ?? null
@@ -291,7 +301,7 @@ export function resolveAdLifecycleView(
   const canRegenerateByBackend = allowedSet.has('regenerate') && !blocksDuplicateExecution
   const canSubmitNew = !blocksDuplicateExecution && (key === 'failed' || key === 'cancelled' || key === 'stored')
 
-  const publish = resolvePublishView(publishState, result, blocksDuplicateExecution)
+  const publish = resolvePublishView(publishState, result, blocksDuplicateExecution, options?.publishEndpointReady ?? false)
 
   return {
     key,

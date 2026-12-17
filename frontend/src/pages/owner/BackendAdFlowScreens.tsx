@@ -1,5 +1,6 @@
 import * as Clipboard from 'expo-clipboard'
 import * as Crypto from 'expo-crypto'
+import * as ImagePicker from 'expo-image-picker'
 import { useIsFocused } from '@react-navigation/native'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { useEffect, useRef, useState } from 'react'
@@ -7,19 +8,43 @@ import { Image, Keyboard, Modal, Platform, Pressable, Share, StyleSheet, Text, V
 
 import { AppButton } from '../../components/AppButton'
 import { ApiClientError } from '../../api/client'
+import {
+  classifyOwnerManagementError,
+  type OwnerManagementFailure,
+  type OwnerSourceAsset,
+  type OwnerSourceAssetImageSource,
+} from '../../api/ownerManagement'
 import { AppCard } from '../../components/AppCard'
 import { AppScreen } from '../../components/AppScreen'
 import { Chip } from '../../components/Chip'
+import { ConfirmModal } from '../../components/ConfirmModal'
 import { FormField } from '../../components/FormField'
+import {
+  approveOwnerInstagramPublish,
+  classifyOwnerInstagramError,
+  fetchOwnerInstagramPublishAssetBlob,
+  isValidInstagramPlanHash,
+  ownerInstagramPublishAssetImageSource,
+  prepareOwnerInstagramPublish,
+  registerOwnerInstagramPublishAsset,
+  getOwnerInstagramStatus,
+  toOwnerPublishContractState,
+  type OwnerInstagramAction,
+  type OwnerInstagramFailure,
+  type OwnerInstagramImageSource,
+  type OwnerInstagramPreview,
+} from '../../api/ownerInstagram'
 import { StatusBadge } from '../../components/StatusBadge'
 import { StatusView } from '../../components/StatusView'
 import {
+  classifyOwnerAdSubmissionFailure,
   createOwnerAdFlow,
   createOwnerExistingAdJobFlow,
   describeMenuUnavailability,
   describeSessionUnavailability,
   formatKstDateTime,
   formatKstSessionRange,
+  isAdSessionSelectable,
   loadOwnerAdJobPage,
   loadOwnerBusinessSessionPage,
   loadOwnerMenuPage,
@@ -27,8 +52,16 @@ import {
   ownerAdStateLabel,
   validatedAdSelection,
   type OwnerAdJobFlow,
+  type OwnerAdSubmissionFailure,
   type OwnerListErrorKind,
 } from '../../features/ownerApi/adFlow'
+import {
+  createPreparedJpegUploadAttempt,
+  createSourceAssetPreviewController,
+  readAndNormalizePickedPhoto,
+  type ManagedPreviewController,
+  type PreparedJpegUploadAttempt,
+} from '../../features/ownerApi/sourceJpegPicker'
 import { resolveAdLifecycleView, type AdLifecycleTone } from '../../features/ownerApi/adLifecycle'
 import type { OwnerAdJob, OwnerAdJobEvent, OwnerAdJobState, OwnerBusinessSession, OwnerMenu } from '../../api/ownerAdJobs'
 import type { OwnerAdResult, OwnerResultAssetName } from '../../api/ownerAdResults'
@@ -98,11 +131,50 @@ interface SectionError {
   message: string
 }
 
+function AdStepHeader({ current }: { current: 1 | 2 | 3 }) {
+  const steps = [
+    { num: 1 as const, label: '내용 선택' },
+    { num: 2 as const, label: '접수 확인' },
+    { num: 3 as const, label: '제작 · 결과' },
+  ]
+  return (
+    <View style={styles.stepBar}>
+      {steps.map((step, index) => {
+        const done = step.num < current
+        const active = step.num === current
+        return (
+          <View key={step.num} style={styles.stepItemWrap}>
+            <View style={styles.stepItem}>
+              <View style={[styles.stepCircle, active && styles.stepCircleActive, done && styles.stepCircleDone]}>
+                <Text style={[styles.stepNum, (active || done) && styles.stepNumActive]}>{done ? '✓' : step.num}</Text>
+              </View>
+              <Text style={[styles.stepLabel, active && styles.stepLabelActive, done && styles.stepLabelDone]}>{step.label}</Text>
+            </View>
+            {index < steps.length - 1 ? <View style={[styles.stepLine, done && styles.stepLineDone]} /> : null}
+          </View>
+        )
+      })}
+    </View>
+  )
+}
+
 export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
-  const { account, authPhase, getAccessToken, backendOwnerStores, hasOwnerAccess } = useAppState()
+  const {
+    account,
+    authPhase,
+    getAccessToken,
+    backendOwnerStores,
+    selectedBackendStoreId,
+    setSelectedBackendStoreId,
+    hasOwnerAccess,
+  } = useAppState()
   const focused = useIsFocused()
   const accountId = authPhase === 'authenticated' && account ? account.id : null
-  const [storeId, setStoreId] = useState(backendOwnerStores[0]?.id ?? '')
+  const [storeId, setStoreId] = useState(
+    selectedBackendStoreId && backendOwnerStores.some(store => store.id === selectedBackendStoreId)
+      ? selectedBackendStoreId
+      : (backendOwnerStores[0]?.id ?? ''),
+  )
   const selectedStore = backendOwnerStores.find(store => store.id === storeId)
   const hasStoreAccess = Boolean(focused && accountId && hasOwnerAccess && selectedStore)
   const activeContext = JSON.stringify([accountId, storeId, hasStoreAccess, focused])
@@ -129,6 +201,15 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
   const [menuIds, setMenuIds] = useState('')
   const [featuredMenuId, setFeaturedMenuId] = useState('')
   const [sessionId, setSessionId] = useState('')
+  const [manualSourceAssetId, setManualSourceAssetId] = useState('')
+  const [uploadedSourceAsset, setUploadedSourceAsset] = useState<OwnerSourceAsset | null>(null)
+  const [sourceAssetContext, setSourceAssetContext] = useState('')
+  const [sourcePreview, setSourcePreview] = useState<OwnerSourceAssetImageSource | null>(null)
+  const [sourcePreviewRevision, setSourcePreviewRevision] = useState(0)
+  const [sourcePreviewError, setSourcePreviewError] = useState('')
+  const [sourceUploading, setSourceUploading] = useState(false)
+  const [sourceError, setSourceError] = useState<OwnerManagementFailure | null>(null)
+  const [canRetryPreparedSource, setCanRetryPreparedSource] = useState(false)
   const [mood, setMood] = useState('')
   const [promotion, setPromotion] = useState('')
   const [error, setError] = useState('')
@@ -136,9 +217,29 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
 
   const menuAbortRef = useRef<AbortController | null>(null)
   const sessionAbortRef = useRef<AbortController | null>(null)
+  const sourceAbortRef = useRef<AbortController | null>(null)
+  const sourcePreviewRef = useRef<ManagedPreviewController | null>(null)
+  const sourceUploadAttemptRef = useRef<PreparedJpegUploadAttempt | null>(null)
   const menuSeqRef = useRef(0)
   const sessionSeqRef = useRef(0)
+  const sourceSeqRef = useRef(0)
   const allowManualRehearsal = (typeof __DEV__ !== 'undefined' && __DEV__) || process.env.EXPO_PUBLIC_SHOW_DEV_TOOLS === '1'
+
+  const clearUploadedSourceState = (disposePreparedAttempt = true) => {
+    sourceAbortRef.current?.abort()
+    sourceAbortRef.current = null
+    sourceSeqRef.current += 1
+    sourcePreviewRef.current?.clear()
+    if (disposePreparedAttempt) {
+      sourceUploadAttemptRef.current?.dispose()
+      sourceUploadAttemptRef.current = null
+      setCanRetryPreparedSource(false)
+    }
+    setUploadedSourceAsset(null)
+    setSourceAssetContext('')
+    setSourcePreview(null)
+    setSourcePreviewError('')
+  }
 
   useEffect(() => {
     if (backendOwnerStores.length === 0) {
@@ -167,6 +268,7 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
       const token = await getAccessToken()
       if (controller.signal.aborted || seq !== menuSeqRef.current || activeContextRef.current !== capturedContext) return
       if (!token || authPhase !== 'authenticated') {
+        clearUploadedSourceState()
         setMenus([])
         setMenusNextAfter(null)
         setMenusLoaded(false)
@@ -183,6 +285,7 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
       if (controller.signal.aborted || seq !== menuSeqRef.current || activeContextRef.current !== capturedContext || loaded.status === 'cancelled') return
       if (loaded.status === 'error') {
         if (isRevocationErrorKind(loaded.kind)) {
+          clearUploadedSourceState()
           setMenus([])
           setMenusNextAfter(null)
           setMenusLoaded(false)
@@ -232,6 +335,7 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
       const token = await getAccessToken()
       if (controller.signal.aborted || seq !== sessionSeqRef.current || activeContextRef.current !== capturedContext) return
       if (!token || authPhase !== 'authenticated') {
+        clearUploadedSourceState()
         setSessions([])
         setSessionsNextAfter(null)
         setSessionsLoaded(false)
@@ -247,6 +351,7 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
       if (controller.signal.aborted || seq !== sessionSeqRef.current || activeContextRef.current !== capturedContext || loaded.status === 'cancelled') return
       if (loaded.status === 'error') {
         if (isRevocationErrorKind(loaded.kind)) {
+          clearUploadedSourceState()
           setSessions([])
           setSessionsNextAfter(null)
           setSessionsLoaded(false)
@@ -261,7 +366,7 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
       setSessions((prev) => {
         const nextList = isAppend ? mergeById(prev, loaded.items) : [...loaded.items]
         if (!isAppend) {
-          const selectable = nextList.filter(item => item.adSelectable)
+          const selectable = nextList.filter(isAdSessionSelectable)
           if (selectable.length === 1 && selectable[0]) {
             setSelectedSessionId(selectable[0].id)
           }
@@ -282,8 +387,14 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
     menuAbortRef.current = null
     sessionAbortRef.current?.abort()
     sessionAbortRef.current = null
+    sourceAbortRef.current?.abort()
+    sourceAbortRef.current = null
+    sourcePreviewRef.current?.clear()
+    sourceUploadAttemptRef.current?.dispose()
+    sourceUploadAttemptRef.current = null
     menuSeqRef.current += 1
     sessionSeqRef.current += 1
+    sourceSeqRef.current += 1
 
     setMenus([])
     setMenusNextAfter(null)
@@ -302,6 +413,13 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
     setSelectedMenuIds([])
     setSelectedFeaturedMenuId('')
     setSelectedSessionId('')
+    setUploadedSourceAsset(null)
+    setSourceAssetContext('')
+    setSourcePreview(null)
+    setSourcePreviewError('')
+    setSourceUploading(false)
+    setSourceError(null)
+    setCanRetryPreparedSource(false)
     setError('')
 
     if (hasStoreAccess && storeId) {
@@ -314,10 +432,162 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
       menuAbortRef.current = null
       sessionAbortRef.current?.abort()
       sessionAbortRef.current = null
+      sourceAbortRef.current?.abort()
+      sourceAbortRef.current = null
+      sourcePreviewRef.current?.clear()
+      sourceUploadAttemptRef.current?.dispose()
+      sourceUploadAttemptRef.current = null
       menuSeqRef.current += 1
       sessionSeqRef.current += 1
+      sourceSeqRef.current += 1
     }
   }, [accountId, storeId, hasStoreAccess, focused])
+
+  const executePreparedSourceUpload = async (attempt: PreparedJpegUploadAttempt) => {
+    if (!storeId || !hasStoreAccess || sourceUploading) return
+    const capturedContext = activeContextRef.current
+    sourceAbortRef.current?.abort()
+    const controller = new AbortController()
+    sourceAbortRef.current = controller
+    const seq = ++sourceSeqRef.current
+    setSourceUploading(true)
+    setSourceError(null)
+    try {
+      const token = await getAccessToken()
+      if (controller.signal.aborted || seq !== sourceSeqRef.current || activeContextRef.current !== capturedContext) return
+      if (!token || authPhase !== 'authenticated') {
+        setUploadedSourceAsset(null)
+        setSourceAssetContext('')
+        sourcePreviewRef.current?.clear()
+        setSourcePreview(null)
+        setSourcePreviewError('')
+        setCanRetryPreparedSource(attempt.hasPreservedBytes)
+        setSourceError({ kind: 'auth', httpStatus: 401, fields: [], message: '세션이 만료되었습니다. 다시 로그인해 주세요.' })
+        return
+      }
+      // Preserved converted JPEG bytes are reused identically across retries;
+      // only the server-computed sha256 returned in created.item is stored.
+      const created = await attempt.upload(token, { signal: controller.signal })
+      if (controller.signal.aborted || seq !== sourceSeqRef.current || activeContextRef.current !== capturedContext) return
+      sourcePreviewRef.current?.clear()
+      setSourcePreview(null)
+      setSourcePreviewError('')
+      setUploadedSourceAsset(created.item)
+      setSourceAssetContext(capturedContext)
+      setSourceError(null)
+      setCanRetryPreparedSource(false)
+      sourceUploadAttemptRef.current = null
+      if (!sourcePreviewRef.current) sourcePreviewRef.current = createSourceAssetPreviewController(Platform.OS === 'web')
+      const preview = await sourcePreviewRef.current.load(storeId, created.item.id, token)
+      if (!controller.signal.aborted && seq === sourceSeqRef.current && activeContextRef.current === capturedContext) {
+        setSourcePreview(preview)
+        setSourcePreviewRevision(rev => rev + 1)
+        setSourcePreviewError(preview ? '' : '인증된 원본 JPEG 미리보기를 불러오지 못했습니다.')
+      }
+    } catch (caught) {
+      if (controller.signal.aborted || seq !== sourceSeqRef.current || activeContextRef.current !== capturedContext) return
+      const classified = classifyOwnerManagementError(caught, '원본 JPEG 사진')
+      if (classified.kind !== 'cancelled') {
+        if (classified.backendCode === 'SOURCE_UPLOAD_EXPIRED' && attempt.hasPreservedBytes) {
+          attempt.rotateKeyForExpiredReservation(`ad-source:${Crypto.randomUUID()}`)
+        }
+        if (classified.kind === 'auth' || classified.kind === 'forbidden' || classified.kind === 'not-found') {
+          setUploadedSourceAsset(null)
+          setSourceAssetContext('')
+          sourcePreviewRef.current?.clear()
+          setSourcePreview(null)
+          setSourcePreviewError('')
+          if (classified.kind === 'forbidden' || classified.kind === 'not-found') {
+            attempt.dispose()
+            if (sourceUploadAttemptRef.current === attempt) sourceUploadAttemptRef.current = null
+          }
+        }
+        setCanRetryPreparedSource(attempt.hasPreservedBytes)
+        setSourceError(classified)
+      }
+    } finally {
+      if (seq === sourceSeqRef.current) {
+        if (sourceAbortRef.current === controller) sourceAbortRef.current = null
+        setSourceUploading(false)
+      }
+    }
+  }
+
+  const uploadAdSourceJpeg = async () => {
+    if (!storeId || !hasStoreAccess || sourceUploading) return
+    const capturedContext = activeContextRef.current
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync()
+    if (!permission.granted) {
+      setSourceError({ kind: 'validation', fields: ['file'], message: '사진 라이브러리 권한이 필요합니다.' })
+      return
+    }
+    const picked = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsEditing: false,
+      quality: 1,
+      exif: true,
+    })
+    if (picked.canceled || !picked.assets[0]?.uri) return
+    if (activeContextRef.current !== capturedContext) return
+    const asset = picked.assets[0]
+    const exifOrientation = typeof asset.exif?.Orientation === 'number' ? asset.exif.Orientation : null
+
+    sourceAbortRef.current?.abort()
+    const convertController = new AbortController()
+    sourceAbortRef.current = convertController
+    const convertSeq = ++sourceSeqRef.current
+    setSourceUploading(true)
+    setSourceError(null)
+
+    const normalized = await readAndNormalizePickedPhoto(asset.uri, {
+      mimeHint: asset.mimeType ?? null,
+      exifHintOrientation: exifOrientation,
+      signal: convertController.signal,
+    })
+
+    if (convertController.signal.aborted || convertSeq !== sourceSeqRef.current || activeContextRef.current !== capturedContext) {
+      if (normalized.ok) {
+        void normalized.prepared.cleanupTempFile?.()
+      }
+      if (convertSeq === sourceSeqRef.current) {
+        if (sourceAbortRef.current === convertController) sourceAbortRef.current = null
+        setSourceUploading(false)
+      }
+      return
+    }
+
+    if (sourceAbortRef.current === convertController) sourceAbortRef.current = null
+    setSourceUploading(false)
+
+    if (!normalized.ok) {
+      if (normalized.code === 'CANCELLED') return
+      setSourceError({
+        kind: 'validation',
+        httpStatus: normalized.code === 'TOO_LARGE_AFTER_CONVERSION' ? 413 : 422,
+        fields: ['file'],
+        message: normalized.message,
+      })
+      return
+    }
+    sourceUploadAttemptRef.current?.dispose()
+    const attempt = createPreparedJpegUploadAttempt(
+      storeId,
+      normalized.prepared,
+      `ad-source:${Crypto.randomUUID()}`,
+    )
+    sourceUploadAttemptRef.current = attempt
+    setCanRetryPreparedSource(true)
+    await executePreparedSourceUpload(attempt)
+  }
+
+  const retryPreparedAdSourceJpeg = async () => {
+    const existing = sourceUploadAttemptRef.current
+    if (!existing || !existing.hasPreservedBytes) {
+      await uploadAdSourceJpeg()
+      return
+    }
+    await executePreparedSourceUpload(existing)
+  }
 
   const toggleMenu = (menu: OwnerMenu) => {
     if (!menu.adSelectable) return
@@ -336,36 +606,48 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
   }
 
   const selectSession = (session: OwnerBusinessSession) => {
-    if (!session.adSelectable) return
+    if (!isAdSessionSelectable(session)) return
     setSelectedSessionId(session.id)
     setError('')
   }
 
-  const proceedWith = (rawMenuIds: string, rawFeaturedId: string, rawSessionId: string) => {
+  const proceedWith = (rawMenuIds: string, rawFeaturedId: string, rawSessionId: string, rawSourceAssetId?: string) => {
     Keyboard.dismiss()
     if (!hasOwnerAccess || !selectedStore) return
     try {
-      const input = validatedAdSelection(storeId, rawMenuIds, rawFeaturedId, rawSessionId, mood, promotion)
+      const normalizedSourceId = rawSourceAssetId?.trim() ? rawSourceAssetId.trim() : undefined
+      const input = validatedAdSelection(storeId, rawMenuIds, rawFeaturedId, rawSessionId, mood, promotion, normalizedSourceId)
       setError('')
       navigation.navigate('BackendAdReview', { backendSelection: { storeId, storeName: selectedStore.name, input, key: Crypto.randomUUID() } })
     } catch {
-      setError('관리 매장과 실제 메뉴·영업 회차 선택을 확인해 주세요.')
+      setError('관리 매장과 실제 메뉴·영업 회차·원본 사진 식별자를 확인해 주세요.')
     }
   }
 
+  const visibleUploadedSourceAsset = sourceAssetContext === activeContext ? uploadedSourceAsset : null
+  const visibleSourcePreview = sourceAssetContext === activeContext ? sourcePreview : null
+
   const proceedWithLoadedSelection = () => {
     const selectableMenuIds = new Set(menus.filter(item => item.adSelectable).map(item => item.id))
-    const selectableSessionIds = new Set(sessions.filter(item => item.adSelectable).map(item => item.id))
+    const selectedSession = sessions.find(item => item.id === selectedSessionId)
+    if (selectedSession && !isAdSessionSelectable(selectedSession)) {
+      const reason = describeSessionUnavailability(selectedSession)
+      setError(reason?.includes('24시간 초과')
+        ? '24시간을 초과하는 영업 회차는 광고에 사용할 수 없습니다. 24시간 이내의 확정 영업 회차를 선택해 주세요.'
+        : '광고 선택이 가능한 영업 회차를 선택해 주세요.')
+      return
+    }
+    const selectableSessionIds = new Set(sessions.filter(isAdSessionSelectable).map(item => item.id))
     if (
       selectedMenuIds.length === 0
       || !selectedMenuIds.every(id => selectableMenuIds.has(id))
       || !selectableMenuIds.has(selectedFeaturedMenuId)
       || !selectableSessionIds.has(selectedSessionId)
     ) {
-      setError('광고 선택이 가능한 메뉴와 영업 회차를 선택해 주세요.')
+      setError('광고 선택이 가능한 메뉴와 24시간 이내의 확정 영업 회차를 선택해 주세요.')
       return
     }
-    proceedWith(selectedMenuIds.join(','), selectedFeaturedMenuId, selectedSessionId)
+    proceedWith(selectedMenuIds.join(','), selectedFeaturedMenuId, selectedSessionId, visibleUploadedSourceAsset?.id)
   }
 
   const canSubmitSelection = Boolean(
@@ -376,38 +658,76 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
     && selectedSessionId,
   )
 
-  return <AppScreen eyebrow="OWNER · AD JOB" title="광고 접수" subtitle="인증된 점주 전용 메뉴·영업 회차 목록으로 비공개 매장을 포함해 실제 광고 작업을 접수합니다.">
-    <AppCard style={styles.form}>
-      <Text style={styles.heading}>관리 가능한 매장</Text>
-      {backendOwnerStores.map(store => (
-        <Pressable
-          key={store.id}
-          accessibilityRole="button"
-          accessibilityState={{ selected: storeId === store.id }}
-          onPress={() => setStoreId(store.id)}
-          style={[styles.store, storeId === store.id && styles.storeSelected]}
-        >
-          <Text style={styles.text}>{store.name}</Text>
-          <Text style={styles.small}>{storeId === store.id ? '선택됨' : '선택'}</Text>
-        </Pressable>
-      ))}
-    </AppCard>
+  return <AppScreen eyebrow="AD STUDIO" title="새 광고 만들기" subtitle="영업 회차와 메뉴, 사진을 고르면 홍보 콘텐츠를 준비해 드려요.">
+    <AdStepHeader current={1} />
 
-    <AppCard style={styles.form}>
+    <View style={styles.readinessBar}>
+      <View style={[styles.readinessPill, selectedMenuIds.length > 0 && styles.readinessPillDone]}>
+        <Text style={[styles.readinessText, selectedMenuIds.length > 0 && styles.readinessTextDone]}>
+          {selectedMenuIds.length > 0 ? `✓ 메뉴 ${selectedMenuIds.length}개` : '메뉴 선택 필요'}
+        </Text>
+      </View>
+      <View style={[styles.readinessPill, Boolean(selectedSessionId) && styles.readinessPillDone]}>
+        <Text style={[styles.readinessText, Boolean(selectedSessionId) && styles.readinessTextDone]}>
+          {selectedSessionId ? '✓ 영업 회차 선택됨' : '영업 회차 필요'}
+        </Text>
+      </View>
+      <View style={[styles.readinessPill, Boolean(visibleUploadedSourceAsset) && styles.readinessPillDone]}>
+        <Text style={[styles.readinessText, Boolean(visibleUploadedSourceAsset) && styles.readinessTextDone]}>
+          {visibleUploadedSourceAsset ? '✓ 사진 첨부됨' : '사진 선택(옵션)'}
+        </Text>
+      </View>
+    </View>
+
+    {backendOwnerStores.length > 1 ? (
+      <View style={styles.sectionCard}>
+        <Text style={styles.sectionEyebrow}>매장 선택</Text>
+        <View style={styles.chips}>
+          {backendOwnerStores.map((store) => {
+            const selected = storeId === store.id
+            return (
+              <Pressable
+                key={store.id}
+                accessibilityRole="button"
+                accessibilityState={{ selected }}
+                onPress={() => {
+                  setStoreId(store.id)
+                  setSelectedBackendStoreId(store.id)
+                }}
+                style={[styles.storeChip, selected && styles.storeChipSelected]}
+              >
+                <Text style={[styles.storeChipText, selected && styles.storeChipTextSelected]}>{store.name}</Text>
+              </Pressable>
+            )
+          })}
+        </View>
+      </View>
+    ) : selectedStore ? (
+      <View style={styles.singleStoreStrip}>
+        <Text style={styles.singleStoreLabel}>대상 매장</Text>
+        <Text style={styles.singleStoreName}>{selectedStore.name}</Text>
+      </View>
+    ) : null}
+
+    <View style={styles.sectionCard}>
       <View style={styles.rowBetween}>
-        <Text style={styles.heading}>메뉴 선택 (최대 10개)</Text>
-        <AppButton
-          variant="ghost"
-          label="새로고침"
-          style={styles.copyBtn}
+        <View style={styles.stepSectionTitleRow}>
+          <View style={styles.stepNumBadge}><Text style={styles.stepNumBadgeText}>01</Text></View>
+          <Text style={styles.heading}>홍보할 메뉴</Text>
+        </View>
+        <Pressable
+          accessibilityRole="button"
           disabled={!hasStoreAccess || menusLoading || menusLoadingMore}
           onPress={() => { if (storeId) void fetchMenuPage(storeId) }}
-        />
+          style={styles.inlineRefreshBtn}
+        >
+          <Text style={styles.inlineRefreshText}>새로고침</Text>
+        </Pressable>
       </View>
-      <Text style={styles.small}>점주 전용 API에서 비공개 매장·판매 중단·품절·가격 미입력 메뉴를 함께 조회하며, 선택 가능한 메뉴만 접수에 포함할 수 있습니다.</Text>
+      <Text style={styles.sectionLead}>광고에 소개할 메뉴를 최대 10개까지 선택해 주세요.</Text>
 
       {menusLoading ? (
-        <StatusView tone="loading" title="메뉴 목록 불러오는 중" description="선택한 관리 매장의 메뉴를 인증 조회하고 있습니다." />
+        <StatusView tone="loading" title="메뉴를 불러오는 중이에요" description="매장에 등록된 메뉴 목록을 확인하고 있습니다." />
       ) : null}
 
       {menusError ? (
@@ -417,9 +737,9 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
             menusError.kind === 'auth'
               ? '로그인이 만료되었어요'
               : menusError.kind === 'unavailable'
-                ? '메뉴 조회 서비스가 일시 지연 중이에요'
+                ? '메뉴 조회가 잠시 지연되고 있어요'
                 : menusError.kind === 'invalid-query'
-                  ? '메뉴 목록 커서가 만료되었어요'
+                  ? '메뉴 목록을 처음부터 다시 불러와 주세요'
                   : '메뉴 목록을 불러오지 못했어요'
           }
           description={menusError.message}
@@ -439,41 +759,44 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
       ) : null}
 
       {!menusLoading && menusLoaded && !menusError && menus.length === 0 ? (
-        <StatusView tone="empty" title="등록된 메뉴가 없어요" description="이 매장에 등록된 메뉴가 없습니다. 메뉴를 등록한 뒤 다시 조회해 주세요." />
+        <StatusView tone="empty" title="등록된 메뉴가 없어요" description="메뉴 탭에서 먼저 메뉴를 등록한 뒤 다시 조회해 주세요." />
       ) : null}
 
-      {menus.map((menu) => {
-        const selected = selectedMenuIds.includes(menu.id)
-        const featured = selectedFeaturedMenuId === menu.id
-        const unavailableReason = describeMenuUnavailability(menu)
-        const disabled = !menu.adSelectable
-        return (
-          <Pressable
-            key={menu.id}
-            accessibilityRole="button"
-            accessibilityState={{ selected: !disabled && selected, disabled }}
-            disabled={disabled}
-            onPress={() => toggleMenu(menu)}
-            style={[styles.store, !disabled && selected && styles.storeSelected, disabled && styles.disabledOption]}
-          >
-            <View style={styles.optionBody}>
-              <View style={styles.rowBetween}>
-                <Text style={styles.text}>{menu.name}{featured ? ' · 대표' : ''}</Text>
-                {disabled ? (
-                  <StatusBadge tone="gray" label={unavailableReason ?? '선택 불가'} />
-                ) : selected ? (
-                  <StatusBadge tone="green" label={featured ? '대표 선택됨' : '선택됨'} />
-                ) : null}
+      <View style={styles.optionList}>
+        {menus.map((menu) => {
+          const selected = selectedMenuIds.includes(menu.id)
+          const featured = selectedFeaturedMenuId === menu.id
+          const unavailableReason = describeMenuUnavailability(menu)
+          const disabled = !menu.adSelectable
+          return (
+            <Pressable
+              key={menu.id}
+              accessibilityRole="button"
+              accessibilityState={{ selected: !disabled && selected, disabled }}
+              disabled={disabled}
+              onPress={() => toggleMenu(menu)}
+              style={[styles.optionCard, !disabled && selected && styles.optionCardSelected, disabled && styles.disabledOption]}
+            >
+              <View style={[styles.checkCircle, !disabled && selected && styles.checkCircleSelected, disabled && styles.checkCircleDisabled]}>
+                {!disabled && selected ? <Text style={styles.checkMark}>✓</Text> : null}
               </View>
-              <Text style={styles.small}>
-                {menu.price !== null ? `${menu.price.toLocaleString('ko-KR')}원` : '가격 미입력'}
-                {disabled ? ' · 광고 선택 불가' : ''}
-              </Text>
-            </View>
-            {!disabled ? <Text style={styles.small}>{selected ? '해제' : '선택'}</Text> : null}
-          </Pressable>
-        )
-      })}
+              <View style={styles.optionBody}>
+                <View style={styles.rowBetween}>
+                  <Text style={styles.optionTitle}>{menu.name}</Text>
+                  {disabled ? (
+                    <StatusBadge tone="gray" label={unavailableReason ?? '선택 불가'} />
+                  ) : featured ? (
+                    <StatusBadge tone="orange" label="대표 메뉴" />
+                  ) : null}
+                </View>
+                <Text style={styles.optionSub}>
+                  {menu.price !== null ? `${menu.price.toLocaleString('ko-KR')}원` : '가격 미입력'}
+                </Text>
+              </View>
+            </Pressable>
+          )
+        })}
+      </View>
 
       {menusNextAfter !== null ? (
         <AppButton
@@ -486,8 +809,9 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
       ) : null}
 
       {selectedMenuIds.length > 1 ? (
-        <View style={styles.copySection}>
+        <View style={styles.featuredBox}>
           <Text style={styles.subHeading}>대표 메뉴 지정</Text>
+          <Text style={styles.small}>광고 이미지와 문구에서 가장 강조할 메뉴 1개를 골라주세요.</Text>
           <View style={styles.chips}>
             {selectedMenuIds.map((id) => {
               const found = menus.find(item => item.id === id)
@@ -496,23 +820,27 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
           </View>
         </View>
       ) : null}
-    </AppCard>
+    </View>
 
-    <AppCard style={styles.form}>
+    <View style={styles.sectionCard}>
       <View style={styles.rowBetween}>
-        <Text style={styles.heading}>영업 회차 선택 (KST)</Text>
-        <AppButton
-          variant="ghost"
-          label="새로고침"
-          style={styles.copyBtn}
+        <View style={styles.stepSectionTitleRow}>
+          <View style={styles.stepNumBadge}><Text style={styles.stepNumBadgeText}>02</Text></View>
+          <Text style={styles.heading}>영업 회차 선택</Text>
+        </View>
+        <Pressable
+          accessibilityRole="button"
           disabled={!hasStoreAccess || sessionsLoading || sessionsLoadingMore}
           onPress={() => { if (storeId) void fetchSessionPage(storeId) }}
-        />
+          style={styles.inlineRefreshBtn}
+        >
+          <Text style={styles.inlineRefreshText}>새로고침</Text>
+        </Pressable>
       </View>
-      <Text style={styles.small}>확정된 예정 영업 회차만 선택할 수 있습니다. 임시 휴무·조기 종료·미확정·종료 회차는 상태 사유와 함께 비활성 표시됩니다.</Text>
+      <Text style={styles.sectionLead}>24시간 이내의 확정된 영업 회차만 선택할 수 있어요.</Text>
 
       {sessionsLoading ? (
-        <StatusView tone="loading" title="영업 회차 불러오는 중" description="선택한 관리 매장의 영업 회차를 인증 조회하고 있습니다." />
+        <StatusView tone="loading" title="영업 회차를 불러오는 중이에요" description="등록된 영업 일정을 확인하고 있습니다." />
       ) : null}
 
       {sessionsError ? (
@@ -524,7 +852,7 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
               : sessionsError.kind === 'unavailable'
                 ? '영업 회차 조회가 일시 불가 상태예요 (503)'
                 : sessionsError.kind === 'invalid-query'
-                  ? '영업 회차 커서가 만료되었어요'
+                  ? '영업 회차를 처음부터 다시 불러와 주세요'
                   : '영업 회차 목록을 불러오지 못했어요'
           }
           description={sessionsError.message}
@@ -544,38 +872,41 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
       ) : null}
 
       {!sessionsLoading && sessionsLoaded && !sessionsError && sessions.length === 0 ? (
-        <StatusView tone="empty" title="등록된 영업 회차가 없어요" description="이 매장에 등록된 영업 회차가 없습니다. 영업 일정을 등록한 뒤 다시 조회해 주세요." />
+        <StatusView tone="empty" title="등록된 영업 회차가 없어요" description="영업 일정을 먼저 등록한 뒤 다시 조회해 주세요." />
       ) : null}
 
-      {sessions.map((session) => {
-        const selected = selectedSessionId === session.id
-        const unavailableReason = describeSessionUnavailability(session)
-        const disabled = !session.adSelectable
-        return (
-          <Pressable
-            key={session.id}
-            accessibilityRole="button"
-            accessibilityState={{ selected: !disabled && selected, disabled }}
-            disabled={disabled}
-            onPress={() => selectSession(session)}
-            style={[styles.store, !disabled && selected && styles.storeSelected, disabled && styles.disabledOption]}
-          >
-            <View style={styles.optionBody}>
-              <View style={styles.rowBetween}>
-                <Text style={styles.text}>{session.placeName ?? '장소 미지정'}</Text>
-                {disabled ? (
-                  <StatusBadge tone="gray" label={unavailableReason ?? '선택 불가'} />
-                ) : selected ? (
-                  <StatusBadge tone="green" label="선택됨" />
-                ) : null}
+      <View style={styles.optionList}>
+        {sessions.map((session) => {
+          const selected = selectedSessionId === session.id
+          const unavailableReason = describeSessionUnavailability(session)
+          const disabled = !isAdSessionSelectable(session)
+          return (
+            <Pressable
+              key={session.id}
+              accessibilityRole="button"
+              accessibilityState={{ selected: !disabled && selected, disabled }}
+              disabled={disabled}
+              onPress={() => selectSession(session)}
+              style={[styles.optionCard, !disabled && selected && styles.optionCardSelected, disabled && styles.disabledOption]}
+            >
+              <View style={[styles.radioCircle, !disabled && selected && styles.radioCircleSelected, disabled && styles.checkCircleDisabled]}>
+                {!disabled && selected ? <View style={styles.radioDot} /> : null}
               </View>
-              <Text style={styles.small}>{formatKstSessionRange(session.startAt, session.endAt, session.earlyEndAt)}</Text>
-              {disabled ? <Text style={styles.small}>광고 선택 불가</Text> : null}
-            </View>
-            {!disabled ? <Text style={styles.small}>{selected ? '선택됨' : '선택'}</Text> : null}
-          </Pressable>
-        )
-      })}
+              <View style={styles.optionBody}>
+                <View style={styles.rowBetween}>
+                  <Text style={styles.optionTitle}>{session.placeName ?? '장소 미지정'}</Text>
+                  {disabled ? (
+                    <StatusBadge tone="gray" label={unavailableReason ?? '선택 불가'} />
+                  ) : selected ? (
+                    <StatusBadge tone="green" label="선택됨" />
+                  ) : null}
+                </View>
+                <Text style={styles.optionSub}>{formatKstSessionRange(session.startAt, session.endAt, session.earlyEndAt)}</Text>
+              </View>
+            </Pressable>
+          )
+        })}
+      </View>
 
       {sessionsNextAfter !== null ? (
         <AppButton
@@ -586,48 +917,140 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
           onPress={() => { if (storeId && sessionsNextAfter) void fetchSessionPage(storeId, sessionsNextAfter) }}
         />
       ) : null}
-    </AppCard>
+    </View>
 
-    <AppCard style={styles.form}>
-      <Text style={styles.heading}>광고 문구 옵션</Text>
-      <FormField label="광고 분위기 (mood)" optional value={mood} onChangeText={setMood} maxLength={20} helper={`${Array.from(mood.trim()).length}/20자 · 실제 LLM 실행 규격 20자 이내`} />
-      <FormField label="프로모션 (promotion)" optional value={promotion} onChangeText={setPromotion} maxLength={100} helper={`${Array.from(promotion.trim()).length}/100자 · 실제 LLM 실행 규격 100자 이내`} />
+    <View style={styles.sectionCard}>
+      <View style={styles.rowBetween}>
+        <View style={styles.stepSectionTitleRow}>
+          <View style={styles.stepNumBadge}><Text style={styles.stepNumBadgeText}>03</Text></View>
+          <Text style={styles.heading}>광고 사진</Text>
+        </View>
+        <StatusBadge tone={visibleUploadedSourceAsset ? 'green' : 'gray'} label={visibleUploadedSourceAsset ? '첨부 완료' : '선택 사항'} />
+      </View>
+      <Text style={styles.sectionLead}>사진을 고르면 방향과 크기를 자동으로 맞춰 준비해 드려요.</Text>
+      {visibleSourcePreview ? (
+        <View style={styles.photoPreviewFrame}>
+          <Image
+            key={`${visibleUploadedSourceAsset?.id ?? 'none'}:${sourcePreviewRevision}`}
+            source={visibleSourcePreview}
+            style={styles.resultImage}
+            onError={() => {
+              sourcePreviewRef.current?.clear()
+              setSourcePreview(null)
+              setSourcePreviewError('업로드한 사진 미리보기를 표시하지 못했습니다. 사진이 교체되었거나 권한이 만료되었을 수 있습니다.')
+            }}
+          />
+        </View>
+      ) : (
+        <Pressable
+          accessibilityRole="button"
+          disabled={!hasStoreAccess || sourceUploading}
+          onPress={() => void uploadAdSourceJpeg()}
+          style={styles.photoDropzone}
+        >
+          <Text style={styles.photoDropTitle}>{sourceUploading ? '사진을 준비하고 있어요…' : '눌러서 광고 사진 선택'}</Text>
+          <Text style={styles.photoDropSub}>사진을 첨부하지 않아도 문구와 기본 이미지로 진행할 수 있어요.</Text>
+        </Pressable>
+      )}
+      {sourcePreviewError ? <Text style={styles.error}>{sourcePreviewError}</Text> : null}
+      {visibleUploadedSourceAsset ? (
+        <Text style={styles.feedback}>
+          사진 준비 완료 · {visibleUploadedSourceAsset.width}×{visibleUploadedSourceAsset.height} · {(visibleUploadedSourceAsset.byteLength / 1024).toFixed(1)}KB
+        </Text>
+      ) : null}
+      {sourceError ? (
+        <StatusView
+          tone={sourceError.kind === 'auth' || sourceError.kind === 'forbidden' || sourceError.kind === 'not-found' ? 'locked' : 'error'}
+          title={sourceError.kind === 'auth' ? '로그인이 만료되었어요' : '사진 업로드에 실패했어요'}
+          description={sourceError.message}
+          actionLabel={
+            sourceError.kind === 'auth'
+              ? '다시 로그인'
+              : canRetryPreparedSource
+                ? '업로드 다시 시도'
+                : '사진 다시 선택'
+          }
+          onAction={
+            sourceError.kind === 'auth'
+              ? () => navigation.replace('OwnerLogin', { intent: 'profile' })
+              : canRetryPreparedSource
+                ? () => void retryPreparedAdSourceJpeg()
+                : () => void uploadAdSourceJpeg()
+          }
+        />
+      ) : null}
+      {visibleUploadedSourceAsset || sourceUploading ? (
+        <View style={styles.chips}>
+          <AppButton style={styles.halfButton} variant="secondary" label={sourceUploading ? '사진 업로드 중…' : '사진 다시 선택'} loading={sourceUploading} disabled={!hasStoreAccess || sourceUploading} onPress={() => void uploadAdSourceJpeg()} />
+          {visibleUploadedSourceAsset ? (
+            <AppButton style={styles.halfButton} variant="ghost" label="사진 해제" disabled={sourceUploading} onPress={() => { clearUploadedSourceState(true); setSourceError(null) }} />
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+
+    <View style={styles.sectionCard}>
+      <View style={styles.stepSectionTitleRow}>
+        <View style={styles.stepNumBadge}><Text style={styles.stepNumBadgeText}>04</Text></View>
+        <Text style={styles.heading}>분위기 · 프로모션</Text>
+      </View>
+      <FormField label="광고 분위기" optional value={mood} onChangeText={setMood} maxLength={20} placeholder="예: 따뜻하고 활기찬 야시장 느낌" helper={`${Array.from(mood.trim()).length}/20자`} />
+      <FormField label="프로모션" optional value={promotion} onChangeText={setPromotion} maxLength={100} placeholder="예: 오픈 기념 2,000원 할인" helper={`${Array.from(promotion.trim()).length}/100자`} />
       {error ? <Text accessibilityLiveRegion="polite" style={styles.error}>{error}</Text> : null}
-    </AppCard>
+    </View>
 
-    <AppButton
-      label="접수 내용 확인"
-      disabled={!canSubmitSelection}
-      onPress={proceedWithLoadedSelection}
-    />
+    <View style={styles.ctaStack}>
+      <AppButton
+        label="접수 내용 확인"
+        disabled={!canSubmitSelection || sourceUploading}
+        onPress={proceedWithLoadedSelection}
+      />
+      <View style={styles.secondaryLinksRow}>
+        <Pressable accessibilityRole="button" onPress={() => navigation.navigate('BackendAdHistory', storeId ? { initialStoreId: storeId } : undefined)} style={styles.secondaryLinkBtn}>
+          <Text style={styles.secondaryLinkText}>광고 이력 보기</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" onPress={() => { Keyboard.dismiss(); navigation.goBack() }} style={styles.secondaryLinkBtn}>
+          <Text style={styles.secondaryLinkText}>돌아가기</Text>
+        </Pressable>
+      </View>
+    </View>
 
     {allowManualRehearsal ? <AppButton variant="ghost" label={showRehearsalInput ? '개발·리허설용 식별자 입력 접기' : '개발·리허설용 식별자 직접 입력 열기'} onPress={() => setShowRehearsalInput(value => !value)} /> : null}
     {allowManualRehearsal && showRehearsalInput ? <>
       <AppCard style={styles.form}>
         <Text style={styles.heading}>개발·리허설용 직접 접수</Text>
-        <Text style={styles.small}>Backend에 등록된 실제 식별자만 사용합니다. 이름이나 예시 값을 실제 식별자로 대체하지 않습니다.</Text>
+        <Text style={styles.small}>등록된 식별자만 사용합니다. 이름이나 예시 값을 식별자로 대체하지 않습니다.</Text>
         <FormField label="메뉴 식별자 (여러 개는 쉼표로 구분)" value={menuIds} onChangeText={setMenuIds} autoCapitalize="none" />
         <FormField label="대표 메뉴 식별자" value={featuredMenuId} onChangeText={setFeaturedMenuId} autoCapitalize="none" />
         <FormField label="영업 회차 식별자" value={sessionId} onChangeText={setSessionId} autoCapitalize="none" />
+        <FormField label="원본 사진 자산 식별자 (source_asset_id)" optional value={manualSourceAssetId} onChangeText={setManualSourceAssetId} autoCapitalize="none" />
         <FormField label="광고 분위기" optional value={mood} onChangeText={setMood} maxLength={20} helper={`${Array.from(mood.trim()).length}/20자`} />
         <FormField label="프로모션" optional value={promotion} onChangeText={setPromotion} maxLength={100} helper={`${Array.from(promotion.trim()).length}/100자`} />
         {error ? <Text accessibilityLiveRegion="polite" style={styles.error}>{error}</Text> : null}
       </AppCard>
-      <AppButton label="직접 입력으로 접수 내용 확인" disabled={!hasOwnerAccess || !selectedStore} onPress={() => proceedWith(menuIds, featuredMenuId, sessionId)} />
+      <AppButton label="직접 입력으로 접수 내용 확인" disabled={!hasOwnerAccess || !selectedStore} onPress={() => proceedWith(menuIds, featuredMenuId, sessionId, manualSourceAssetId || visibleUploadedSourceAsset?.id)} />
     </> : null}
-    <AppButton variant="ghost" label="광고 작업 이력 보기" onPress={() => navigation.navigate('BackendAdHistory', storeId ? { initialStoreId: storeId } : undefined)} />
-    <AppButton variant="ghost" label="관리 매장으로 돌아가기" onPress={() => { Keyboard.dismiss(); navigation.goBack() }} />
   </AppScreen>
 }
 
 export function BackendAdHistoryScreen({ navigation, route }: HistoryProps) {
-  const { account, authPhase, getAccessToken, backendOwnerStores, hasOwnerAccess } = useAppState()
+  const {
+    account,
+    authPhase,
+    getAccessToken,
+    backendOwnerStores,
+    selectedBackendStoreId,
+    setSelectedBackendStoreId,
+    hasOwnerAccess,
+  } = useAppState()
   const focused = useIsFocused()
   const accountId = authPhase === 'authenticated' && account ? account.id : null
   const requestedStoreId = route.params?.initialStoreId
   const initialStoreId = requestedStoreId && backendOwnerStores.some(store => store.id === requestedStoreId)
     ? requestedStoreId
-    : (backendOwnerStores[0]?.id ?? '')
+    : (selectedBackendStoreId && backendOwnerStores.some(store => store.id === selectedBackendStoreId)
+      ? selectedBackendStoreId
+      : (backendOwnerStores[0]?.id ?? ''))
 
   const [storeId, setStoreId] = useState(initialStoreId)
   const selectedStore = backendOwnerStores.find(store => store.id === storeId)
@@ -730,34 +1153,46 @@ export function BackendAdHistoryScreen({ navigation, route }: HistoryProps) {
   }, [accountId, storeId, hasStoreAccess, focused])
 
   return (
-    <AppScreen eyebrow="OWNER · AD HISTORY" title="광고 작업 이력" subtitle="접수된 광고 작업을 최신순으로 조회합니다. 목록 상태는 접수(admission) 기준이며 생성 완료 여부는 상세 화면의 확정 결과 조회에서 확인합니다.">
-      <AppCard style={styles.form}>
-        <View style={styles.rowBetween}>
-          <Text style={styles.heading}>조회할 관리 매장</Text>
-          <AppButton
-            variant="ghost"
-            label="새로고침"
-            style={styles.copyBtn}
-            disabled={!hasStoreAccess || loading || loadingMore}
-            onPress={() => { if (storeId) void fetchJobPage(storeId) }}
-          />
+    <AppScreen eyebrow="AD HISTORY" title="광고 이력" subtitle="접수한 광고의 진행 상태와 완성된 결과를 최신순으로 확인할 수 있어요.">
+      {backendOwnerStores.length > 1 ? (
+        <View style={styles.sectionCard}>
+          <View style={styles.rowBetween}>
+            <Text style={styles.sectionEyebrow}>매장 선택</Text>
+            <Pressable accessibilityRole="button" disabled={!hasStoreAccess || loading || loadingMore} onPress={() => { if (storeId) void fetchJobPage(storeId) }} style={styles.inlineRefreshBtn}>
+              <Text style={styles.inlineRefreshText}>새로고침</Text>
+            </Pressable>
+          </View>
+          <View style={styles.chips}>
+            {backendOwnerStores.map((store) => {
+              const selected = storeId === store.id
+              return (
+                <Pressable
+                  key={store.id}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  onPress={() => {
+                    setStoreId(store.id)
+                    setSelectedBackendStoreId(store.id)
+                  }}
+                  style={[styles.storeChip, selected && styles.storeChipSelected]}
+                >
+                  <Text style={[styles.storeChipText, selected && styles.storeChipTextSelected]}>{store.name}</Text>
+                </Pressable>
+              )
+            })}
+          </View>
         </View>
-        {backendOwnerStores.map(store => (
-          <Pressable
-            key={store.id}
-            accessibilityRole="button"
-            accessibilityState={{ selected: storeId === store.id }}
-            onPress={() => setStoreId(store.id)}
-            style={[styles.store, storeId === store.id && styles.storeSelected]}
-          >
-            <Text style={styles.text}>{store.name}</Text>
-            <Text style={styles.small}>{storeId === store.id ? '선택됨' : '선택'}</Text>
+      ) : (
+        <View style={styles.rowBetween}>
+          <Text style={styles.subHeading}>{selectedStore?.name ?? '내 매장'}</Text>
+          <Pressable accessibilityRole="button" disabled={!hasStoreAccess || loading || loadingMore} onPress={() => { if (storeId) void fetchJobPage(storeId) }} style={styles.inlineRefreshBtn}>
+            <Text style={styles.inlineRefreshText}>새로고침</Text>
           </Pressable>
-        ))}
-      </AppCard>
+        </View>
+      )}
 
       {loading ? (
-        <StatusView tone="loading" title="광고 작업 이력 불러오는 중" description="선택한 관리 매장의 접수 이력을 조회하고 있습니다." />
+        <StatusView tone="loading" title="광고 이력을 불러오는 중이에요" description="매장의 광고 접수 내역을 확인하고 있습니다." />
       ) : null}
 
       {error ? (
@@ -767,10 +1202,10 @@ export function BackendAdHistoryScreen({ navigation, route }: HistoryProps) {
             error.kind === 'auth'
               ? '로그인이 만료되었어요'
               : error.kind === 'unavailable'
-                ? '이력 조회 서비스가 일시 지연 중이에요'
+                ? '이력 조회가 잠시 지연되고 있어요'
                 : error.kind === 'invalid-query'
-                  ? '이력 조회 커서가 만료되었어요'
-                  : '광고 작업 이력을 불러오지 못했어요'
+                  ? '이력을 처음부터 다시 불러와 주세요'
+                  : '광고 이력을 불러오지 못했어요'
           }
           description={error.message}
           actionLabel={
@@ -791,9 +1226,9 @@ export function BackendAdHistoryScreen({ navigation, route }: HistoryProps) {
       {!loading && loaded && !error && jobs.length === 0 ? (
         <StatusView
           tone="empty"
-          title="접수된 광고 작업 이력이 없어요"
-          description="이 매장에서 접수한 광고 작업이 없습니다. 새 광고 작업을 접수해 보세요."
-          actionLabel="광고 작업 접수"
+          title="아직 접수한 광고가 없어요"
+          description="새 광고를 접수하면 이곳에서 진행 상태와 완성된 결과를 확인할 수 있어요."
+          actionLabel="새 광고 만들기"
           onAction={() => navigation.navigate('OwnerAdCreator')}
         />
       ) : null}
@@ -811,21 +1246,26 @@ export function BackendAdHistoryScreen({ navigation, route }: HistoryProps) {
               existingJob: job,
             })
           }}
+          style={styles.historyCard}
         >
-          <AppCard style={styles.form}>
-            <View style={styles.rowBetween}>
-              <Text style={styles.subHeading}>{summarizeJobMenus(job)}</Text>
-              <StatusBadge tone={admissionBadgeTone(job.state)} label={`접수 · ${ownerAdStateLabel[job.state]}`} />
+          <View style={styles.rowBetween}>
+            <Text numberOfLines={1} style={styles.optionTitle}>{summarizeJobMenus(job)}</Text>
+            <StatusBadge tone={admissionBadgeTone(job.state)} label={`접수 · ${ownerAdStateLabel[job.state]}`} />
+          </View>
+          <Text style={styles.optionSub}>
+            {formatKstSessionRange(job.inputSnapshot.session.start_at, job.inputSnapshot.session.end_at)}
+            {job.inputSnapshot.session.place_name ? ` · ${job.inputSnapshot.session.place_name}` : ''}
+          </Text>
+          {job.inputSnapshot.mood || job.inputSnapshot.promotion ? (
+            <View style={styles.chips}>
+              {job.inputSnapshot.mood ? <View style={styles.softTag}><Text style={styles.softTagText}>{job.inputSnapshot.mood}</Text></View> : null}
+              {job.inputSnapshot.promotion ? <Text numberOfLines={1} style={styles.small}>{job.inputSnapshot.promotion}</Text> : null}
             </View>
-            <Text style={styles.small}>
-              영업 회차: {formatKstSessionRange(job.inputSnapshot.session.start_at, job.inputSnapshot.session.end_at)}
-              {job.inputSnapshot.session.place_name ? ` · ${job.inputSnapshot.session.place_name}` : ''}
-            </Text>
-            {job.inputSnapshot.mood ? <Text style={styles.small}>분위기: {job.inputSnapshot.mood}</Text> : null}
-            {job.inputSnapshot.promotion ? <Text style={styles.small}>프로모션: {job.inputSnapshot.promotion}</Text> : null}
-            <Text style={styles.small}>접수 시각: {formatKstDateTime(job.createdAt)} · 갱신: {formatKstDateTime(job.updatedAt)}</Text>
-            <Text style={styles.small}>버전 {job.version} · 눌러서 상태·확정 결과 조회 (읽기 전용)</Text>
-          </AppCard>
+          ) : null}
+          <View style={styles.historyFooter}>
+            <Text style={styles.small}>접수 {formatKstDateTime(job.createdAt)}</Text>
+            <Text style={styles.inlineRefreshText}>상세 · 결과 보기 ›</Text>
+          </View>
         </Pressable>
       ))}
 
@@ -839,8 +1279,10 @@ export function BackendAdHistoryScreen({ navigation, route }: HistoryProps) {
         />
       ) : null}
 
-      <AppButton label="새 광고 작업 접수" onPress={() => navigation.navigate('OwnerAdCreator')} />
-      <AppButton variant="ghost" label="관리 매장으로 돌아가기" onPress={() => navigation.navigate('OwnerTabs')} />
+      <View style={styles.ctaStack}>
+        <AppButton label="새 광고 만들기" onPress={() => navigation.navigate('OwnerAdCreator')} />
+        <AppButton variant="ghost" label="관리 매장으로 돌아가기" onPress={() => navigation.navigate('OwnerTabs')} />
+      </View>
     </AppScreen>
   )
 }
@@ -849,17 +1291,47 @@ export function BackendAdReviewScreen({ navigation, route }: ReviewProps) {
   const selection = route.params.backendSelection
   const showDevIds = (typeof __DEV__ !== 'undefined' && __DEV__) || process.env.EXPO_PUBLIC_SHOW_DEV_TOOLS === '1'
   if (!selection) return <AppScreen title="광고 접수"><StatusView tone="error" title="접수 정보를 찾을 수 없어요" description="입력 화면에서 다시 시작해 주세요." /></AppScreen>
-  return <AppScreen eyebrow="OWNER · REVIEW" title="접수 정보를 확인해 주세요" subtitle="접수 완료는 광고 생성 완료를 뜻하지 않습니다.">
-    <AppCard style={styles.form}><Text style={styles.heading}>{selection.storeName}</Text>
-      <Text style={styles.text}>선택 메뉴 {selection.input.menuIds.length}개 · 대표 메뉴 선택 완료</Text>
-      <Text style={styles.text}>영업 회차 연결 준비 완료</Text>
-      {selection.input.mood ? <Text style={styles.text}>분위기: {selection.input.mood}</Text> : null}
-      {selection.input.promotion ? <Text style={styles.text}>프로모션: {selection.input.promotion}</Text> : null}
+  return <AppScreen eyebrow="AD STUDIO" title="접수 내용을 확인해 주세요" subtitle="선택한 내용으로 광고 제작을 요청합니다.">
+    <AdStepHeader current={2} />
+    <View style={styles.sectionCard}>
+      <View style={styles.reviewStoreHeader}>
+        <Text style={styles.sectionEyebrow}>대상 매장</Text>
+        <Text style={styles.reviewStoreName}>{selection.storeName}</Text>
+      </View>
+      <View style={styles.hairline} />
+      <View style={styles.summaryRow}>
+        <Text style={styles.summaryKey}>선택 메뉴</Text>
+        <Text style={styles.summaryValue}>{selection.input.menuIds.length}개 · 대표 메뉴 지정됨</Text>
+      </View>
+      <View style={styles.summaryRow}>
+        <Text style={styles.summaryKey}>영업 회차</Text>
+        <Text style={styles.summaryValue}>확정 일정 연결 완료</Text>
+      </View>
+      <View style={styles.summaryRow}>
+        <Text style={styles.summaryKey}>광고 사진</Text>
+        <Text style={styles.summaryValue}>{selection.input.sourceAssetId ? '첨부됨' : '미첨부 (선택 사항)'}</Text>
+      </View>
+      {selection.input.mood ? (
+        <View style={styles.summaryRow}>
+          <Text style={styles.summaryKey}>분위기</Text>
+          <Text style={styles.summaryValue}>{selection.input.mood}</Text>
+        </View>
+      ) : null}
+      {selection.input.promotion ? (
+        <View style={styles.summaryRow}>
+          <Text style={styles.summaryKey}>프로모션</Text>
+          <Text style={styles.summaryValue}>{selection.input.promotion}</Text>
+        </View>
+      ) : null}
       {showDevIds ? <Text style={styles.small}>리허설 참조 · 대표 {shortRef(selection.input.featuredMenuId)} / 회차 {shortRef(selection.input.sessionId)}</Text> : null}
-      <Text style={styles.small}>메뉴 이름·가격과 영업 정보는 접수 시 Backend가 현재 DB 스냅샷에서 확인합니다.</Text>
-    </AppCard>
-    <AppButton label="광고 작업 접수" onPress={() => { Keyboard.dismiss(); navigation.replace('BackendAdJob', { backendSelection: selection }) }} />
-    <AppButton variant="ghost" label="입력 수정" onPress={() => navigation.goBack()} />
+      <View style={styles.calmNoticeBox}>
+        <Text style={styles.calmNoticeText}>접수가 완료되면 제작이 시작됩니다. 완성된 광고 문구와 이미지는 다음 화면에서 확인할 수 있어요.</Text>
+      </View>
+    </View>
+    <View style={styles.ctaStack}>
+      <AppButton label="광고 작업 접수" onPress={() => { Keyboard.dismiss(); navigation.replace('BackendAdJob', { backendSelection: selection }) }} />
+      <AppButton variant="ghost" label="입력 수정" onPress={() => navigation.goBack()} />
+    </View>
   </AppScreen>
 }
 
@@ -909,6 +1381,7 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
   const [actionFeedback, setActionFeedback] = useState('')
   const [sessionExpired, setSessionExpired] = useState(false)
   const [error, setError] = useState('')
+  const [submissionFailure, setSubmissionFailure] = useState<OwnerAdSubmissionFailure | null>(null)
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
   const resultBusyRef = useRef(false)
@@ -917,6 +1390,41 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
   const displayedResultRef = useRef<OwnerAdResult | null>(null)
   const alive = useRef(false)
   const epoch = useRef(0)
+
+  const igAbortRef = useRef<AbortController | null>(null)
+  const igBlobUrlRef = useRef<string | null>(null)
+  const igSeqRef = useRef(0)
+  const [igBusyAction, setIgBusyAction] = useState<OwnerInstagramAction | null>(null)
+  const [igAssetReady, setIgAssetReady] = useState(false)
+  const [igPreviewSource, setIgPreviewSource] = useState<OwnerInstagramImageSource | null>(null)
+  const [igPreviewRevision, setIgPreviewRevision] = useState(0)
+  const [igStatus, setIgStatus] = useState<OwnerInstagramPreview | null>(null)
+  const [igFailure, setIgFailure] = useState<OwnerInstagramFailure | null>(null)
+  const [igFeedback, setIgFeedback] = useState('')
+  const [igConfirmApproveOpen, setIgConfirmApproveOpen] = useState(false)
+  const [igBlockedByUncertainOutcome, setIgBlockedByUncertainOutcome] = useState(false)
+
+  const revokeIgBlobUrl = () => {
+    if (igBlobUrlRef.current && Platform.OS === 'web' && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(igBlobUrlRef.current)
+    }
+    igBlobUrlRef.current = null
+  }
+
+  const clearInstagramState = () => {
+    igAbortRef.current?.abort()
+    igAbortRef.current = null
+    igSeqRef.current += 1
+    revokeIgBlobUrl()
+    setIgBusyAction(null)
+    setIgAssetReady(false)
+    setIgPreviewSource(null)
+    setIgStatus(null)
+    setIgFailure(null)
+    setIgFeedback('')
+    setIgConfirmApproveOpen(false)
+    setIgBlockedByUncertainOutcome(false)
+  }
 
   const clearDisplayedResult = () => {
     pendingResultRequestRef.current?.cancel()
@@ -927,6 +1435,7 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
     resultAccountIdRef.current = null
     resultSelectionKeyRef.current = null
     displayedResultRef.current = null
+    clearInstagramState()
     setResult(null)
     setResultLoading(false)
     setImageSources({})
@@ -961,6 +1470,7 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
     setActionFeedback('')
     setSessionExpired(false)
     setError('')
+    setSubmissionFailure(null)
     setBusy(false)
 
     if (focused && hasStoreAccess) {
@@ -996,7 +1506,7 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
     if (!targetStoreId || !hasStoreAccess || busyRef.current || !focused) return
     const currentEpoch = epoch.current
     const currentAccessContext = accessContext
-    busyRef.current = true; setBusy(true); setError(''); setSessionExpired(false)
+    busyRef.current = true; setBusy(true); setError(''); setSubmissionFailure(null); setSessionExpired(false)
     const flow = flowRef.current?.value
     try {
       const token = await getAccessToken()
@@ -1008,7 +1518,15 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
           setEvents([])
           setMoreEvents(false)
           setSessionExpired(true)
-          setError('세션이 만료되었습니다. 다시 로그인해 주세요.')
+          const authFailure: OwnerAdSubmissionFailure = {
+            kind: 'auth',
+            isDefinitiveRejection: true,
+            httpStatus: 401,
+            fields: [],
+            message: '세션이 만료되었습니다. 다시 로그인해 주세요.',
+          }
+          setSubmissionFailure(authFailure)
+          setError(authFailure.message)
         }
         return
       }
@@ -1017,6 +1535,7 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
         : (refresh && flow.job ? await flow.refresh(token) : await flow.submit!(token))
       if (!alive.current || currentEpoch !== epoch.current || currentAccessContext !== accessContextRef.current || !response) return
       const job = 'job' in response ? response.job : response.item
+      setSubmissionFailure(null)
       setCurrentJob(job)
       if ('events' in response) { setEvents(response.events); setMoreEvents(response.nextAfterVersion !== null) }
     } catch (caught) {
@@ -1028,7 +1547,9 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
           setMoreEvents(false)
           if (caught instanceof ApiClientError && caught.status === 401) setSessionExpired(true)
         }
-        setError(ownerAdFailure(caught))
+        const classified = classifyOwnerAdSubmissionFailure(caught)
+        setSubmissionFailure(classified)
+        setError(classified.message)
       }
     }
     finally { if (currentEpoch === epoch.current) { busyRef.current = false; if (alive.current) setBusy(false) } }
@@ -1152,6 +1673,96 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
     }
   }, [focused, targetKey, accountId, hasStoreAccess])
 
+  const runInstagramAction = async (action: OwnerInstagramAction) => {
+    const jobId = flowRef.current?.value.job?.id
+    if (!targetStoreId || !jobId || !hasStoreAccess || !focused || igBusyAction !== null) return
+    if (action === 'approve') {
+      if (!igStatus || igStatus.state !== 'prepared' || !isValidInstagramPlanHash(igStatus.planHash) || igBlockedByUncertainOutcome) {
+        return
+      }
+    }
+    const currentAccessContext = accessContext
+    igAbortRef.current?.abort()
+    const controller = new AbortController()
+    igAbortRef.current = controller
+    const seq = ++igSeqRef.current
+    setIgBusyAction(action)
+    setIgFailure(null)
+    setIgFeedback('')
+    try {
+      const token = await getAccessToken()
+      if (!alive.current || seq !== igSeqRef.current || currentAccessContext !== accessContextRef.current || controller.signal.aborted) return
+      if (!token || authPhase !== 'authenticated') {
+        clearInstagramState()
+        setSessionExpired(true)
+        setIgFailure({ kind: 'auth', httpStatus: 401, blocksRetry: false, message: '세션이 만료되었습니다. 다시 로그인해 주세요.' })
+        return
+      }
+      if (action === 'asset') {
+        const assetRes = await registerOwnerInstagramPublishAsset(targetStoreId, jobId, token, undefined, controller.signal)
+        if (!alive.current || seq !== igSeqRef.current || currentAccessContext !== accessContextRef.current) return
+        setIgAssetReady(true)
+        setIgFeedback(assetRes.replayed ? '이미 등록된 게시용 JPEG 자산을 확인했습니다.' : '게시용 JPEG 자산 준비를 완료했습니다.')
+      } else if (action === 'preview') {
+        revokeIgBlobUrl()
+        if (Platform.OS === 'web') {
+          const blob = await fetchOwnerInstagramPublishAssetBlob(targetStoreId, jobId, token, controller.signal)
+          if (!alive.current || seq !== igSeqRef.current || currentAccessContext !== accessContextRef.current) return
+          const blobUrl = URL.createObjectURL(blob)
+          igBlobUrlRef.current = blobUrl
+          setIgPreviewSource({ uri: blobUrl })
+        } else {
+          setIgPreviewSource(ownerInstagramPublishAssetImageSource(targetStoreId, jobId, token))
+        }
+        setIgAssetReady(true)
+        setIgPreviewRevision(prev => prev + 1)
+        setIgFeedback('게시용 JPEG 미리보기를 불러왔습니다.')
+      } else if (action === 'prepare') {
+        const prepared = await prepareOwnerInstagramPublish(targetStoreId, jobId, token, undefined, controller.signal)
+        if (!alive.current || seq !== igSeqRef.current || currentAccessContext !== accessContextRef.current) return
+        setIgStatus(prepared)
+        setIgBlockedByUncertainOutcome(prepared.state === 'sending' || prepared.state === 'unknown')
+        setIgFeedback('Instagram 게시 준비 정보를 확인했습니다. 내용 확인 후 직접 승인해 주세요.')
+      } else if (action === 'status') {
+        const nextStatus = await getOwnerInstagramStatus(targetStoreId, jobId, token, undefined, controller.signal)
+        if (!alive.current || seq !== igSeqRef.current || currentAccessContext !== accessContextRef.current) return
+        setIgStatus(nextStatus)
+        setIgBlockedByUncertainOutcome(nextStatus.state === 'sending' || nextStatus.state === 'unknown')
+        setIgFeedback('최신 Instagram 게시 상태를 확인했습니다.')
+      } else if (action === 'approve' && igStatus) {
+        const approved = await approveOwnerInstagramPublish(targetStoreId, jobId, igStatus.planHash, token, undefined, controller.signal)
+        if (!alive.current || seq !== igSeqRef.current || currentAccessContext !== accessContextRef.current) return
+        setIgStatus(approved)
+        setIgBlockedByUncertainOutcome(approved.state === 'sending' || approved.state === 'unknown')
+        setIgFeedback(
+          approved.state === 'published'
+            ? 'Instagram 게시가 기록되었습니다.'
+            : approved.state === 'sending' || approved.state === 'unknown'
+              ? '게시 결과를 확인하는 중입니다. 재승인하지 말고 상태 확인을 이용해 주세요.'
+              : '게시 승인 요청 결과를 반영했습니다.',
+        )
+      }
+    } catch (caught) {
+      if (!alive.current || seq !== igSeqRef.current || currentAccessContext !== accessContextRef.current || controller.signal.aborted) return
+      const classified = classifyOwnerInstagramError(caught, action)
+      if (classified.kind !== 'cancelled') {
+        if (classified.kind === 'auth') {
+          clearInstagramState()
+          setSessionExpired(true)
+        }
+        if (classified.blocksRetry) {
+          setIgBlockedByUncertainOutcome(true)
+        }
+        setIgFailure(classified)
+      }
+    } finally {
+      if (seq === igSeqRef.current) {
+        if (igAbortRef.current === controller) igAbortRef.current = null
+        setIgBusyAction(null)
+      }
+    }
+  }
+
   if ((!selection && !existingJobParam) || !hasStoreAccess) {
     return <AppScreen title="광고 작업"><StatusView tone="locked" title="매장 관리 권한을 확인할 수 없어요" description="관리 매장 목록을 다시 확인해 주세요." actionLabel="관리 매장으로" onAction={() => navigation.navigate('OwnerTabs')} /></AppScreen>
   }
@@ -1159,10 +1770,47 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
   const visibleResult = focused && hasStoreAccess && resultAccountIdRef.current === accountId
     && resultSelectionKeyRef.current === targetKey ? result : null
   const visibleJob = focused && hasStoreAccess && flowRef.current?.key === targetKey ? currentJob : null
-  const lifecycle = resolveAdLifecycleView(visibleJob, visibleResult)
+  const confirmed = visibleResult?.confirmedResult ?? null
+  const derivedPublishState = igStatus || igFailure?.blocksRetry
+    ? toOwnerPublishContractState(igStatus, igFailure)
+    : undefined
+  const lifecycle = resolveAdLifecycleView(visibleJob, visibleResult, derivedPublishState, { publishEndpointReady: true })
+  const igEndpointUnavailable = Boolean(igFailure && (igFailure.kind === 'not-found' || igFailure.kind === 'unavailable' || igFailure.kind === 'configuration'))
+  const igIsUnknown = Boolean(
+    igBlockedByUncertainOutcome
+    || lifecycle.publish.key === 'unknown'
+    || igStatus?.state === 'sending'
+    || igStatus?.state === 'unknown'
+    || igFailure?.kind === 'confirmation-pending'
+    || igFailure?.blocksRetry,
+  )
+  const canPrepareIg = Boolean(confirmed && !lifecycle.blocksDuplicateExecution && !igIsUnknown && igStatus?.state !== 'published' && igBusyAction === null)
+  const canApproveIg = Boolean(
+    confirmed
+    && !lifecycle.blocksDuplicateExecution
+    && !igIsUnknown
+    && igStatus?.state === 'prepared'
+    && isValidInstagramPlanHash(igStatus.planHash)
+    && igBusyAction === null,
+  )
+  const isDefinitiveAdmissionRejection = Boolean(!visibleJob && !isReadOnlyExisting && submissionFailure?.isDefinitiveRejection)
+  const statusBadgeTone: 'green' | 'orange' | 'red' | 'gray' = visibleJob
+    ? lifecycleBadgeTone(lifecycle.tone)
+    : (busy ? 'orange' : isDefinitiveAdmissionRejection ? 'red' : error ? 'orange' : 'gray')
+  const statusBadgeLabel = visibleJob
+    ? lifecycle.label
+    : (busy ? '접수 요청 중' : isDefinitiveAdmissionRejection ? '접수 거절' : error ? '접수 결과 미확인' : '접수 준비 중')
+  const statusDescription = visibleJob
+    ? lifecycle.description
+    : (busy
+      ? '광고 작업을 서버에 접수하고 있습니다. 서버 응답이 확인되기 전까지 접수 완료로 표시하지 않습니다.'
+      : isDefinitiveAdmissionRejection
+        ? '서버가 광고 접수 요청을 거절했습니다. 실제 광고 작업은 생성되지 않았습니다. 입력 조건을 수정한 뒤 다시 접수해 주세요.'
+        : error
+          ? '서버 응답을 확인하지 못했습니다. 중복 생성을 막기 위해 새 접수 키를 만들지 않고 같은 접수 키로만 다시 확인합니다.'
+          : '광고 접수 요청을 준비하고 있습니다.')
   const availableAssets = visibleResult ? OWNER_RESULT_ASSET_NAMES.filter(name => Boolean(imageSources[name])) : []
   const activeSource = visibleResult ? (imageSources[selectedAsset] ?? null) : null
-  const confirmed = visibleResult?.confirmedResult ?? null
   const confirmedRev = confirmed?.revision ?? null
 
   const handleImageDecodeError = (failedUri: string) => {
@@ -1174,15 +1822,34 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
     setImageFailed(true)
   }
 
-  return <AppScreen eyebrow="OWNER · AD JOB" title="광고 작업 상태" subtitle="Backend 작업 상태·허용 동작(allowed_actions)·확정 결과를 구분해 표시합니다.">
-    <AppCard style={styles.form}>
+  const isIndeterminateAdmission = Boolean(!visibleJob && !isReadOnlyExisting && !isDefinitiveAdmissionRejection && error)
+
+  return <AppScreen eyebrow="AD STUDIO" title={confirmed ? '완성된 광고 결과' : '광고 제작 현황'} subtitle={confirmed ? '완성된 문구와 이미지를 복사하거나 공유해 바로 활용해 보세요.' : '진행 상태를 확인하고 완성된 결과를 불러올 수 있어요.'}>
+    {!isReadOnlyExisting ? <AdStepHeader current={3} /> : null}
+
+    <View style={[styles.statusHeroCard, isDefinitiveAdmissionRejection && styles.statusHeroRejected, isIndeterminateAdmission && styles.statusHeroWarning]}>
       <View style={styles.rowBetween}>
         <Text style={styles.heading}>{targetStoreName}</Text>
-        <StatusBadge tone={lifecycleBadgeTone(lifecycle.tone)} label={lifecycle.label} />
+        <StatusBadge tone={statusBadgeTone} label={statusBadgeLabel} />
       </View>
-      <Text style={styles.text}>{lifecycle.description}</Text>
-      {visibleJob ? <Text style={styles.small}>접수 상태: {ownerAdStateLabel[visibleJob.state]} · 버전 {visibleJob.version}{visibleResult?.currentRevision !== null && visibleResult?.currentRevision !== undefined ? ` · 실행 revision ${visibleResult.currentRevision}` : ''}</Text> : <Text style={styles.small}>광고 접수를 확인하고 있어요.</Text>}
-      {visibleJob ? <Text style={styles.small}>접수 시각: {formatKstDateTime(visibleJob.createdAt)} · 갱신: {formatKstDateTime(visibleJob.updatedAt)}</Text> : null}
+      <Text style={styles.statusHeroDesc}>{statusDescription}</Text>
+      {visibleJob ? (
+        <View style={styles.statusMetaBox}>
+          <Text style={styles.small}>진행 단계 · {ownerAdStateLabel[visibleJob.state]}</Text>
+          <Text style={styles.small}>접수 {formatKstDateTime(visibleJob.createdAt)} · 갱신 {formatKstDateTime(visibleJob.updatedAt)}</Text>
+        </View>
+      ) : (
+        <Text style={styles.small}>
+          {busy
+            ? '요청을 안전하게 전달하고 있어요. 잠시만 기다려 주세요.'
+            : isDefinitiveAdmissionRejection
+              ? '요청이 거절되어 광고 작업이 생성되지 않았어요. 입력 조건을 수정한 뒤 다시 접수해 주세요.'
+              : error
+                ? '접수 완료 여부를 확인하지 못했어요. 중복 생성을 막기 위해 같은 요청으로만 다시 확인합니다.'
+                : '광고 접수 요청을 준비하고 있어요.'}
+        </Text>
+      )}
+      {visibleJob && lifecycle.reasonLabel ? <Text style={styles.reasonText}>{lifecycle.reasonLabel}</Text> : null}
       {visibleJob && ((typeof __DEV__ !== 'undefined' && __DEV__) || process.env.EXPO_PUBLIC_SHOW_DEV_TOOLS === '1') ? (
         <View style={styles.rowBetween}>
           <Text selectable style={styles.small}>작업 ID: {visibleJob.id}</Text>
@@ -1194,89 +1861,61 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
           />
         </View>
       ) : null}
-      {lifecycle.reasonLabel ? <Text style={styles.reasonText}>{lifecycle.reasonLabel}</Text> : null}
-      <Text style={styles.small}>
-        {isReadOnlyExisting
-          ? '기존 광고 작업 이력을 읽기 전용으로 조회합니다. 새 광고 작업을 생성(POST)하지 않습니다.'
-          : '응답을 받지 못한 경우에도 같은 접수 키와 입력으로만 다시 확인합니다. 새 광고 작업을 자동 생성하지 않습니다.'}
-      </Text>
-    </AppCard>
+    </View>
 
-    {lifecycle.isUnknown ? (
+    {visibleJob && lifecycle.isUnknown ? (
       <StatusView
         tone="locked"
-        title="결과 불명(unknown) · 중복 실행 및 중복 게시 차단"
-        description="외부 결과를 확인하는 중입니다. 일반 실패로 전환하지 않으며 중복 접수·임의 재생성·SNS 중복 게시를 모두 차단합니다. 상태 재조회만 허용됩니다."
+        title="결과 확인 중 · 중복 실행 차단"
+        description="외부 결과를 확인하는 중입니다. 중복 접수와 재생성을 차단하며 상태 재조회만 허용됩니다."
       />
     ) : null}
 
-    {lifecycle.channels.length > 0 ? (
-      <AppCard style={styles.form}>
-        <Text style={styles.heading}>채널별 진행 상태</Text>
-        {lifecycle.channels.map(ch => (
-          <View key={ch.channel} style={styles.channelRow}>
-            <View style={styles.rowBetween}>
-              <Text style={styles.text}>{ch.label} · 시도 {ch.attempt}회</Text>
-              <StatusBadge tone={ch.state === 'stored' ? 'green' : ch.state === 'failed' ? 'red' : 'orange'} label={ch.stateLabel} />
-            </View>
-            {ch.reasonLabel ? <Text style={styles.small}>{ch.reasonLabel}</Text> : null}
-            <AppButton
-              variant="ghost"
-              label={ch.retryControl.allowedByBackend ? `${ch.label} 재시도 (API 연동 대기)` : `${ch.label} 재시도 불가`}
-              disabled={!ch.retryControl.enabled}
-              onPress={() => undefined}
-            />
-          </View>
-        ))}
-      </AppCard>
+    {error ? (
+      <StatusView
+        tone={sessionExpired ? 'locked' : 'error'}
+        title={
+          isDefinitiveAdmissionRejection
+            ? '광고 접수가 거절되었어요'
+            : (!visibleJob && !isReadOnlyExisting)
+              ? '광고 접수 응답을 확인하지 못했어요'
+              : '작업 상태를 확인하지 못했어요'
+        }
+        description={error}
+        actionLabel={sessionExpired ? '다시 로그인' : isDefinitiveAdmissionRejection ? '입력 화면으로 돌아가기' : '다시 시도'}
+        onAction={
+          sessionExpired
+            ? () => navigation.replace('OwnerLogin', { intent: 'profile' })
+            : isDefinitiveAdmissionRejection
+              ? () => navigation.replace('OwnerAdCreator')
+              : () => void run(isReadOnlyExisting || Boolean(flowRef.current?.value.job))
+        }
+      />
     ) : null}
 
-    <AppCard style={styles.form}>
-      <Text style={styles.heading}>허용된 작업 제어 (allowed_actions)</Text>
-      <View style={styles.chips}>
-        <AppButton
-          style={styles.halfButton}
-          variant="ghost"
-          label={lifecycle.actions.cancel.allowedByBackend ? '작업 취소 (API 대기)' : '작업 취소 불가'}
-          disabled={!lifecycle.actions.cancel.enabled}
-          onPress={() => undefined}
-        />
-        <AppButton
-          style={styles.halfButton}
-          variant="ghost"
-          label={lifecycle.actions.regenerate.allowedByBackend ? '재생성 (API 대기)' : '재생성 차단'}
-          disabled={!lifecycle.actions.regenerate.enabled}
-          onPress={() => undefined}
-        />
-      </View>
-      <Text style={styles.small}>
-        {lifecycle.blocksDuplicateExecution
-          ? lifecycle.actions.submitNew.reason
-          : '모든 제어 버튼은 Backend allowed_actions 응답과 실제 HTTP API 연결 여부에 따라 활성화됩니다.'}
-      </Text>
-    </AppCard>
+    <View style={styles.ctaStack}>
+      {isDefinitiveAdmissionRejection ? (
+        <AppButton label="광고 입력 다시 선택" onPress={() => navigation.replace('OwnerAdCreator')} />
+      ) : (
+        <>
+          <AppButton
+            label={isReadOnlyExisting || flowRef.current?.value.job ? '상태·이벤트 다시 조회' : '같은 접수 키로 다시 확인'}
+            loading={busy}
+            disabled={busy}
+            onPress={() => void run(isReadOnlyExisting || Boolean(flowRef.current?.value.job))}
+          />
+          <AppButton
+            variant="secondary"
+            label={resultLoading ? '확정 결과 불러오는 중…' : '확정 결과 조회'}
+            loading={resultLoading}
+            disabled={busy || resultLoading || !flowRef.current?.value.job}
+            onPress={() => void readResult()}
+          />
+        </>
+      )}
+    </View>
 
-    <AppCard style={styles.form}>
-      <View style={styles.rowBetween}>
-        <Text style={styles.heading}>Instagram 게시 상태</Text>
-        <StatusBadge tone={lifecycleBadgeTone(lifecycle.publish.tone)} label={lifecycle.publish.label} />
-      </View>
-      <Text style={styles.text}>{lifecycle.publish.description}</Text>
-      <Text style={styles.small}>{lifecycle.publish.contractStatusNote}</Text>
-      <AppButton
-        variant="secondary"
-        label={lifecycle.publish.key === 'unknown' ? '게시 결과 불명 · 중복 게시 차단' : 'SNS 게시 (Backend HTTP 연동 대기)'}
-        disabled={!lifecycle.publish.publishControl.enabled}
-        onPress={() => undefined}
-      />
-    </AppCard>
-
-    {visibleJob && events.length ? <AppCard style={styles.form}><Text style={styles.heading}>진행 이력</Text>{events.map(event => <Text key={event.version} style={styles.text}>버전 {event.version} · {ownerAdStateLabel[event.state]} · {formatKstDateTime(event.happenedAt)}</Text>)}{moreEvents ? <Text style={styles.small}>추가 이력은 현재 화면에 표시되지 않았습니다.</Text> : null}</AppCard> : null}
-    {error ? <StatusView tone="error" title="작업 상태를 확인하지 못했어요" description={error} actionLabel={sessionExpired ? '다시 로그인' : '다시 시도'} onAction={sessionExpired ? () => navigation.replace('OwnerLogin', { intent: 'profile' }) : () => void run(isReadOnlyExisting || Boolean(flowRef.current?.value.job))} /> : null}
-    <AppButton label={isReadOnlyExisting || flowRef.current?.value.job ? '상태·이벤트 다시 조회' : '같은 접수 키로 다시 확인'} loading={busy} disabled={busy} onPress={() => void run(isReadOnlyExisting || Boolean(flowRef.current?.value.job))} />
-    <AppButton variant="secondary" label={resultLoading ? '확정 결과 불러오는 중…' : '확정 결과 조회'} loading={resultLoading} disabled={busy || resultLoading || !flowRef.current?.value.job} onPress={() => void readResult()} />
-
-    {resultLoading ? <StatusView tone="loading" title="확정 결과 조회 중" description="동일 revision의 문구(긴 게시글·짧은 게시글)와 이미지를 확인하고 있어요." /> : null}
+    {resultLoading ? <StatusView tone="loading" title="확정 결과를 불러오고 있어요" description="완성된 광고 문구와 이미지를 가져오는 중입니다." /> : null}
     {resultError ? (
       <StatusView
         tone={resultFailureKind === 'auth' || resultFailureKind === 'missing' ? 'locked' : 'error'}
@@ -1296,9 +1935,11 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
     ) : null}
 
     {confirmed ? (
-      <AppCard style={styles.form}>
-        <Text style={styles.heading}>확정된 광고 결과 · revision {confirmed.revision}</Text>
-        <Text style={styles.small}>동일 확정 revision({confirmed.revision})의 문구와 이미지를 함께 표시합니다. 신규 v6z6 저장·조회 연결은 Backend 후속 작업 진행 중입니다.</Text>
+      <View style={styles.resultShowcase}>
+        <View style={styles.rowBetween}>
+          <Text style={styles.heading}>확정된 광고 결과</Text>
+          <StatusBadge tone="green" label="준비 완료" />
+        </View>
 
         {availableAssets.length > 1 ? (
           <View style={styles.chips}>
@@ -1309,63 +1950,287 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
         ) : null}
 
         {activeSource && !imageFailed && imageRevision === confirmedRev ? (
-          <Pressable accessibilityRole="button" accessibilityLabel={`확정 결과 이미지 전체화면 보기 · ${ASSET_LABELS[selectedAsset]}`} onPress={() => { setExpanded(true); setZoom(1) }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`확정 결과 이미지 전체화면 보기 · ${ASSET_LABELS[selectedAsset]}`}
+            onPress={() => { setExpanded(true); setZoom(1) }}
+            style={styles.photoPreviewFrame}
+          >
             <Image
               source={activeSource}
-              style={styles.resultImage}
+              style={styles.resultImageLarge}
               onError={() => handleImageDecodeError(activeSource.uri)}
             />
+            <View style={styles.zoomHintPill}>
+              <Text style={styles.zoomHintText}>눌러서 크게 보기</Text>
+            </View>
           </Pressable>
         ) : (
-          <Text style={styles.small}>결과 이미지를 표시할 수 없습니다. 수동 재시도하거나 문구를 별도로 확인할 수 있습니다.</Text>
+          <View style={styles.calmNoticeBox}>
+            <Text style={styles.small}>결과 이미지를 표시할 수 없습니다. 다시 조회하거나 아래 문구를 복사해 사용할 수 있어요.</Text>
+          </View>
         )}
 
-        <View style={styles.copySection}>
+        <View style={styles.copyCard}>
           <View style={styles.rowBetween}>
             <Text accessibilityRole="header" style={styles.subHeading}>긴 SNS 게시글</Text>
             <AppButton label="긴 게시글 복사" variant="secondary" style={styles.copyBtn} onPress={() => void copyText('긴 SNS 게시글', confirmed.caption)} />
           </View>
-          <Text selectable style={styles.text}>{confirmed.caption}</Text>
+          <Text selectable style={styles.copyBody}>{confirmed.caption}</Text>
         </View>
 
-        <View style={styles.copySection}>
+        <View style={styles.copyCard}>
           <View style={styles.rowBetween}>
             <Text accessibilityRole="header" style={styles.subHeading}>짧은 SNS 게시글</Text>
             <AppButton label="짧은 게시글 복사" variant="secondary" disabled={!confirmed.shortPost} style={styles.copyBtn} onPress={() => void copyText('짧은 SNS 게시글', confirmed.shortPost)} />
           </View>
           {confirmed.shortPost ? (
-            <Text selectable style={styles.text}>{confirmed.shortPost}</Text>
+            <Text selectable style={styles.copyBody}>{confirmed.shortPost}</Text>
           ) : (
             <Text style={styles.unready}>미준비 · 짧은 게시글이 아직 제공되지 않았습니다. 긴 게시글을 대신 복제하지 않습니다.</Text>
           )}
         </View>
 
-        <View style={styles.copySection}>
+        <View style={styles.copyCard}>
           <View style={styles.rowBetween}>
             <Text accessibilityRole="header" style={styles.subHeading}>해시태그</Text>
-            <AppButton label="해시태그 복사" variant="ghost" style={styles.copyBtn} onPress={() => void copyText('해시태그', confirmed.hashtags.join(' '))} />
+            <AppButton label="해시태그 복사" variant="ghost" disabled={confirmed.hashtags.length === 0} style={styles.copyBtn} onPress={() => void copyText('해시태그', confirmed.hashtags.join(' '))} />
           </View>
-          <Text selectable style={styles.small}>{confirmed.hashtags.join(' ')}</Text>
+          {confirmed.hashtags.length > 0 ? (
+            <Text selectable style={styles.hashtagText}>{confirmed.hashtags.join(' ')}</Text>
+          ) : (
+            <Text style={styles.unready}>등록된 해시태그가 없습니다.</Text>
+          )}
         </View>
 
-        <View style={styles.copySection}>
+        <View style={styles.copyCard}>
           <View style={styles.rowBetween}>
             <Text accessibilityRole="header" style={styles.subHeading}>랜딩 페이지 소개</Text>
             <AppButton label="랜딩 소개 복사" variant="ghost" style={styles.copyBtn} onPress={() => void copyText('랜딩 페이지 소개', confirmed.landingIntro)} />
           </View>
-          <Text selectable style={styles.small}>{confirmed.landingIntro}</Text>
+          <Text selectable style={styles.copyBody}>{confirmed.landingIntro}</Text>
         </View>
 
         <View style={styles.chips}>
           <AppButton style={styles.halfButton} variant="secondary" label="전체 문구 공유·복사" onPress={() => void shareConfirmedCopy()} />
-          <AppButton style={styles.halfButton} variant="ghost" label="이미지 저장 안내" onPress={() => setActionFeedback('인증된 no-store R2 자산의 기기 파일 다운로드는 후속 연동 범위입니다. 토큰이나 내부 경로는 공유하지 않습니다.')} />
+          <AppButton style={styles.halfButton} variant="ghost" label="이미지 저장 안내" onPress={() => setActionFeedback('이미지 기기 저장 기능은 추후 지원 예정입니다.')} />
         </View>
-        {actionFeedback ? <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.feedback}>{actionFeedback}</Text> : null}
-        <Text style={styles.small}>편집·승인·게시 API는 연결되지 않았습니다. 확정된 조회 결과만 표시합니다.</Text>
-      </AppCard>
-    ) : !resultLoading && !resultError ? (
-      <StatusView tone="empty" title="확정된 광고 결과가 아직 없어요" description="접수·처리·결과 확정은 별개이며 confirmed_result가 null인 상태입니다. X-024 비게시 Archive 결과와도 분리됩니다." />
+        {actionFeedback ? (
+          <View style={styles.feedbackBanner}>
+            <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.feedback}>{actionFeedback}</Text>
+          </View>
+        ) : null}
+      </View>
+    ) : visibleJob && !resultLoading && !resultError ? (
+      <StatusView tone="empty" title="확정된 광고 결과가 아직 없어요" description="광고가 제작 중이거나 아직 확정되지 않았습니다. 잠시 후 확정 결과 조회를 눌러 다시 확인해 주세요." />
     ) : null}
+
+    {visibleJob && lifecycle.channels.length > 0 ? (
+      <View style={styles.sectionCard}>
+        <Text style={styles.subHeading}>채널별 진행 상태</Text>
+        {lifecycle.channels.map(ch => (
+          <View key={ch.channel} style={styles.channelRow}>
+            <View style={styles.rowBetween}>
+              <Text style={styles.text}>{ch.label} · 시도 {ch.attempt}회</Text>
+              <StatusBadge tone={ch.state === 'stored' ? 'green' : ch.state === 'failed' ? 'red' : 'orange'} label={ch.stateLabel} />
+            </View>
+            {ch.reasonLabel ? <Text style={styles.small}>{ch.reasonLabel}</Text> : null}
+            <AppButton
+              variant="ghost"
+              label={ch.retryControl.allowedByBackend ? `${ch.label} 재시도 (준비 중)` : `${ch.label} 재시도 불가`}
+              disabled={!ch.retryControl.enabled}
+              onPress={() => undefined}
+            />
+          </View>
+        ))}
+      </View>
+    ) : null}
+
+    {visibleJob && events.length ? (
+      <View style={styles.sectionCard}>
+        <Text style={styles.subHeading}>진행 이력</Text>
+        <View style={styles.timelineList}>
+          {events.map((event) => (
+            <View key={event.version} style={styles.timelineRow}>
+              <View style={styles.timelineDot} />
+              <View style={styles.optionBody}>
+                <Text style={styles.text}>{ownerAdStateLabel[event.state]}</Text>
+                <Text style={styles.small}>{formatKstDateTime(event.happenedAt)} · v{event.version}</Text>
+              </View>
+            </View>
+          ))}
+        </View>
+        {moreEvents ? <Text style={styles.small}>이전 이력이 더 있습니다.</Text> : null}
+      </View>
+    ) : null}
+
+    {confirmed ? (
+      <View style={styles.igCard}>
+        <View style={styles.rowBetween}>
+          <Text style={styles.heading}>Instagram 게시</Text>
+          <StatusBadge
+            tone={
+              igIsUnknown
+                ? 'orange'
+                : igStatus?.state === 'published'
+                  ? 'green'
+                  : igEndpointUnavailable
+                    ? 'gray'
+                    : igStatus?.state === 'prepared'
+                      ? 'orange'
+                      : 'gray'
+            }
+            label={
+              igIsUnknown
+                ? '결과 확인 필요'
+                : igStatus?.state === 'published'
+                  ? '게시 완료'
+                  : igEndpointUnavailable
+                    ? '연결 대기/사용 불가'
+                    : igStatus?.state === 'prepared'
+                      ? '게시 준비 완료'
+                      : '수동 게시 대기'
+            }
+          />
+        </View>
+        <Text style={styles.small}>
+          {igIsUnknown
+            ? '게시 응답을 확정하지 못했습니다. 중복 게시 방지를 위해 재승인·재게시를 차단하며 상태 확인만 허용합니다.'
+            : igStatus?.state === 'published'
+              ? 'Instagram 게시가 기록되었습니다. 이미 게시 완료된 결과는 중복 게시하지 않습니다.'
+              : igEndpointUnavailable
+                ? 'Instagram 게시 API가 아직 비활성화되어 있거나 연결 대기 중입니다. 기존 광고 결과 조회·복사 기능은 정상 이용할 수 있습니다.'
+                : '광고 생성 완료와 Instagram 게시는 별도 단계입니다. 게시 자산 준비 → 미리보기 → prepare → 점주 승인(If-Match) 순서로 직접 실행해 주세요.'}
+        </Text>
+
+        {igPreviewSource ? (
+          <Image
+            key={`ig-preview:${targetStoreId}:${visibleJob?.id ?? 'none'}:${igPreviewRevision}`}
+            source={igPreviewSource}
+            style={styles.igPreviewImage}
+            onError={() => {
+              revokeIgBlobUrl()
+              setIgPreviewSource(null)
+              setIgFailure({ kind: 'invalid-response', blocksRetry: false, message: '게시용 JPEG 미리보기를 표시하지 못했습니다.' })
+            }}
+          />
+        ) : null}
+
+        {igStatus ? (
+          <View style={styles.igMetaBox}>
+            <Text style={styles.small}>상태: {igStatus.state} · 리비전: v{igStatus.revision}</Text>
+            <Text selectable style={styles.igHashText}>plan_hash: {igStatus.planHash.slice(0, 16)}…{igStatus.planHash.slice(-8)}</Text>
+            <Text selectable style={styles.igHashText}>JPEG sha256: {igStatus.imageSha256.slice(0, 16)}…</Text>
+            {igStatus.mediaId ? <Text selectable style={styles.small}>media_id: {igStatus.mediaId}</Text> : null}
+          </View>
+        ) : null}
+
+        {igFailure ? (
+          <View style={styles.igNoticeBox}>
+            <Text style={igFailure.blocksRetry ? styles.igErrorText : styles.small}>{igFailure.message}</Text>
+          </View>
+        ) : null}
+
+        {igFeedback ? <Text style={styles.igSuccessText}>{igFeedback}</Text> : null}
+
+        <View style={styles.chips}>
+          <AppButton
+            style={styles.halfButton}
+            variant="secondary"
+            label={igBusyAction === 'asset' ? '자산 준비 중…' : igAssetReady ? '게시 자산 다시 확인' : '게시 자산 준비'}
+            loading={igBusyAction === 'asset'}
+            disabled={!canPrepareIg}
+            onPress={() => void runInstagramAction('asset')}
+          />
+          <AppButton
+            style={styles.halfButton}
+            variant="secondary"
+            label={igBusyAction === 'preview' ? '미리보기 로딩…' : 'JPEG 미리보기'}
+            loading={igBusyAction === 'preview'}
+            disabled={igBusyAction !== null}
+            onPress={() => void runInstagramAction('preview')}
+          />
+        </View>
+
+        <View style={styles.chips}>
+          <AppButton
+            style={styles.halfButton}
+            variant="secondary"
+            label={igBusyAction === 'prepare' ? '게시 준비 중…' : '게시 준비 (prepare)'}
+            loading={igBusyAction === 'prepare'}
+            disabled={!canPrepareIg}
+            onPress={() => void runInstagramAction('prepare')}
+          />
+          <AppButton
+            style={styles.halfButton}
+            variant="ghost"
+            label={igBusyAction === 'status' ? '상태 확인 중…' : '게시 상태 확인'}
+            loading={igBusyAction === 'status'}
+            disabled={igBusyAction !== null}
+            onPress={() => void runInstagramAction('status')}
+          />
+        </View>
+
+        <AppButton
+          label={
+            igIsUnknown
+              ? '결과 확인 중 (재승인·재게시 차단)'
+              : igStatus?.state === 'published'
+                ? '게시 완료 (중복 게시 차단)'
+                : igBusyAction === 'approve'
+                  ? '게시 승인·실행 중…'
+                  : '게시 승인 및 실행 (If-Match)'
+          }
+          loading={igBusyAction === 'approve'}
+          disabled={!canApproveIg}
+          onPress={() => setIgConfirmApproveOpen(true)}
+        />
+      </View>
+    ) : null}
+
+    {!isDefinitiveAdmissionRejection ? (
+      <View style={styles.quietFooterCard}>
+        <View style={styles.rowBetween}>
+          <Text style={styles.quietTitle}>추가 기능 안내</Text>
+          <StatusBadge tone="gray" label="추후 지원 예정" />
+        </View>
+        <Text style={styles.small}>
+          {lifecycle.blocksDuplicateExecution ? lifecycle.actions.submitNew.reason : '작업 취소와 재생성 기능은 순차적으로 지원될 예정이에요.'}
+        </Text>
+        <View style={styles.chips}>
+          <AppButton
+            style={styles.halfButton}
+            variant="ghost"
+            label={lifecycle.actions.cancel.allowedByBackend ? '작업 취소 (준비 중)' : '작업 취소 불가'}
+            disabled={!lifecycle.actions.cancel.enabled}
+            onPress={() => undefined}
+          />
+          <AppButton
+            style={styles.halfButton}
+            variant="ghost"
+            label={lifecycle.actions.regenerate.allowedByBackend ? '재생성 (준비 중)' : '재생성 불가'}
+            disabled={!lifecycle.actions.regenerate.enabled}
+            onPress={() => undefined}
+          />
+        </View>
+      </View>
+    ) : null}
+
+    <ConfirmModal
+      visible={igConfirmApproveOpen && canApproveIg}
+      title="Instagram 게시를 승인할까요?"
+      description={
+        igStatus
+          ? `준비된 계획(plan_hash: ${igStatus.planHash.slice(0, 12)}…)을 If-Match 헤더로 검증하여 게시를 요청합니다. 요청 후 결과가 불명확하면 자동 재게시하지 않습니다.`
+          : '준비된 게시 내용을 확인해 주세요.'
+      }
+      confirmLabel="승인 및 게시"
+      onCancel={() => setIgConfirmApproveOpen(false)}
+      onConfirm={() => {
+        setIgConfirmApproveOpen(false)
+        void runInstagramAction('approve')
+      }}
+    />
 
     <Modal visible={expanded} animationType="fade" onRequestClose={() => setExpanded(false)}>
       <View style={styles.fullscreen}>
@@ -1388,12 +2253,126 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
         )}
       </View>
     </Modal>
-    {isReadOnlyExisting ? <AppButton variant="ghost" label="광고 이력으로 돌아가기" onPress={() => navigation.goBack()} /> : null}
-    <AppButton variant="ghost" label="관리 매장으로 돌아가기" onPress={() => navigation.navigate('OwnerTabs')} />
+
+    <View style={styles.secondaryLinksRow}>
+      {isReadOnlyExisting ? (
+        <Pressable accessibilityRole="button" onPress={() => navigation.goBack()} style={styles.secondaryLinkBtn}>
+          <Text style={styles.secondaryLinkText}>광고 이력으로 돌아가기</Text>
+        </Pressable>
+      ) : null}
+      <Pressable accessibilityRole="button" onPress={() => navigation.navigate('OwnerTabs')} style={styles.secondaryLinkBtn}>
+        <Text style={styles.secondaryLinkText}>관리 매장으로 돌아가기</Text>
+      </Pressable>
+    </View>
   </AppScreen>
 }
 
 const styles = StyleSheet.create({
+  stepBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 14, paddingVertical: 12, borderRadius: 18, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#F3E9DF' },
+  stepItemWrap: { flex: 1, flexDirection: 'row', alignItems: 'center' },
+  stepItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  stepCircle: { width: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center', backgroundColor: '#F3E9DF' },
+  stepCircleActive: { backgroundColor: colors.orange },
+  stepCircleDone: { backgroundColor: colors.green },
+  stepNum: { color: colors.brownSoft, fontSize: 11, fontWeight: '900' },
+  stepNumActive: { color: '#FFFFFF' },
+  stepLabel: { color: colors.brownSoft, fontSize: 11, fontWeight: '700' },
+  stepLabelActive: { color: colors.brown, fontWeight: '900' },
+  stepLabelDone: { color: colors.green, fontWeight: '800' },
+  stepLine: { flex: 1, height: 1.5, marginHorizontal: 6, backgroundColor: '#EFE3D6' },
+  stepLineDone: { backgroundColor: colors.green },
+
+  readinessBar: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  readinessPill: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: '#F5EDE4' },
+  readinessPillDone: { backgroundColor: '#EEF7E7' },
+  readinessText: { color: colors.brownSoft, fontSize: 11, fontWeight: '800' },
+  readinessTextDone: { color: colors.green },
+
+  singleStoreStrip: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 12, borderRadius: 16, backgroundColor: '#FFF0E2' },
+  singleStoreLabel: { color: colors.orangeDark, fontSize: 11, fontWeight: '800' },
+  singleStoreName: { color: colors.brown, fontSize: 14, fontWeight: '900' },
+
+  sectionCard: { gap: spacing.md, padding: 18, borderRadius: 22, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#F2E7DC' },
+  sectionEyebrow: { color: colors.brownSoft, fontSize: 12, fontWeight: '800' },
+  stepSectionTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  stepNumBadge: { width: 26, height: 26, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFF0E2' },
+  stepNumBadgeText: { color: colors.orangeDark, fontSize: 11, fontWeight: '900' },
+  sectionLead: { color: colors.brownSoft, fontSize: 12, lineHeight: 18 },
+  inlineRefreshBtn: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: '#FFF4EA' },
+  inlineRefreshText: { color: colors.orangeDark, fontSize: 11, fontWeight: '800' },
+
+  storeChip: { paddingHorizontal: 14, paddingVertical: 9, borderRadius: 999, backgroundColor: '#F6EFE8' },
+  storeChipSelected: { backgroundColor: colors.brown },
+  storeChipText: { color: colors.brown, fontSize: 12, fontWeight: '800' },
+  storeChipTextSelected: { color: '#FFFFFF' },
+
+  optionList: { gap: 8 },
+  optionCard: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 16, backgroundColor: '#FCF8F4', borderWidth: 1, borderColor: '#F1E6DA' },
+  optionCardSelected: { backgroundColor: '#FFF4EA', borderColor: colors.orange },
+  checkCircle: { width: 22, height: 22, borderRadius: 7, borderWidth: 1.5, borderColor: '#D6C4B4', alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF' },
+  checkCircleSelected: { backgroundColor: colors.orange, borderColor: colors.orange },
+  checkCircleDisabled: { backgroundColor: '#EFE7DF', borderColor: '#DDD0C4' },
+  checkMark: { color: '#FFFFFF', fontSize: 12, fontWeight: '900' },
+  radioCircle: { width: 22, height: 22, borderRadius: 11, borderWidth: 1.5, borderColor: '#D6C4B4', alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF' },
+  radioCircleSelected: { borderColor: colors.orange },
+  radioDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.orange },
+  optionTitle: { flexShrink: 1, color: colors.brown, fontSize: 14, fontWeight: '900' },
+  optionSub: { color: colors.brownSoft, fontSize: 12, lineHeight: 17 },
+  featuredBox: { gap: 8, paddingTop: 12, borderTopWidth: 1, borderTopColor: '#F3E9DF' },
+
+  photoDropzone: { paddingVertical: 26, paddingHorizontal: 18, borderRadius: 18, borderWidth: 1.5, borderStyle: 'dashed', borderColor: '#E5CEB8', backgroundColor: '#FFF9F3', alignItems: 'center', gap: 6 },
+  photoDropTitle: { color: colors.brown, fontSize: 14, fontWeight: '900' },
+  photoDropSub: { color: colors.brownSoft, fontSize: 12, textAlign: 'center', lineHeight: 17 },
+  photoPreviewFrame: { overflow: 'hidden', borderRadius: 18, backgroundColor: '#F6EDE4' },
+  zoomHintPill: { position: 'absolute', right: 12, bottom: 12, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: 'rgba(38, 25, 18, 0.72)' },
+  zoomHintText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
+
+  reviewStoreHeader: { gap: 4 },
+  reviewStoreName: { color: colors.brown, fontSize: 19, fontWeight: '900', letterSpacing: -0.4 },
+  hairline: { height: 1, backgroundColor: '#F3E9DF' },
+  summaryRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingVertical: 4 },
+  summaryKey: { color: colors.brownSoft, fontSize: 12, fontWeight: '700' },
+  summaryValue: { flexShrink: 1, color: colors.brown, fontSize: 13, fontWeight: '800', textAlign: 'right' },
+  calmNoticeBox: { padding: 12, borderRadius: 14, backgroundColor: '#FFF8F1' },
+  calmNoticeText: { color: colors.brownSoft, fontSize: 12, lineHeight: 18 },
+
+  statusHeroCard: { gap: 10, padding: 18, borderRadius: 22, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#F2E7DC' },
+  statusHeroRejected: { backgroundColor: '#FFF4F3', borderColor: '#F4C6C2' },
+  statusHeroWarning: { backgroundColor: '#FFF9EC', borderColor: '#F0D9A8' },
+  statusHeroDesc: { color: colors.brown, fontSize: 14, lineHeight: 21, fontWeight: '600' },
+  statusMetaBox: { gap: 3, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#F3E9DF' },
+
+  resultShowcase: { gap: spacing.md, padding: 18, borderRadius: 22, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E9DFD3' },
+  resultImageLarge: { width: '100%', height: 220, resizeMode: 'cover' },
+  copyCard: { gap: 8, padding: 14, borderRadius: 16, backgroundColor: '#FCF9F5', borderWidth: 1, borderColor: '#F3E9DF' },
+  copyBody: { color: colors.brown, fontSize: 13, lineHeight: 21 },
+  hashtagText: { color: colors.orangeDark, fontSize: 12, lineHeight: 19, fontWeight: '700' },
+  feedbackBanner: { paddingVertical: 10, paddingHorizontal: 14, borderRadius: 14, backgroundColor: '#EEF7E7', alignItems: 'center' },
+
+  timelineList: { gap: 10 },
+  timelineRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
+  timelineDot: { width: 8, height: 8, marginTop: 6, borderRadius: 4, backgroundColor: colors.orange },
+
+  quietFooterCard: { gap: 10, padding: 16, borderRadius: 18, backgroundColor: '#FAF5EF' },
+  quietTitle: { color: colors.brownSoft, fontSize: 13, fontWeight: '800' },
+  igCard: { gap: spacing.sm, padding: 18, borderRadius: 22, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E9DFD3' },
+  igMetaBox: { gap: 3, padding: 12, borderRadius: 14, backgroundColor: '#FCF9F5', borderWidth: 1, borderColor: '#F3E9DF' },
+  igHashText: { color: colors.brownSoft, fontSize: 11, fontVariant: ['tabular-nums'] },
+  igNoticeBox: { padding: 12, borderRadius: 14, backgroundColor: '#FFF8F1', borderWidth: 1, borderColor: '#F0DFCB' },
+  igErrorText: { color: colors.danger, fontSize: 12, fontWeight: '700', lineHeight: 18 },
+  igSuccessText: { color: colors.green, fontSize: 12, fontWeight: '800', lineHeight: 18 },
+  igPreviewImage: { width: '100%', height: 220, borderRadius: 16, resizeMode: 'cover' },
+
+  historyCard: { gap: 8, padding: 16, borderRadius: 20, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#F2E7DC' },
+  softTag: { paddingHorizontal: 9, paddingVertical: 4, borderRadius: 999, backgroundColor: '#FFF4EA' },
+  softTagText: { color: colors.orangeDark, fontSize: 11, fontWeight: '800' },
+  historyFooter: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 10, borderTopWidth: 1, borderTopColor: '#F3E9DF' },
+
+  ctaStack: { gap: spacing.sm },
+  secondaryLinksRow: { flexDirection: 'row', justifyContent: 'center', gap: 16, paddingVertical: 4 },
+  secondaryLinkBtn: { paddingVertical: 8, paddingHorizontal: 10 },
+  secondaryLinkText: { color: colors.brownSoft, fontSize: 13, fontWeight: '800' },
+
   form: { gap: spacing.md },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: spacing.xs },
   heading: { color: colors.brown, fontSize: 16, fontWeight: '900' },
@@ -1404,8 +2383,6 @@ const styles = StyleSheet.create({
   unready: { color: colors.brownSoft, fontSize: 12, lineHeight: 18, backgroundColor: colors.surface, padding: spacing.sm, borderRadius: radius.sm },
   error: { color: colors.danger, fontSize: 12 },
   feedback: { color: colors.green, fontSize: 12, fontWeight: '800' },
-  store: { padding: spacing.md, borderRadius: 14, backgroundColor: colors.orangeSoft, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm },
-  storeSelected: { borderWidth: 1, borderColor: colors.orange },
   disabledOption: { opacity: 0.55 },
   optionBody: { flex: 1, gap: 2 },
   channelRow: { gap: spacing.xs, paddingTop: spacing.xs, borderTopWidth: 1, borderTopColor: colors.line },

@@ -71,7 +71,7 @@ assert.equal(duplicateDecision.history.length, 2, '이미 처리된 광고 심�
 // 5. Screen boundary & feature presence checks
 const read = (file) => fs.readFileSync(path.join(__dirname, '..', file), 'utf8')
 assert.match(read('src/pages/customer/CustomerMapScreen.tsx'), /openNow: openOnly \? true : undefined/)
-assert.match(read('src/pages/customer/CustomerMapScreen.tsx'), /현재 지도 영역만 재검색하는 공개 API는 준비 중입니다/)
+assert.doesNotMatch(read('src/pages/customer/CustomerMapScreen.tsx'), /현재 지도 영역만 재검색하는 공개 API는 준비 중입니다/)
 assert.match(read('src/pages/customer/CustomerMapScreen.tsx'), /showList \? '지도 보기' : '목록 보기'/)
 assert.match(read('src/pages/customer/CustomerMapScreen.tsx'), /openSelectedDirections/)
 assert.match(read('src/pages/customer/CustomerHomeScreen.tsx'), /SkeletonCard/)

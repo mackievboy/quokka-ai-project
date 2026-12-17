@@ -94,6 +94,13 @@ export function CustomerMapScreen() {
   // Backend의 region은 활성 catalog code 계약이며 현재 Frontend에는 catalog가 없습니다.
   // 표시용 한글 지역명을 임의 code로 전송하지 않습니다.
   const publicStores = usePublicStoreList(backendMode, { limit: 50, openNow: openOnly ? true : undefined })
+  const wasFocusedRef = useRef(focused)
+  useEffect(() => {
+    if (focused && !wasFocusedRef.current && backendMode) {
+      publicStores.reload()
+    }
+    wasFocusedRef.current = focused
+  }, [backendMode, focused])
   const nativeAppKey = process.env.EXPO_PUBLIC_KAKAO_NATIVE_APP_KEY?.trim() ?? ''
   const mapRequested = process.env.EXPO_PUBLIC_MAP_MODE === 'kakao'
   const nativeAvailable = Platform.OS !== 'web' && mapRequested && nativeAppKey.length > 0
@@ -101,7 +108,14 @@ export function CustomerMapScreen() {
   const visibleMockTrucks = useMemo(() => foodTrucks.filter((truck) => !openOnly || truck.open), [openOnly])
   const selectedTruck = useMemo(() => visibleMockTrucks.find((truck) => truck.id === selectedId) ?? visibleMockTrucks[0], [selectedId, visibleMockTrucks])
   const mappableStores = useMemo(() => publicStores.items.filter(hasMappablePublicLocation), [publicStores.items])
-  const displayedStores = useMemo(() => visibleBounds ? mappableStores.filter((store) => isWithinBounds(store.displayLocation, visibleBounds)) : mappableStores, [mappableStores, visibleBounds])
+  const displayedMappableStores = useMemo(
+    () => visibleBounds ? mappableStores.filter((store) => isWithinBounds(store.displayLocation, visibleBounds)) : mappableStores,
+    [mappableStores, visibleBounds],
+  )
+  const displayedListStores = useMemo(
+    () => visibleBounds ? displayedMappableStores : publicStores.items,
+    [displayedMappableStores, publicStores.items, visibleBounds],
+  )
   const publicBounds = useMemo(() => {
     const latitudes = mappableStores.map((store) => store.displayLocation.latitude)
     const longitudes = mappableStores.map((store) => store.displayLocation.longitude)
@@ -110,13 +124,18 @@ export function CustomerMapScreen() {
       minLongitude: Math.min(...longitudes), maxLongitude: Math.max(...longitudes),
     }
   }, [mappableStores])
-  const selectedPublicStore = useMemo(() => displayedStores.find((store) => store.id === selectedId) ?? displayedStores[0] ?? null, [displayedStores, selectedId])
+  const selectedPublicStore = useMemo(
+    () => displayedListStores.find((store) => store.id === selectedId) ?? displayedListStores[0] ?? null,
+    [displayedListStores, selectedId],
+  )
   const mapCoordinate = useMemo(() => {
     if (selectedSearchLocation) return { latitude: selectedSearchLocation.latitude, longitude: selectedSearchLocation.longitude }
     if (currentCoordinate) return currentCoordinate
     if (selectedPublicStore && hasMappablePublicLocation(selectedPublicStore)) return selectedPublicStore.displayLocation
+    const firstMappable = displayedMappableStores[0]
+    if (firstMappable) return firstMappable.displayLocation
     return { latitude: 37.5446, longitude: 127.0559 }
-  }, [currentCoordinate, selectedPublicStore, selectedSearchLocation])
+  }, [currentCoordinate, displayedMappableStores, selectedPublicStore, selectedSearchLocation])
   const nativeLabels = useMemo<LabelScene>(() => ({
     layers: [{ id: 'public-stores', clickable: true, zOrder: 1 }],
     styles: [
@@ -124,7 +143,7 @@ export function CustomerMapScreen() {
       { id: 'current-location-label', levels: [{ level: 0, textLines: [{ fontSize: 18, color: '#2F80ED', strokeColor: '#FFFFFF', strokeWidth: 3 }] }] },
     ],
     labels: [
-      ...displayedStores.map((store) => ({
+      ...displayedMappableStores.map((store) => ({
         id: store.id,
         layerId: 'public-stores',
         styleId: 'store-label',
@@ -134,7 +153,7 @@ export function CustomerMapScreen() {
       })),
       ...(currentCoordinate ? [{ id: 'current-location', layerId: 'public-stores', styleId: 'current-location-label', coordinate: currentCoordinate, text: [{ value: locationSource === 'last-known' ? '◌' : '●' }], clickable: false }] : []),
     ],
-  }), [currentCoordinate, locationSource, displayedStores])
+  }), [currentCoordinate, locationSource, displayedMappableStores])
 
   useEffect(() => {
     let active = true
@@ -163,9 +182,9 @@ export function CustomerMapScreen() {
     })
   }, [cameraTarget, nativeMapReady])
   useEffect(() => {
-    const firstStore = mappableStores[0]
-    if (backendMode && firstStore && !mappableStores.some((store) => store.id === selectedId)) setSelectedId(firstStore.id)
-  }, [backendMode, mappableStores, selectedId])
+    const firstStore = displayedListStores[0]
+    if (backendMode && firstStore && !displayedListStores.some((store) => store.id === selectedId)) setSelectedId(firstStore.id)
+  }, [backendMode, displayedListStores, selectedId])
 
   const publicPinPosition = (store: MappablePublicStore) => {
     const latitudeSpan = publicBounds.maxLatitude - publicBounds.minLatitude
@@ -227,7 +246,7 @@ export function CustomerMapScreen() {
   }), [mapHeight, sheetHeightAnim, sheetHeights])
 
   const selectPublicStore = (storeId: string) => {
-    const store = displayedStores.find((item) => item.id === storeId)
+    const store = displayedListStores.find((item) => item.id === storeId)
     if (!store) return
     gpsRequestIdRef.current += 1
     cameraRequestIdRef.current += 1
@@ -235,7 +254,9 @@ export function CustomerMapScreen() {
     setSelectedId(store.id)
     setSelectedSearchLocation(null)
     setSheetStage(stageOnMarkerSelect)
-    setCameraTarget({ source: 'store', coordinate: store.displayLocation })
+    if (hasMappablePublicLocation(store)) {
+      setCameraTarget({ source: 'store', coordinate: store.displayLocation })
+    }
   }
 
   const selectMockTruck = (truckId: string) => {
@@ -256,8 +277,10 @@ export function CustomerMapScreen() {
   }
   const submitSearch = () => { addRecentSearch(search.draft); search.submit() }
   const openSelectedDirections = async () => {
-    const url = backendMode && selectedPublicStore
-      ? kakaoDirectionsUrl(selectedPublicStore.name, selectedPublicStore.displayLocation)
+    const url = backendMode
+      ? (selectedPublicStore && hasMappablePublicLocation(selectedPublicStore)
+        ? kakaoDirectionsUrl(selectedPublicStore.name, selectedPublicStore.displayLocation)
+        : null)
       : selectedTruck
         ? kakaoSearchUrl(selectedTruck.area)
         : null
@@ -275,7 +298,7 @@ export function CustomerMapScreen() {
       const bounds = boundsFromCorners(first, second)
       if (!bounds) throw new Error('invalid-bounds')
       setVisibleBounds(bounds)
-      setBoundsMessage('현재 불러온 매장 중 지도 화면에 보이는 매장만 표시합니다. 서버 지도 영역 검색은 준비 중입니다.')
+      setBoundsMessage('현재 지도 화면에 보이는 매장만 표시하고 있어요.')
     } catch { setBoundsMessage('지도 영역을 읽지 못했습니다. 잠시 후 다시 시도해 주세요.') }
   }
 
@@ -326,7 +349,7 @@ export function CustomerMapScreen() {
   const locationMessage = locationState === 'denied'
     ? '위치 권한이 거부되었습니다. 설정에서 권한을 허용해 주세요.'
     : locationState === 'gps-off'
-      ? 'GPS가 꺼져 있어요. 지역 검색은 계속 사용할 수 있습니다.'
+      ? 'GPS가 꺼져 있어요. 기기 설정에서 위치를 켜면 주변 매장을 더 쉽게 찾을 수 있어요.'
       : locationState === 'error'
         ? '현재 위치를 확인하지 못했습니다. GPS 신호와 권한 설정을 확인해 주세요.'
       : mapProvider.capability.reason
@@ -348,7 +371,7 @@ export function CustomerMapScreen() {
         {[0, 1, 2, 3, 4, 5].map((row) => <View key={`h-${row}`} style={[styles.roadHorizontal, { top: 62 + row * 69, transform: [{ rotate: row % 2 ? '-5deg' : '3deg' }] }]} />)}
         {[0, 1, 2, 3].map((column) => <View key={`v-${column}`} style={[styles.roadVertical, { left: 36 + column * 98, transform: [{ rotate: column % 2 ? '9deg' : '-7deg' }] }]} />)}
 
-        {(backendMode ? displayedStores : visibleMockTrucks).map((truck, index) => {
+        {(backendMode ? displayedMappableStores : visibleMockTrucks).map((truck, index) => {
           const selected = backendMode ? truck.id === selectedPublicStore?.id : truck.id === selectedTruck?.id
           return (
             <Pressable accessibilityRole="button" accessibilityLabel={`${truck.name} 지도 핀 선택`} key={truck.id} style={[styles.pin, backendMode ? publicPinPosition(truck as MappablePublicStore) : pinPositions[index], selected && styles.pinSelected]} onPress={() => backendMode ? selectPublicStore(truck.id) : selectMockTruck(truck.id)}>
@@ -362,30 +385,44 @@ export function CustomerMapScreen() {
         <SafeAreaView edges={['top', 'left', 'right']} style={[styles.headerSafe, { paddingHorizontal: overlayHorizontalInset }]} pointerEvents="box-none">
           <View style={[styles.header, winter && styles.winterHeader]}>
             <ChristmasHeroTrim />
-            <View style={styles.search}>
-              <MaterialCommunityIcons name="magnify" size={21} color={premiumColors.ink} />
-              <TextInput accessibilityLabel="동네, 주소 또는 장소 검색" value={search.draft} onChangeText={search.changeDraft} onSubmitEditing={submitSearch} returnKeyType="search" placeholder="동네·주소·장소 검색" placeholderTextColor={premiumColors.inkMuted} style={styles.input} />
-              <Pressable accessibilityRole="button" accessibilityLabel="지역 검색 실행" onPress={submitSearch} style={styles.searchButton}><Text style={styles.searchButtonText}>검색</Text></Pressable>
-            </View>
+            {backendMode ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="푸드트럭 이름 또는 메뉴 검색"
+                onPress={() => navigation.navigate('CustomerTabs', { screen: 'CustomerSearchTab' })}
+                style={styles.search}
+              >
+                <MaterialCommunityIcons name="magnify" size={21} color={premiumColors.inkMuted} />
+                <Text numberOfLines={1} style={styles.searchPlaceholder}>푸드트럭 이름·메뉴 검색</Text>
+              </Pressable>
+            ) : (
+              <View style={styles.search}>
+                <MaterialCommunityIcons name="magnify" size={21} color={premiumColors.ink} />
+                <TextInput accessibilityLabel="동네, 주소 또는 장소 검색" value={search.draft} onChangeText={search.changeDraft} onSubmitEditing={submitSearch} returnKeyType="search" placeholder="동네·주소·장소 검색" placeholderTextColor={premiumColors.inkMuted} style={styles.input} />
+                <Pressable accessibilityRole="button" accessibilityLabel="지역 검색 실행" onPress={submitSearch} style={styles.searchButton}><Text style={styles.searchButtonText}>검색</Text></Pressable>
+              </View>
+            )}
             <Pressable accessibilityRole="button" accessibilityLabel={mapRequested ? '일반 지도와 스카이뷰 전환' : '지도 레이어 전환'} onPress={() => mapRequested && nativeMapState === 'ready' ? setNativeMapType((value) => value === 'normal' ? 'skyview' : 'normal') : setLayers((value) => !value)} style={[styles.circleButton, (layers || nativeMapType === 'skyview') && styles.circleButtonActive]}>
               <MaterialCommunityIcons name={mapRequested ? 'layers-outline' : 'tune-variant'} size={21} color={premiumColors.ink} />
             </Pressable>
           </View>
           {!mapRequested ? <View style={styles.mockBadge}><Text style={styles.mockBadgeText}>지도 미리보기</Text></View> : null}
-          <View style={styles.searchKindRow}>
-            {(['keyword', 'address'] as const).map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: search.kind === value }} onPress={() => search.changeKind(value)} style={[styles.searchKind, search.kind === value && styles.searchKindActive]}><Text style={styles.searchKindText}>{value === 'keyword' ? '장소·동네' : '주소'}</Text></Pressable>)}
-          </View>
+          {!backendMode ? (
+            <View style={styles.searchKindRow}>
+              {(['keyword', 'address'] as const).map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: search.kind === value }} onPress={() => search.changeKind(value)} style={[styles.searchKind, search.kind === value && styles.searchKindActive]}><Text style={styles.searchKindText}>{value === 'keyword' ? '장소·동네' : '주소'}</Text></Pressable>)}
+            </View>
+          ) : null}
           <View style={styles.searchKindRow}>
             <Pressable accessibilityRole="button" accessibilityState={{ selected: openOnly }} onPress={() => setOpenOnly((value) => !value)} style={[styles.searchKind, openOnly && styles.searchKindActive]}><Text style={styles.searchKindText}>영업 중만</Text></Pressable>
             <Pressable accessibilityRole="button" accessibilityState={{ selected: showList }} onPress={() => setSheetStage((stage) => stage === 'expanded' ? 'default' : 'expanded')} style={[styles.searchKind, showList && styles.searchKindActive]}><Text style={styles.searchKindText}>{showList ? '지도 보기' : '목록 보기'}</Text></Pressable>
             <Pressable accessibilityRole="button" onPress={() => navigation.navigate('CustomerTabs', { screen: 'CustomerSearchTab' })} style={styles.searchKind}><Text style={styles.searchKindText}>전체 검색</Text></Pressable>
           </View>
-          {recentSearches.length ? <ScrollView horizontal keyboardShouldPersistTaps="handled" style={styles.recentRow} contentContainerStyle={styles.recentContent}><Text style={styles.recentLabel}>최근</Text>{recentSearches.slice(0, 3).map((term) => <Pressable key={term} accessibilityRole="button" accessibilityLabel={`${term} 다시 검색`} onPress={() => { search.changeDraft(term); addRecentSearch(term); search.submit(term) }} style={styles.searchKind}><Text style={styles.searchKindText}>{term}</Text></Pressable>)}<Pressable accessibilityRole="button" accessibilityLabel="최근 검색어 삭제" onPress={clearRecentSearches} style={styles.searchKind}><Text style={styles.searchKindText}>삭제</Text></Pressable></ScrollView> : null}
-          {search.status !== 'idle' ? <View style={styles.searchResults}>
-            {!backendMode ? <Text style={styles.searchMockNotice}>예시 검색 결과 · 실제 위치 정보가 아닙니다</Text> : null}
+          {!backendMode && recentSearches.length ? <ScrollView horizontal keyboardShouldPersistTaps="handled" style={styles.recentRow} contentContainerStyle={styles.recentContent}><Text style={styles.recentLabel}>최근</Text>{recentSearches.slice(0, 3).map((term) => <Pressable key={term} accessibilityRole="button" accessibilityLabel={`${term} 다시 검색`} onPress={() => { search.changeDraft(term); addRecentSearch(term); search.submit(term) }} style={styles.searchKind}><Text style={styles.searchKindText}>{term}</Text></Pressable>)}<Pressable accessibilityRole="button" accessibilityLabel="최근 검색어 삭제" onPress={clearRecentSearches} style={styles.searchKind}><Text style={styles.searchKindText}>삭제</Text></Pressable></ScrollView> : null}
+          {!backendMode && search.status !== 'idle' ? <View style={styles.searchResults}>
+            <Text style={styles.searchMockNotice}>예시 검색 결과 · 실제 위치 정보가 아닙니다</Text>
             {search.status === 'loading' ? <Text accessibilityLiveRegion="polite" style={styles.searchStatus}>검색 중…</Text> : null}
             {search.status === 'invalid' ? <Text accessibilityLiveRegion="polite" style={styles.searchStatus}>{search.validationError}</Text> : null}
-            {search.status === 'unavailable' ? <Text accessibilityLiveRegion="polite" style={styles.searchStatus}>지역 검색 API가 준비 중입니다. 실제 검색 결과를 표시할 수 없습니다.</Text> : null}
+            {search.status === 'unavailable' ? <Text accessibilityLiveRegion="polite" style={styles.searchStatus}>현재 지도에서 직접 지역 검색을 이용할 수 없어요.</Text> : null}
             {search.status === 'empty' ? <Text accessibilityLiveRegion="polite" style={styles.searchStatus}>검색 결과가 없습니다.</Text> : null}
             {search.status === 'error' ? <View><Text accessibilityLiveRegion="polite" style={styles.searchStatus}>검색 중 오류가 발생했습니다.</Text><Pressable accessibilityRole="button" accessibilityLabel="지역 검색 재시도" onPress={search.retry}><Text style={styles.searchAction}>다시 시도</Text></Pressable></View> : null}
             {search.items.length > 0 ? <ScrollView style={styles.searchList} keyboardShouldPersistTaps="handled">{search.items.map((item, index) => <Pressable key={`${item.name}-${item.address}-${index}`} accessibilityRole="button" accessibilityLabel={`${item.name} 위치 선택`} onPress={() => selectSearchLocation(item)} style={styles.searchResult}><Text style={styles.searchResultName}>{item.name}</Text><Text style={styles.searchResultAddress}>{item.address}</Text></Pressable>)}</ScrollView> : null}
@@ -419,7 +456,7 @@ export function CustomerMapScreen() {
               <View {...sheetPanResponder.panHandlers} style={styles.panelHeaderCopy}>
                 <Pressable accessibilityRole="button" accessibilityLabel="푸드트럭 시트 크기 전환" onPress={() => setSheetStage(cycleMapSheetStage)}>
                   <Text numberOfLines={1} style={styles.panelEyebrow}>{winter ? '❄ WINTER · NEAR ' : 'NEAR '}{displayedRegion}</Text>
-                  <Text numberOfLines={1} style={[styles.panelTitle, compact && styles.panelTitleCompact]}>{backendMode ? '지도에 표시 가능한 푸드트럭' : '주변 푸드트럭'} {backendMode ? displayedStores.length : visibleMockTrucks.length}곳</Text>
+                  <Text numberOfLines={1} style={[styles.panelTitle, compact && styles.panelTitleCompact]}>주변 푸드트럭 {backendMode ? displayedListStores.length : visibleMockTrucks.length}곳</Text>
                 </Pressable>
               </View>
               <View style={styles.sheetHeaderRight}>
@@ -462,20 +499,31 @@ export function CustomerMapScreen() {
               {selectedSearchLocation ? <Text accessibilityLiveRegion="polite" style={styles.providerNotice}>{selectedSearchLocation.name} 선택됨 · {mapProvider.renderMode === 'native-view' && nativeMapReady ? '지도 카메라 이동 요청' : '카카오맵 연결 시 지도 이동 가능'} · 예시 검색 위치</Text> : null}
               {backendMode && publicStores.loading ? <SkeletonCard /> : null}
               {backendMode && publicStores.error ? <PublicReadStatus error={publicStores.error} onRetry={publicStores.reload} /> : null}
-              {backendMode && !publicStores.loading && !publicStores.error && displayedStores.length === 0 ? <Text style={styles.providerNotice}>현재 지도에 표시할 공개 푸드트럭 좌표가 없어요.</Text> : null}
+              {backendMode && !publicStores.loading && !publicStores.error && displayedListStores.length === 0 ? (
+                <View>
+                  <Text style={styles.providerNotice}>
+                    {visibleBounds
+                      ? '현재 지도 화면에 보이는 푸드트럭이 없어요.'
+                      : '현재 영업 중이거나 공개된 푸드트럭이 없어요.'}
+                  </Text>
+                  <Pressable accessibilityRole="button" onPress={publicStores.reload}><Text style={styles.searchAction}>목록 새로고침</Text></Pressable>
+                </View>
+              ) : null}
+              {backendMode && !publicStores.loading && !publicStores.error && displayedListStores.length > 0 && displayedMappableStores.length === 0 ? (
+                <Text style={styles.providerNotice}>영업 위치 좌표가 없는 매장은 아래 목록에서 확인할 수 있어요.</Text>
+              ) : null}
               {!backendMode && visibleMockTrucks.length === 0 ? <Text style={styles.providerNotice}>조건에 맞는 푸드트럭이 없어요. 영업 중 필터를 해제해 보세요.</Text> : null}
               {boundsMessage ? <Text accessibilityLiveRegion="polite" style={styles.providerNotice}>{boundsMessage}</Text> : null}
               {visibleBounds ? <Pressable accessibilityRole="button" onPress={() => { setVisibleBounds(null); setBoundsMessage('') }}><Text style={styles.searchAction}>영역 제한 해제</Text></Pressable> : null}
-              {backendMode ? <Text style={styles.providerNotice}>현재 지도 영역만 재검색하는 공개 API는 준비 중입니다. 아래 목록은 서버가 제공한 최대 50개 항목입니다.</Text> : null}
               {showList ? (
                 <>
                   {backendMode
-                    ? displayedStores.map((store) => <PremiumPublicTruckCard compact key={store.id} store={store} onPress={() => navigation.navigate('TruckDetail', { truckId: store.id })} />)
+                    ? displayedListStores.map((store) => <PremiumPublicTruckCard compact key={store.id} store={store} onPress={() => navigation.navigate('TruckDetail', { truckId: store.id })} />)
                     : visibleMockTrucks.map((truck) => <PremiumTruckCard compact key={truck.id} truck={truck} onPress={() => navigation.navigate('TruckDetail', { truckId: truck.id })} />)}
                 </>
               ) : <>
                 {backendMode ? selectedPublicStore ? <PremiumPublicTruckCard compact store={selectedPublicStore} onPress={() => navigation.navigate('TruckDetail', { truckId: selectedPublicStore.id })} /> : null : selectedTruck ? <PremiumTruckCard compact truck={selectedTruck} onPress={() => navigation.navigate('TruckDetail', { truckId: selectedTruck.id })} /> : null}
-                {(backendMode ? selectedPublicStore : selectedTruck) ? <Pressable accessibilityRole="button" accessibilityLabel="선택한 매장 카카오맵 길찾기" onPress={() => void openSelectedDirections()} style={styles.directionsRow}><MaterialCommunityIcons name="navigation-variant-outline" size={16} color={premiumColors.accentDark} /><Text style={styles.directionsText}>{backendMode ? '카카오맵 길찾기' : '카카오맵에서 위치 검색'}</Text></Pressable> : null}
+                {(backendMode ? (selectedPublicStore && hasMappablePublicLocation(selectedPublicStore)) : selectedTruck) ? <Pressable accessibilityRole="button" accessibilityLabel="선택한 매장 카카오맵 길찾기" onPress={() => void openSelectedDirections()} style={styles.directionsRow}><MaterialCommunityIcons name="navigation-variant-outline" size={16} color={premiumColors.accentDark} /><Text style={styles.directionsText}>{backendMode ? '카카오맵 길찾기' : '카카오맵에서 위치 검색'}</Text></Pressable> : null}
               </>}
             </ScrollView>
           ) : null}
@@ -497,8 +545,9 @@ const styles = StyleSheet.create({
   headerSafe: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 6, paddingHorizontal: premiumSpacing.lg },
   winterHeader: { backgroundColor: '#1F4D3A', padding: 10, paddingTop: 19, borderRadius: 18, borderColor: '#D4AD69', borderWidth: 1 },
   header: { flexDirection: 'row', alignItems: 'center', gap: premiumSpacing.sm },
-  search: { flex: 1, minWidth: 0, overflow: 'hidden', minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, borderWidth: 1, borderColor: premiumColors.borderSoft, borderRadius: premiumRadius.control, backgroundColor: 'rgba(255,255,255,0.96)', ...premiumShadow },
+  search: { flex: 1, minWidth: 0, overflow: 'hidden', minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, borderWidth: 1, borderColor: premiumColors.borderSoft, borderRadius: premiumRadius.control, backgroundColor: 'rgba(255,255,255,0.96)', ...premiumShadow },
   input: { flex: 1, minWidth: 0, color: premiumColors.ink, fontSize: 13, fontWeight: '600' },
+  searchPlaceholder: { flex: 1, minWidth: 0, color: premiumColors.inkMuted, fontSize: 13, fontWeight: '600' },
   searchButton: { flexShrink: 0, paddingHorizontal: 10, paddingVertical: 8, borderRadius: premiumRadius.pill, backgroundColor: premiumColors.accent },
   searchButtonText: { color: premiumColors.white, fontSize: 11, fontWeight: '900' },
   searchKindRow: { alignSelf: 'flex-start', flexDirection: 'row', gap: 6, marginTop: 8 },

@@ -107,6 +107,23 @@ async function requestAuthenticatedData<T>(
 export const requestAuthenticatedJson: AuthenticatedRequester = <T>(path: `/${string}`, options: AuthenticatedRequestOptions) =>
   requestAuthenticatedData<T>(readAuthenticatedApiBaseUrl(), path, options, response => response.json() as Promise<T>)
 
+export async function requestAuthenticatedNoContent(
+  path: `/${string}`,
+  options: AuthenticatedRequestOptions,
+): Promise<AuthenticatedResponse<void>> {
+  return requestAuthenticatedData<void>(
+    readAuthenticatedApiBaseUrl(),
+    path,
+    options,
+    async (response) => {
+      if (response.status !== 204) {
+        throw new ApiClientError('Backend 삭제 응답 형식을 확인할 수 없습니다.', 'invalid-response')
+      }
+    },
+    'application/json',
+  )
+}
+
 export async function requestAuthenticatedAsset(
   path: `/${string}`,
   expectedContentType: 'image/png' | 'image/jpeg',
