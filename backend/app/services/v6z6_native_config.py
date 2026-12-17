@@ -39,7 +39,7 @@ from app.services.v6z6_native_factory import assemble_native_worker
 from app.services.v6z6_native_bridge import checked_business
 from app.services.v6z6_package_check import check_image_intake_contracts, check_llm_contracts
 from app.services.v6z6_validation import (
-    ImageLimits, V6SourceResolver, approved_featured_description, prepare_v6_input,
+    ImageLimits, V6SourceResolver, approved_featured_description, approved_store_intro, prepare_v6_input,
 )
 
 
@@ -219,6 +219,7 @@ class NativeRuntime:
             raise ExecutionError('V6_NATIVE_SOURCE_REQUIRED')
         self.request = _private_object(profile['submission_file'], 16 * 1024 * 1024)
         self.featured_description = approved_featured_description(self.request)
+        self.store_intro = approved_store_intro(self.request)
         if (self.request.get('binding') != self.route.input_binding
                 or self.request.get('snapshot') != self.snapshot
                 or self.request.get('prepared') != prepare_v6_input(self.snapshot, self.request)):
@@ -303,7 +304,7 @@ class NativeRuntime:
             await audit_current_reader(current_pool, self.profile['current_read_login'])
             self.current = SQLCurrentInputReader(
                 current_pool, self.binding, self.snapshot,
-                featured_description=self.featured_description)
+                featured_description=self.featured_description, store_intro=self.store_intro)
             self.llm = await stack.enter_async_context(_service(self.profile['llm'], timeout=240))
             self.image = await stack.enter_async_context(_service(self.profile['image'], timeout=30))
 
@@ -450,7 +451,7 @@ class NativeRuntime:
         revision = await self.repository.enqueue(self.binding.store_id, self.binding.job_id,
             self.binding.source_asset_id, self.binding.source_sha256, budgets,
             UUID(registration['request_key']), plan=plan, image_job_id=self.binding.image_job_id,
-            featured_description=self.featured_description)
+            featured_description=self.featured_description, store_intro=self.store_intro)
         if revision != self.binding.revision:
             raise ExecutionError('V6_REGISTER_BINDING_REJECTED')
         row = await self.repository.workflow_status(self.binding.job_id, revision)

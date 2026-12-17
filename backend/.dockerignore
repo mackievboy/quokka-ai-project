@@ -12,4 +12,5 @@ tests/
 docs/
 scripts/*
 !scripts/run_v6z6_native_once.py
+!scripts/run_ad_auto_worker.py
 *.log

@@ -11,7 +11,7 @@ from app.services.ad_execution import ExecutionError
 from app.services.service_http import ServiceHTTP, ServiceHTTPSettings
 from app.services.storage import R2PrivateStore
 from infrastructure.cloudflare.r2_issuer.app import create_app
-from infrastructure.cloudflare.r2_issuer.owner_source_storage import (
+from app.owner_source_storage import (
     MAX_BYTES, SOURCE_BUCKET, ManagementSourceStore, OwnerSourceCredentials,
 )
 from test_owner_source import KEY, SIGNER, SOURCE, THUMBNAIL

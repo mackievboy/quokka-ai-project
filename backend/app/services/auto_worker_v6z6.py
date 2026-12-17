@@ -6,7 +6,7 @@ explicit private profile path (`QUOKKA_AUTO_WORKER_PROFILE`). Performs zero DB,
 LLM, Image, or R2 calls on import or while disabled.
 
 Stage separation:
-- `brief`: runs via `V6BriefBoundWorkerFactory` (`ExecutionWorker.run_brief_once()`)
+- `brief`: runs via `ExecutionWorker.run_brief_once()`
   BEFORE Image permit issuance; Image bridge is strictly disabled during brief.
 - `image` / `channel` / `post`: require verified `FileBindingPermitProvider`
   (issue-result, intake-approval, job-permit, open.json, 3-way HTTP/Worker/Intake
@@ -14,6 +14,7 @@ Stage separation:
   AND authenticated `V6ImageReadyzChecker` (`/readyz` HTTP runtime SHA + open
   admission check for `image`) BEFORE assembling the bound worker or claiming DB.
 """
+import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime, timezone
@@ -24,13 +25,9 @@ from pathlib import Path
 from uuid import UUID
 
 from app.core.database import close_database, open_database
-from app.core.management_database import SourceReaderDatabase
-from app.services.ad_auto_coordinator import (
-    AdmissionCoordinator,
-    CoordinatorConfig,
-)
-from app.services.ad_auto_cost import SQLExecutionPolicyProvider
-from app.services.ad_auto_sql import SQLAdmissionSourceProvider, SQLRegistrationInspector
+from app.core.management_database import SourceReaderDatabase, load_source_reader_database
+from app.owner_source_storage import create_worker_read_storage
+from app.security.store_access import OwnerError
 from app.services.ad_auto_worker import (
     AutoWorkerConfig,
     AutoWorkerRunner,
@@ -41,7 +38,7 @@ from app.services.ad_auto_worker import (
     StageKind,
     WindowedExecutionPolicyGate,
 )
-from app.services.ad_execution import Budgets, EnginePin, ExecutionError, RevisionBinding, WorkflowPlan, positive
+from app.services.ad_execution import ExecutionError, RevisionBinding, positive
 from app.services.ad_execution_sql import WORKFLOW_CONTEXT, revision_binding
 from app.services.ad_permit_handoff import (
     FileBindingPermitProvider,
@@ -49,26 +46,17 @@ from app.services.ad_permit_handoff import (
     ImageRuntimePins,
     PermitReceiptLedger,
 )
+from app.services.image_candidate import image_json_sha256
 from app.services.image_client import ImageAccess
 from app.services.llm_ad_execution_sql import V6ExecutionRepository
 from app.services.llm_ad_producer import V6ImageBridge, assemble_worker
 from app.services.llm_ad_stages import LLMAdStages
-from app.services.pipeline import ExecutionWorker
-from app.services.service_http import ServiceCredential, ServiceHTTP, ServiceHTTPError
-from app.services.source_assets import JobSourceReader
-from app.services.v6z6_current_input import SQLCurrentInputReader
+from app.services.service_http import ServiceCredential, ServiceHTTP, ServiceHTTPError, json_bytes
+from app.services.source_assets import JobSourceReader, SourceArtifact
 from app.services.v6z6_image_http import NativeHTTPRoute, RUNTIME
-from app.services.v6z6_native_config import (
-    _database,
-    _path,
-    _private_bytes,
-    _private_object,
-    _service,
-    audit_current_reader,
-    project_business,
-)
+from app.services.v6z6_native_config import NativeRuntime, _path, _private_object
 from app.services.v6z6_native_factory import assemble_native_worker
-from app.services.v6z6_package_check import check_image_intake_contracts, check_llm_contracts
+from app.services.v6z6_package_check import check_image_intake_contracts
 from app.services.v6z6_validation import ImageLimits, V6SourceResolver
 
 FEATURE_FLAG_ENV = 'QUOKKA_AUTO_WORKER_ENABLED'
@@ -83,6 +71,7 @@ RUNNABLE_WORKFLOWS_SQL = (
     + "   SELECT 1 FROM ad_execution.attempts a"
     + "   WHERE a.job_id = w.job_id AND a.revision = w.revision"
     + "     AND a.channel = 'sns' AND a.state = 'stored'))"
+    + " AND ($2::uuid IS NULL OR (w.job_id = $2 AND w.revision = $3::integer))"
     + " ORDER BY w.updated_at, w.job_id LIMIT $1"
 )
 
@@ -94,6 +83,7 @@ RUNNABLE_CHANNELS_SQL = (
     + " AND EXISTS("
     + "   SELECT 1 FROM ad_execution.attempts a"
     + "   WHERE a.job_id = w.job_id AND a.revision = w.revision AND a.state = 'queued')"
+    + " AND ($2::uuid IS NULL OR (w.job_id = $2 AND w.revision = $3::integer))"
     + " ORDER BY w.updated_at, w.job_id LIMIT $1"
 )
 
@@ -125,21 +115,27 @@ class SQLRunnableBindingSelector:
         positive(limit, 50)
         candidates: list[RunnableBindingCandidate] = []
         seen: set[tuple[UUID, int, StageKind]] = set()
+        target = self.executor_repository.target_binding
+        job_id, revision = (target.job_id, target.revision) if target else (None, None)
         async with self.executor_repository.transaction() as connection:
-            wf_rows = await connection.fetch(RUNNABLE_WORKFLOWS_SQL, limit)
+            wf_rows = await connection.fetch(RUNNABLE_WORKFLOWS_SQL, limit, job_id, revision)
             for row in wf_rows:
                 stage = row['stage']
                 if stage not in ('brief', 'image', 'post'):
                     continue
                 rb = _stdlib_binding(row)
+                if target is not None and rb != target:
+                    raise ExecutionError("BINDING_SCOPE_MISMATCH")
                 key = (rb.job_id, rb.revision, stage)
                 if key not in seen:
                     seen.add(key)
                     candidates.append(RunnableBindingCandidate(rb, stage))
             if len(candidates) < limit:
-                ch_rows = await connection.fetch(RUNNABLE_CHANNELS_SQL, limit - len(candidates))
+                ch_rows = await connection.fetch(RUNNABLE_CHANNELS_SQL, limit - len(candidates), job_id, revision)
                 for row in ch_rows:
                     rb = _stdlib_binding(row)
+                    if target is not None and rb != target:
+                        raise ExecutionError("BINDING_SCOPE_MISMATCH")
                     key = (rb.job_id, rb.revision, 'channel')
                     if key not in seen:
                         seen.add(key)
@@ -407,57 +403,148 @@ class V6PermittedBoundWorkerFactory:
         )
 
 
+class ScopedNativeWorker:
+    """Check the registered source before running a step on the approved binding."""
+
+    def __init__(self, native, source_reader, storage, request_id, reservation_id, gate):
+        self.native = native
+        self.source_reader = source_reader
+        self.storage = storage
+        self.request_id = request_id
+        self.reservation_id = reservation_id
+        self.gate = gate
+
+    async def verify_source(self, binding):
+        if binding != self.native.binding:
+            raise ExecutionError('BINDING_SCOPE_MISMATCH')
+        try:
+            async with asyncio.timeout(10):
+                source = await self.source_reader.resolve_job_source(binding.store_id, binding.job_id)
+                metadata = self.native.photo_asset
+                if (source.source_asset_id != binding.source_asset_id
+                        or source.source_sha256 != binding.source_sha256
+                        or source.store_intro != self.native.store_intro
+                        or source.featured_description != self.native.featured_description
+                        or (source.content_type, source.byte_length, source.width, source.height)
+                        != (metadata['content_type'], metadata['byte_length'], metadata['width'], metadata['height'])):
+                    raise ExecutionError('SOURCE_BINDING_REJECTED')
+                artifact = SourceArtifact(binding.store_id, source.source_asset_id,
+                                          source.content_type, source.byte_length, source.source_sha256)
+                body = await self.storage.fetch((binding.store_id, source.source_asset_id), artifact, 5)
+                current = await self.source_reader.resolve_job_source(binding.store_id, binding.job_id)
+                if body != self.native.photo or current != source:
+                    raise ExecutionError('SOURCE_BINDING_REJECTED')
+        except (OwnerError, TimeoutError):
+            raise ExecutionError('SOURCE_BINDING_REJECTED') from None
+
+    async def resolve_permit_expectations(self, binding):
+        if binding != self.native.binding:
+            raise ExecutionError('BINDING_SCOPE_MISMATCH')
+        approval = self.native.approval()
+        async with self.native.repository.transaction() as connection:
+            body = await connection.fetchval(
+                "SELECT l.response_body FROM ad_execution.llm_stage_results l "
+                "JOIN ad_execution.workflows w USING(job_id,revision) "
+                "WHERE l.job_id=$1 AND l.revision=$2 AND w.image_job_id=$3 AND l.stage='brief'",
+                binding.job_id, binding.revision, binding.image_job_id)
+        if body is None:
+            raise ExecutionError('V6_NATIVE_BRIEF_REQUIRED')
+        brief_sha = hashlib.sha256(bytes(body)).hexdigest()
+        if brief_sha != approval.get('brief_body_sha256', approval.get('brief_sha256')):
+            raise ExecutionError('V6_NATIVE_BRIEF_REQUIRED')
+        return dict(scope=self.native.route.scope, brief_sha256=brief_sha,
+                    owner_sha256=image_json_sha256(self.native.request['job']),
+                    prepared_sha256=hashlib.sha256(
+                        json_bytes(self.native.request['prepared'], 32768, sort_keys=True)).hexdigest(),
+                    request_id=self.request_id, reservation_id=self.reservation_id)
+
+    @asynccontextmanager
+    async def open_brief_worker(self, binding):
+        await self.verify_source(binding)
+        if not await self.gate.allow_execution(datetime.now(timezone.utc)):
+            raise ExecutionError('AUTO_WORKER_EXECUTION_WINDOW_CLOSED')
+        previous = self.native._require_image_approval
+        self.native._require_image_approval = False
+        try:
+            yield BoundExecutionUnit(binding, self.native.worker, binding, binding)
+        finally:
+            self.native._require_image_approval = previous
+
+    @asynccontextmanager
+    async def open_bound_worker(self, binding, permit):
+        self.native.approval()
+        await self.verify_source(binding)
+        now = datetime.now(timezone.utc)
+        if not permit.is_authorized(now) or not await self.gate.allow_execution(now):
+            raise ExecutionError('BINDING_PERMIT_REQUIRED')
+        yield BoundExecutionUnit(binding, self.native.worker, binding, permit.binding)
+
+
+_AUTO_PROFILE_FIELDS = {
+    'native_profile_file', 'execution_window', 'signals_root', 'open_signal_file',
+    'receipt_state_dir', 'permit_request_id', 'permit_reservation_id',
+}
+
+
 def create_runtime(environ=None):
-    """Approved CLI entrypoint; fails closed by default unless explicitly enabled."""
+    """Build the opt-in worker for one already registered, approved native binding."""
     source = os.environ if environ is None else environ
     if source.get(FEATURE_FLAG_ENV, '').strip().lower() != 'true':
         raise ExecutionError('AUTO_WORKER_DISABLED')
     profile_path = source.get(PROFILE_PATH_ENV, '').strip()
     if not profile_path:
         raise ExecutionError('AUTO_WORKER_PROFILE_REQUIRED')
-    return _DefaultDisabledAutoWorkerRuntime(profile_path)
+    profile = _private_object(profile_path, 32768)
+    if set(profile) != _AUTO_PROFILE_FIELDS:
+        raise ExecutionError('AUTO_WORKER_PROFILE_REJECTED')
+    try:
+        window = profile['execution_window']
+        if type(window) is not dict or set(window) != {
+                'approved', 'policy_id', 'valid_from', 'expires_at', 'max_steps'}:
+            raise ValueError()
+        policy_id = UUID(window['policy_id'])
+        gate = WindowedExecutionPolicyGate(
+            window['approved'], str(policy_id), datetime.fromisoformat(window['valid_from']),
+            datetime.fromisoformat(window['expires_at']), window['max_steps'])
+        request_id = UUID(profile['permit_request_id'])
+        reservation_id = UUID(profile['permit_reservation_id'])
+        signals_root = Path(_path(profile['signals_root']))
+        open_signal = Path(_path(profile['open_signal_file']))
+        ledger = FilePermitReceiptLedger(Path(_path(profile['receipt_state_dir'])))
+        native_path = _path(profile['native_profile_file'])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise ExecutionError('AUTO_WORKER_PROFILE_REJECTED') from None
 
+    @asynccontextmanager
+    async def open_runtime():
+        if not await gate.allow_execution(datetime.now(timezone.utc)):
+            raise ExecutionError('AUTO_WORKER_EXECUTION_WINDOW_CLOSED')
+        settings = load_source_reader_database(source)
+        async with AsyncExitStack() as resources:
+            native = await resources.enter_async_context(NativeRuntime(str(native_path)))
+            row = await native.repository.workflow_status(native.binding.job_id, native.binding.revision)
+            if row is None or _stdlib_binding(row) != native.binding:
+                raise ExecutionError('BINDING_SCOPE_MISMATCH')
+            prepared = json.loads(row['prepared_input'])
+            expected = {'_backend_llm_format': 'v6z6', 'request': native.request['prepared']}
+            if json_bytes(prepared, 32768, sort_keys=True) != json_bytes(expected, 32768, sort_keys=True):
+                raise ExecutionError('SOURCE_BINDING_REJECTED')
+            source_pool = await open_database(settings)
+            resources.push_async_callback(close_database, source_pool, settings.connect_timeout)
+            source_reader = JobSourceReader(SourceReaderDatabase(source_pool))
+            storage = await resources.enter_async_context(create_worker_read_storage())
+            worker = ScopedNativeWorker(native, source_reader, storage, request_id, reservation_id, gate)
+            await worker.verify_source(native.binding)
+            image = native.profile['image']
+            pins = ImageRuntimePins(image['http_sha256'], image['worker_sha256'], native.profile['intake_sha256'])
+            permit_provider = FileBindingPermitProvider(
+                signals_root=signals_root, open_signal_path=open_signal, runtime_pins=pins,
+                expected_policy_id=policy_id, facts_resolver=worker, receipt_ledger=ledger)
+            supervisor = BoundWorkerSupervisor(
+                selector=SQLRunnableBindingSelector(native.repository), permit_provider=permit_provider,
+                worker_factory=worker, brief_worker_factory=worker,
+                readyz_checker=V6ImageReadyzChecker(native.image, native.image_credentials, pins))
+            yield AutoWorkerRunner(supervisor, policy_gate=gate, config=AutoWorkerConfig(
+                enabled=True, max_steps_per_cycle=1, max_total_steps=gate.max_steps))
 
-class _DefaultDisabledAutoWorkerRuntime:
-    """Validates private profile boundaries while remaining fail-closed until live issuers are wired."""
-
-    def __init__(self, profile_path: str):
-        profile = _private_object(profile_path, 32768)
-        required = {
-            'executor_dsn_file',
-            'executor_ca_file',
-            'source_dsn_file',
-            'source_ca_file',
-            'current_dsn_file',
-            'current_ca_file',
-            'current_read_login',
-            'cost_dsn_file',
-            'cost_ca_file',
-            'policy_id',
-            'intake_manifest_file',
-            'signals_root',
-            'open_signal_file',
-            'receipt_state_dir',
-            'runtime_pins',
-            'llm',
-            'image',
-            'r2',
-            'limits',
-        }
-        if not required <= set(profile):
-            raise ExecutionError('AUTO_WORKER_PROFILE_REJECTED')
-        pins_obj = profile['runtime_pins']
-        if type(pins_obj) is not dict or set(pins_obj) != {'http_sha256', 'worker_sha256', 'intake_sha256'}:
-            raise ExecutionError('AUTO_WORKER_PROFILE_REJECTED')
-        self.runtime_pins = ImageRuntimePins(**pins_obj)
-        intake_bytes = _private_bytes(_path(profile['intake_manifest_file']), 32768)
-        check_image_intake_contracts(intake_bytes, self.runtime_pins.intake_sha256)
-        self.profile = profile
-
-    async def __aenter__(self):
-        # Live R2 per-object credential issuer & store->scope resolver must be explicitly supplied
-        # once Infra/Image deployment contracts are activated; never open shared DB or call models here.
-        raise ExecutionError('AUTO_WORKER_LIVE_FACTORY_NOT_ACTIVATED')
-
-    async def __aexit__(self, exc_type, exc, tb):
-        return False
+    return open_runtime()

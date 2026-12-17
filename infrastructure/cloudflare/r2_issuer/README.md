@@ -104,13 +104,16 @@ VM 배포 디렉터리의 `bash backend-vm.sh prepare`로 Backend 전용 환경 
 
 ### PR #115 런타임 연결
 
-`owner_source_storage.py`를 검토한 #115 Backend 이미지의 `/app/app/owner_source_storage.py`에
-포함하거나 해당 경로에 읽기 전용으로 마운트한다. 아래 환경 변수를 런타임에 공급한다.
+관리 API와 워커는 저장소 루트에서 `docker build -f backend/Dockerfile.v6z6 -t <tag> backend`로
+빌드한다. 이미지가 `/app/app/owner_source_storage.py`, 해시가 고정된 JPEG 검증 wheel,
+워커 실행 스크립트를 포함한다. 아래 환경 변수를 각 런타임에 공급한다.
 
 | 환경 변수 | 값 |
 | --- | --- |
+| `MANAGEMENT_DATABASE_URL` | 관리 API의 제한된 관리 계정 DSN |
+| `OWNER_SOURCE_DATABASE_URL` | 워커의 작업 범위 원본 조회 계정 DSN |
 | `OWNER_SOURCE_STORAGE_FACTORY` | 관리 API에 `app.owner_source_storage:create_management_storage` |
-| `OWNER_SOURCE_RESERVATION_SECONDS` | Backend와 합의한 업로드 예약 시간 |
+| `OWNER_SOURCE_RESERVATION_SECONDS` | Backend 리뷰에서 제안한 업로드 예약 시간 `600`초 |
 | `OWNER_SOURCE_ISSUER_ORIGIN` | `https://r2-issuer:8443` |
 | `OWNER_SOURCE_ISSUER_CA_CERT` | 마운트한 내부 발급기 CA의 경로 |
 | `OWNER_SOURCE_R2_ENDPOINT` | `https://<account_id>.r2.cloudflarestorage.com` |

@@ -77,3 +77,35 @@ DB에서 읽어 R2 키 8개를 계산한다. 첫 인증 GET 전에 내부 발급
 해당 키의 `PutObject`·`GetObject`를 허용하는 120초 세션을 받아 메모리에서
 재사용한다. 갱신할 때는 DB 범위를 다시 확인한다. 발급 실패나 키 불일치 시 R2
 접근이 중단되며 기존 저장 대조 절차로 같은 dispatch를 복구할 수 있다.
+
+
+## 관리 API와 자동 워커 컨테이너
+
+저장소 루트에서 `docker build -f backend/Dockerfile.v6z6 -t <tag> backend`로 두 런타임이
+사용할 이미지를 빌드한다. 관리 API 명령은
+`uvicorn app.owner_management_dev:create_app --factory --host 0.0.0.0 --port 8000`이다.
+원본 저장소 설정은 [내부 R2 발급기 안내](../../infrastructure/cloudflare/r2_issuer/README.md)를
+따른다. 기본 이미지 명령은 검증 패키지 점검을 실행한다.
+
+자동 워커는 사전에 등록한 v6z6 작업 한 건을 대상으로, 아래 명령과
+`QUOKKA_AUTO_WORKER_ENABLED=true` 및 `QUOKKA_AUTO_WORKER_PROFILE=<절대 경로>`를
+함께 사용한다.
+
+```text
+python -m scripts.run_ad_auto_worker --enable-auto-worker --factory app.services.auto_worker_v6z6:create_runtime
+```
+
+자동 워커 프로필은 실행 UID가 소유하는 `0600` 파일이다. 다음 값을 공급한다.
+
+| 필드 | 값 |
+| --- | --- |
+| `native_profile_file` | 위 계약을 따르는 단건 native 프로필의 절대 경로 |
+| `execution_window` | 승인 여부 `approved`, 승인 정책 UUID `policy_id`, UTC ISO 8601 문자열 `valid_from`·`expires_at`, 프로세스당 단계 상한 `max_steps` |
+| `signals_root`, `open_signal_file`, `receipt_state_dir` | 승인된 Image 신호 디렉터리, open 신호 파일, 중복 응답 검사 상태 디렉터리의 절대 경로 |
+| `permit_request_id`, `permit_reservation_id` | 사전 승인된 Image 요청 및 예약 UUID |
+
+워커 컨테이너에는 `OWNER_SOURCE_DATABASE_URL`에 별도 source-reader DSN을 설정하고,
+원본 발급기에는 조회 전용 Bearer를 사용한다. 기동 시 이미 등록된 리비전의 동결 입력과
+원본 JPEG를 대조한다. 실행 시에는 고정한 작업만 조회한다. Brief 이후 단계에는 기존
+Image 승인·permit·인증된 readyz 검사가 필요하다. 신규 작업 등록과 비용 예약은 별도로
+진행하고, 이 프로세스의 단계 상한은 등록 시 적용되는 DB 실행·비용 한도와 별개다.

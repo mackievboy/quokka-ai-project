@@ -1,4 +1,4 @@
-"""Runtime adapter for PR #115, mounted as a trusted Backend module."""
+"""Private R2 source-storage adapter for the management API and worker."""
 
 import asyncio
 from contextlib import asynccontextmanager
