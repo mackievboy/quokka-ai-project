@@ -15,14 +15,20 @@ import httpx
 import jwt
 
 PATH = "/internal/r2/publish-jpeg-get-url"
+STORE_PATH = "/internal/r2/publish-jpeg-store"
 BUCKET = "quokka-dev-sns-publish-jpegs"
 URL_TTL = 1800
+CREDENTIAL_TTL = 120
 PROOF_TTL = 60
 ISSUER = "quokka-backend-sns"
 AUDIENCE = "quokka-r2-publish-jpeg"
 IDENTITY_FIELDS = {"approval_id", "store_id", "asset_id", "sha256"}
 MAX_JPEG_BYTES = 8_000_000
 VERIFY_SECONDS = 10
+
+
+class StorageUnavailable(Exception):
+    """The object store did not confirm the requested operation."""
 
 
 class InvalidAsset(ValueError):
@@ -108,27 +114,58 @@ def presigned_get(settings, host, key, now):
     return f"https://{host}{path}?{query}&X-Amz-Signature={signature}"
 
 
-def _verification_headers(settings, host, path, now):
+def storage_headers(access_key_id, secret_access_key, host, path, now, *,
+                    method="GET", body=b"", session_token=None):
     stamp, day, scope = _timestamp(now)
-    digest = hashlib.sha256(b"").hexdigest()
+    digest = hashlib.sha256(body).hexdigest()
     headers = {"host": host, "x-amz-content-sha256": digest, "x-amz-date": stamp}
-    names = ";".join(headers)
-    canonical_headers = "".join(f"{name}:{value}\n" for name, value in headers.items())
-    canonical = "\n".join(("GET", path, "", canonical_headers, names, digest))
-    signature = _sign(settings.secret_access_key, day, scope, canonical, stamp)
-    headers["authorization"] = (f"AWS4-HMAC-SHA256 Credential={settings.access_key_id}/{scope}, "
+    if session_token is not None:
+        headers["x-amz-security-token"] = session_token
+    if method == "PUT":
+        headers.update({"content-type": "image/jpeg", "if-none-match": "*"})
+    names = ";".join(sorted(headers))
+    canonical_headers = "".join(f"{name}:{headers[name]}\n" for name in sorted(headers))
+    canonical = "\n".join((method, path, "", canonical_headers, names, digest))
+    signature = _sign(secret_access_key, day, scope, canonical, stamp)
+    headers["authorization"] = (f"AWS4-HMAC-SHA256 Credential={access_key_id}/{scope}, "
                                 f"SignedHeaders={names}, Signature={signature}")
     return {**headers, "accept-encoding": "identity"}
 
 
-async def verify_jpeg(client, settings, host, key, approved_digest, now):
+def check_upload(body, approved_digest):
+    if (not 4 <= len(body) <= MAX_JPEG_BYTES or not body.startswith(b"\xff\xd8")
+            or not body.endswith(b"\xff\xd9")
+            or not hmac.compare_digest(hashlib.sha256(body).hexdigest(), approved_digest)):
+        raise InvalidAsset()
+
+
+async def store_jpeg(client, host, key, body, approved_digest, write_credentials, read_credentials):
+    check_upload(body, approved_digest)
     path = f"/{BUCKET}/{key}"
+    async with asyncio.timeout(VERIFY_SECONDS):
+        async with client.stream(
+            "PUT", f"https://{host}{path}", content=body,
+            headers=storage_headers(write_credentials["access_key_id"], write_credentials["secret_access_key"],
+                                    host, path, now_utc(), method="PUT", body=body,
+                                    session_token=write_credentials["session_token"]),
+        ) as response:
+            # An existing locked key can return 409 before R2 evaluates If-None-Match.
+            # An existing key is accepted only after the same full-byte check as a new upload.
+            if response.status_code not in (200, 201, 204, 409, 412):
+                raise StorageUnavailable()
+    await verify_jpeg(client, host, key, approved_digest, now_utc(), read_credentials)
+
+
+async def verify_jpeg(client, host, key, approved_digest, now, credentials):
+    path = f"/{BUCKET}/{key}"
+    headers = storage_headers(credentials["access_key_id"], credentials["secret_access_key"],
+                              host, path, now, session_token=credentials["session_token"])
     digest = hashlib.sha256()
     size = 0
     start = end = b""
     async with asyncio.timeout(VERIFY_SECONDS):
         async with client.stream(
-            "GET", f"https://{host}{path}", headers=_verification_headers(settings, host, path, now)
+            "GET", f"https://{host}{path}", headers=headers
         ) as response:
             if response.status_code == 404:
                 raise InvalidAsset()

@@ -1,4 +1,4 @@
-"""Internal issuer for development R2 thumbnails, ad job results and owner originals."""
+"""Internal issuer for development R2 thumbnails, ad results, originals and publication JPEGs."""
 
 import base64
 import hashlib
@@ -50,11 +50,15 @@ SOURCE_SETTINGS = (
     "R2_OWNER_SOURCE_ISSUER_UPLOAD_BEARER",
     "R2_OWNER_SOURCE_ISSUER_READ_BEARER",
 )
+PUBLISH_WRITE_SETTINGS = ("R2_PUBLISH_JPEG_WRITE_ACCESS_KEY_ID", "R2_PUBLISH_JPEG_WRITE_SECRET_ACCESS_KEY",
+                          "R2_PUBLISH_JPEG_UPLOAD_BEARER")
 ERRORS = {
     400: ("INVALID_CREDENTIAL_REQUEST", "The credential request is invalid."),
     401: ("SERVICE_AUTHENTICATION_FAILED", "Service authentication failed."),
     403: ("CREDENTIAL_SCOPE_FORBIDDEN", "The requested credential scope is unavailable."),
     409: ("PUBLISH_JPEG_MISMATCH", "The approved publication JPEG could not be verified."),
+    413: ("PUBLISH_JPEG_TOO_LARGE", "The publication JPEG exceeds the size limit."),
+    415: ("PUBLISH_JPEG_CONTENT_TYPE", "An identity-encoded image/jpeg body is required."),
     503: ("CREDENTIAL_ISSUANCE_UNAVAILABLE", "Credential issuance is temporarily unavailable."),
 }
 
@@ -246,7 +250,8 @@ def _issue_read_credentials(settings: IssuerSettings, object_key: str) -> dict[s
 def create_app(settings: IssuerSettings | None = None, *, job_settings: IssuerSettings | None = None,
                source_settings: SourceIssuerSettings | None = None,
                publish_settings: publish_jpeg.PublishSettings | None = None,
-               publish_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
+               publish_transport: httpx.AsyncBaseTransport | None = None,
+               publish_write_settings: IssuerSettings | None = None) -> FastAPI:
     """Mount the issuer without exposing schema or interactive documentation routes."""
     config = settings if settings is not None else IssuerSettings.from_environment()
     job = _job_settings(config) if settings is None and job_settings is None else job_settings
@@ -279,6 +284,18 @@ def create_app(settings: IssuerSettings | None = None, *, job_settings: IssuerSe
         }
         if publication.secrets & other_credentials:
             raise RuntimeError("R2 publish JPEG credentials must be separate.")
+
+    writer = publish_write_settings
+    if settings is None and writer is None and any(name in os.environ for name in PUBLISH_WRITE_SETTINGS):
+        writer = IssuerSettings(config.account_id, *(os.environ.get(name, "") for name in PUBLISH_WRITE_SETTINGS))
+    if writer is not None:
+        writer_secrets = {writer.parent_access_key_id, writer.parent_secret_access_key, writer.service_bearer}
+        if (publication is None or writer.account_id != config.account_id or len(writer_secrets) != 3
+                or writer_secrets & (publication.secrets | other_credentials)
+                or re.fullmatch(r"[A-Za-z0-9_+/=-]{1,128}", writer.parent_access_key_id) is None
+                or re.fullmatch(r"[!-~]{32,128}", writer.parent_secret_access_key) is None
+                or re.fullmatch(r"[A-Za-z0-9._~+/=-]{32,128}", writer.service_bearer) is None):
+            raise RuntimeError("Missing, reused or invalid R2 publish JPEG write settings.")
 
     @asynccontextmanager
     async def lifespan(app):
@@ -375,6 +392,9 @@ def create_app(settings: IssuerSettings | None = None, *, job_settings: IssuerSe
             return await issue_source(request, upload=False)
 
     if publication is not None:
+        reader = IssuerSettings(config.account_id, publication.access_key_id,
+                                publication.secret_access_key, publication.approval_secret)
+
         @app.post(publish_jpeg.PATH)
         async def issue_publish_jpeg(request: Request) -> JSONResponse:
             try:
@@ -392,8 +412,9 @@ def create_app(settings: IssuerSettings | None = None, *, job_settings: IssuerSe
             if client is None:
                 return _error(503)
             try:
+                get = _sign_credentials(reader, publish_jpeg.BUCKET, ["GetObject"], [key], publish_jpeg.CREDENTIAL_TTL)
                 await publish_jpeg.verify_jpeg(
-                    client, publication, config.r2_host, key, payload["sha256"], publish_jpeg.now_utc(),
+                    client, config.r2_host, key, payload["sha256"], publish_jpeg.now_utc(), get,
                 )
                 issued_at = publish_jpeg.now_utc()
                 if issued_at.timestamp() >= claims["exp"]:
@@ -404,5 +425,52 @@ def create_app(settings: IssuerSettings | None = None, *, job_settings: IssuerSe
             except Exception:
                 return _error(503)
             return JSONResponse(result)
+
+
+    if writer is not None:
+        @app.post(publish_jpeg.STORE_PATH)
+        async def save_publish_jpeg(request: Request) -> JSONResponse:
+            if not _authenticated(request, writer.service_bearer):
+                return _error(401)
+            proof = request.headers.getlist("x-publish-approval")
+            if len(proof) != 1:
+                return _error(401)
+            try:
+                claims = publish_jpeg.approval_claims(proof[0], publication.approval_secret)
+                payload = {name: claims[name] for name in publish_jpeg.IDENTITY_FIELDS}
+                key = publish_jpeg.asset_key(payload)
+            except (jwt.InvalidTokenError, ValueError, TypeError, OverflowError):
+                return _error(401)
+            if request.scope["query_string"]:
+                return _error(400)
+            if (request.headers.get("content-type") != "image/jpeg"
+                    or request.headers.get("content-encoding", "identity") != "identity"):
+                return _error(415)
+            body = bytearray()
+            try:
+                async for chunk in request.stream():
+                    if len(body) + len(chunk) > publish_jpeg.MAX_JPEG_BYTES:
+                        return _error(413)
+                    body.extend(chunk)
+            except ClientDisconnect:
+                return _error(400)
+            try:
+                content = bytes(body)
+                publish_jpeg.check_upload(content, payload["sha256"])
+                if time.time() >= claims["exp"]:
+                    return _error(401)
+                client = getattr(app.state, "publish_client", None)
+                if client is None:
+                    return _error(503)
+                put = _sign_credentials(writer, publish_jpeg.BUCKET, ["PutObject"], [key], publish_jpeg.CREDENTIAL_TTL)
+                get = _sign_credentials(reader, publish_jpeg.BUCKET, ["GetObject"], [key], publish_jpeg.CREDENTIAL_TTL)
+                await publish_jpeg.store_jpeg(client, config.r2_host, key, content, payload["sha256"], put, get)
+                if time.time() >= claims["exp"]:
+                    return _error(401)
+            except publish_jpeg.InvalidAsset:
+                return _error(409)
+            except (httpx.HTTPError, TimeoutError, publish_jpeg.StorageUnavailable):
+                return _error(503)
+            return JSONResponse({**payload, "object_key": key})
 
     return app

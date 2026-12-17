@@ -126,7 +126,7 @@ VM 배포 디렉터리의 `bash backend-vm.sh prepare`로 Backend 전용 환경 
 활성화 전 테스트 객체로 조건부 PUT과 GET을 확인하고, 다른 키·삭제·목록·조회 전용
 자격증명의 쓰기·만료 자격증명이 R2에서 거절되는지 확인한다.
 
-## SNS 게시용 JPEG 서명 GET URL
+## SNS 게시용 JPEG 저장과 서명 GET URL
 
 Backend는 게시 준비 직전에 `POST https://r2-issuer:8443/internal/r2/publish-jpeg-get-url`을
 호출한다. 기존 내부 발급기 CA로 HTTPS 호스트명을 검증한다. 호출마다 현재 게시 권한과
@@ -140,6 +140,9 @@ Backend는 게시 준비 직전에 `POST https://r2-issuer:8443/internal/r2/publ
 | `R2_PUBLISH_JPEG_ACCESS_KEY_ID` | `quokka-dev-sns-publish-jpegs`에 한정한 Object Read 토큰의 S3 Access Key ID |
 | `R2_PUBLISH_JPEG_SECRET_ACCESS_KEY` | 같은 토큰의 S3 Secret Access Key. 발급기에만 주입 |
 | `R2_PUBLISH_JPEG_APPROVAL_SECRET` | Backend와 발급기에만 주입하는 별도의 HS256 키. 32바이트 이상의 무작위 문자열 |
+| `R2_PUBLISH_JPEG_WRITE_ACCESS_KEY_ID` | 게시 버킷에만 한정한 별도 Object Read & Write 토큰의 S3 Access Key ID |
+| `R2_PUBLISH_JPEG_WRITE_SECRET_ACCESS_KEY` | 같은 쓰기 토큰의 S3 Secret Access Key. 발급기에만 주입 |
+| `R2_PUBLISH_JPEG_UPLOAD_BEARER` | 게시 JPEG 생산자와 내부 발급기에만 주입하는 별도의 Bearer |
 
 ### Backend 인증과 요청
 
@@ -184,6 +187,42 @@ result = response.json()
 ### 응답과 저장소 계약
 
 발급기는 본문과 JWT의 승인 ID·매장 ID·JPEG 자산 ID·SHA-256이 일치하는지 확인한다.
+### 저장 요청
+
+생산자는 승인된 JPEG 바이트를 `POST https://r2-issuer:8443/internal/r2/publish-jpeg-store`에
+전송한다. `Authorization: Bearer <R2_PUBLISH_JPEG_UPLOAD_BEARER>`,
+`X-Publish-Approval: <승인 JWT>`, `Content-Type: image/jpeg`를 지정한다.
+본문은 8,000,000바이트 이하의 JPEG 원본 바이트이며 URL·버킷·키를 요청에서 지정할 수 없다.
+저장 키와 기대 SHA-256은 승인 JWT로 확정한다.
+
+발급기는 대상 키에만 적용되는 `PutObject` 세션을 쓰기 토큰으로, `GetObject` 세션을
+읽기 토큰으로 각각 발급한다. 두 세션은 120초 후 만료되며 발급기 내부에서만 사용한다.
+`If-None-Match: *`를 포함해 PUT에 서명하고, 인증 GET으로 MIME·길이·바이트 SHA-256을
+대조한다. 이미 존재하는 동일 키의 `412` 또는 Bucket Lock의 `409`에서도 일치하는 바이트를
+읽은 경우에만 저장 성공으로 응답한다. URL 발급 직전에도 별도의 단일 키 읽기 세션으로 재검증한다.
+
+성공 응답은 `200`과 `approval_id`, `store_id`, `asset_id`, `sha256`, `object_key`다.
+미인증·만료는 `401`, 크기 초과는 `413`, MIME이나 인코딩 불일치는 `415`, 누락 또는
+바이트 불일치는 `409`, R2 호출 실패는 `503`이다. 30분 다운로드 URL은 기존
+`/internal/r2/publish-jpeg-get-url`에 승인 proof를 제출해 별도로 받는다.
+
+### 게시 객체 교체 방지
+
+대상 버킷 `quokka-dev-sns-publish-jpegs`는 비공개로 운영한다. 게시를 활성화하기 전에
+Bucket Lock이 게시 키의 수명 동안 적용되는지 확인한다. 기간제 잠금을 쓸 때는 URL을
+다시 발급하는 시점에도 남은 잠금 기간이 서명 만료를 포함해야 한다. 잠금 상태는
+서명 GET URL의 HTTP 메서드 제한과 별도로 검증한다.
+
+비공개 `quokka-dev-sns-publish-jpegs-test`에서는 합성 매장 접두사에 1일 Bucket Lock을
+설정해 확인했다. 잠금 밖 대조 객체는 조건 없는 PUT 및 DELETE를 허용했다. 보호된
+합성 JPEG에 대해서는 유효한 PUT 전용 세션과 상위 테스트 키의 조건 없는 PUT, 상위
+테스트 키의 DELETE가 모두 `409 ObjectLockedByBucketPolicy`로 거절됐다. 같은
+30분 서명 GET URL은 변경 시도 후에도 `200`을 반환했고 SHA-256이 유지됐다.
+PUT/GET 전용 세션의 반대 작업, DELETE 및 다른 키 접근은 `403`으로 거절됐다.
+검증용 상위 키는 폐기했으며 수정 방지용 합성 객체는 테스트 접두사에만 남겼다.
+
+### 서명 GET URL 응답
+
 저장 키는 `stores/{store_id}/publish-jpegs/{asset_id}/{sha256}.jpg`로 고정한다.
 호출자가 외부 URL, 버킷, 객체 키, HTTP 메서드 또는 만료시간을 지정할 수 없다.
 발급기는 서명된 내부 GET으로 객체의 MIME, 크기(최대 8,000,000바이트), JPEG 시작·끝
