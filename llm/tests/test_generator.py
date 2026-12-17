@@ -12,7 +12,9 @@ import traceback
 import httpx2
 import pytest
 
-from app.generators.ad_copy import AdGenerationError, OpenAIAdClient, generate_ad, render_prompts
+from app.generators.ad_copy import AdGenerationError, OpenAIAdClient, OpenAIStructuredClient, generate_ad, render_prompts
+from app.generators.post import generate_post
+from tests.post_samples import GOOD_CAPTION, POST_REQUEST, draft_text, edit_text, judge_text, score
 from app.schemas import AdContent
 from tests.fakes import SAMPLE_AD_CONTENT, FakeAdClient
 from tests.helpers import REQUEST
@@ -54,6 +56,53 @@ def fake_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def client_with(handler) -> OpenAIAdClient:
     return OpenAIAdClient(http_client=httpx2.Client(transport=httpx2.MockTransport(handler)))
+
+
+@pytest.mark.parametrize("stage,status,output,kind,reason", [
+    ("generate", 429, None, "api_error", "http_429"),
+    ("generate", 200, draft_text(candidates=[]), "invalid_output", "no_candidates"),
+    ("edit", 200, None, "incomplete", "max_output_tokens"),
+    ("judge", 200, SECRET, "invalid_output", "schema"),
+    ("judge", 200, judge_text([score("A"), score("A")]), "invalid_output", "no_unique_scores"),
+])
+def test_post_failure_trace(fake_env, caplog, stage, status, output, kind, reason):
+    step = ["generate", "edit", "judge"].index(stage)
+    before = [draft_text([GOOD_CAPTION]), edit_text({})][:step]
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if before:
+            text = before.pop(0)
+            return httpx2.Response(200, json=response_json(content=[
+                {"type": "output_text", "text": text, "annotations": []}]))
+        if status == 429:
+            body = {"error": {"message": SECRET}}
+        elif output is None:
+            body = response_json("incomplete", incomplete={"reason": "max_output_tokens"})
+        else:
+            body = response_json(content=[{"type": "output_text", "text": output, "annotations": []}])
+        return httpx2.Response(status, json=body, headers={"x-request-id": "req_fake123"})
+
+    with httpx2.Client(transport=httpx2.MockTransport(handler)) as http:
+        with pytest.raises(AdGenerationError) as caught:
+            generate_post(POST_REQUEST, OpenAIStructuredClient(http_client=http))
+    assert caught.value.kind == kind
+    assert len(calls) == step + 1
+    assert caplog.messages == [
+        f"post_failed stage={stage} kind={kind} reason={reason} request_id=req_fake123"]
+    assert SECRET not in caplog.text and GOOD_CAPTION not in caplog.text
+
+
+def test_post_trace_rejects_untrusted_metadata(fake_env, caplog):
+    def handler(request):
+        body = response_json("incomplete", incomplete={"reason": "private_value"})
+        return httpx2.Response(200, json=body, headers={"x-request-id": "Bearer " + SECRET})
+
+    with httpx2.Client(transport=httpx2.MockTransport(handler)) as http:
+        with pytest.raises(AdGenerationError):
+            generate_post(POST_REQUEST, OpenAIStructuredClient(http_client=http))
+    assert caplog.messages == ["post_failed stage=generate kind=incomplete reason=unknown request_id=-"]
 
 
 def reply(status: int = 200, body: dict | None = None):

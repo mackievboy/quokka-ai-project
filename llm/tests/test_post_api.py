@@ -82,11 +82,13 @@ def test_잘못된_이미지는_400이고_생성하지_않음():
     assert POST_DATA["image"]["data"] not in response.text  # 입력값을 되돌려 보내지 않음
 
 
-def test_깨진_생성_결과는_503():
+def test_깨진_생성_결과는_503(caplog):
     use(FakeStructuredClient("{not json"))
     response = api.post("/post", json=POST_DATA)
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+    assert caplog.messages == ["post_failed stage=generate kind=invalid_output reason=schema request_id=-"]
+    assert "request_id" not in response.text and "stage" not in response.text
 
 
 def test_키가_없으면_500():
