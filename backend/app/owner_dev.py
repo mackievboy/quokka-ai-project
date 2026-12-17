@@ -1,6 +1,8 @@
 """Explicit candidate owner factory; no default activation or import-time I/O."""
 import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
+from datetime import datetime
+import os
 
 from app.main import create_app as assemble
 from app.core.config import ConfigurationError,load_jwt_settings,load_log_level
@@ -31,7 +33,18 @@ def create_app():
                         async with connection.transaction(readonly=True):
                             await audit_owner_connection(connection)
                     verifier=await resources.enter_async_context(jwt_verifier(load_jwt_settings(env_file=None)))
-                app.state.owner_runtime=OwnerRuntime(verifier,OwnerRepository(OwnerDatabase(pool)))
+                handoff_dir = os.environ.get("QUOKKA_IMAGE_MOCK_ADMISSIONS_DIR")
+                handoff_store = os.environ.get("QUOKKA_IMAGE_MOCK_STORE_ID")
+                handoff_until = os.environ.get("QUOKKA_IMAGE_MOCK_UNTIL")
+                mock_handoff = None
+                if handoff_dir or handoff_store or handoff_until:
+                    if not (handoff_dir and handoff_store and handoff_until):
+                        raise ConfigurationError("Synthetic Image handoff requires a directory, store and expiry.")
+                    from app.services.mock_image_handoff import MockImageHandoff
+                    mock_handoff = MockImageHandoff(handoff_dir, handoff_store,
+                                                     until=datetime.fromisoformat(handoff_until))
+                app.state.owner_runtime=OwnerRuntime(verifier,OwnerRepository(OwnerDatabase(pool)),
+                                                     mock_image_handoff=mock_handoff)
                 yield
             finally:
                 app.state.owner_runtime=None

@@ -1,4 +1,6 @@
 """Opt-in owner admission/status APIs; no generation or state-write endpoint."""
+import asyncio
+
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBearer
@@ -7,7 +9,7 @@ from app.api.owner_common import OwnerRoute, authorized, query, integer, path_id
 from app.api.stores import create_owner_stores_router
 from app.schemas.ad_jobs import (JobCreate,AdmissionResponse,JobResponse,EventPage,
                                  OwnerErrorResponse,idempotency_key)
-from app.security.store_access import OwnerError
+from app.security.store_access import OwnerError, OwnerUnavailable
 
 PATH='/owner/stores/{store_id}/ad-jobs'
 RESPONSES={status:{'model':OwnerErrorResponse} for status in (400,401,404,409,413,422,500,503)}
@@ -34,6 +36,13 @@ def create_owner_router(runtime):
                 raise OwnerError('VALIDATION_ERROR',('idempotency_key',)) from None
             values=await job_input(request)
             job,replayed=await current.repository.submit(actor,store_id,key,values)
+            if current.mock_image_handoff is not None:
+                try:
+                    await asyncio.to_thread(current.mock_image_handoff.publish, job)
+                except (OSError, ValueError):
+                    # Admission has already committed. The same idempotency key
+                    # retries the handoff for the same accepted job.
+                    raise OwnerUnavailable() from None
             return JSONResponse(status_code=200 if replayed else 202,
                 content=AdmissionResponse(item=job,replayed=replayed).model_dump(mode='json'),
                 headers={'Cache-Control':'no-store'})
