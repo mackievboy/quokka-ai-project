@@ -24,7 +24,7 @@ import logging
 import math
 import re
 import signal
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import UUID
 
 from app.services.ad_auto_coordinator import AdmissionCoordinator, CoordinatorTickResult
@@ -32,6 +32,8 @@ from app.services.ad_execution import EnginePin, ExecutionError, RevisionBinding
 
 LOGGER = logging.getLogger(__name__)
 _SAFE_LABEL_RE = re.compile(r'^[A-Za-z0-9._:-]{1,128}$')
+_SCOPE_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,31}$')
+StageKind = Literal['brief', 'image', 'channel', 'post']
 
 
 class StepWorker(Protocol):
@@ -117,6 +119,23 @@ class BindingPermit:
     expires_at: datetime
     max_executions: int = 1
     used_executions: int = 1
+    scope: str | None = None
+    http_runtime_sha256: str | None = None
+    worker_runtime_sha256: str | None = None
+    intake_runtime_sha256: str | None = None
+    brief_sha256: str | None = None
+    owner_sha256: str | None = None
+    request_id: UUID | None = None
+    policy_id: UUID | None = None
+    reservation_id: UUID | None = None
+    reserved_millicredits: int | None = None
+    intake_approval_sha256: str | None = None
+    job_permit_sha256: str | None = None
+    issue_result_sha256: str | None = None
+    open_nonce: str | None = None
+    submit_until: datetime | None = None
+    allow_purchased_credits: bool = True
+    image_revision: int = 1
 
     def __post_init__(self):
         if type(self.binding) is not RevisionBinding:
@@ -126,10 +145,11 @@ class BindingPermit:
             if not isinstance(identifier, UUID):
                 raise ExecutionError('BINDING_PERMIT_MISMATCH')
         positive(self.revision, 2147483647)
+        positive(self.image_revision, 2147483647)
         digest(self.source_sha256)
         if type(self.engine) is not EnginePin:
             raise ExecutionError('BINDING_PERMIT_MISMATCH')
-        if type(self.approved) is not bool:
+        if type(self.approved) is not bool or type(self.allow_purchased_credits) is not bool:
             raise ExecutionError('INVALID_EXECUTION_POLICY')
         _require_safe_label(self.image_permit_ref, 'INVALID_EXECUTION_POLICY')
         _require_safe_label(self.cost_reservation_ref, 'INVALID_EXECUTION_POLICY')
@@ -140,6 +160,32 @@ class BindingPermit:
         positive(self.max_executions, 1_000_000)
         if type(self.used_executions) is not int or self.used_executions < 0:
             raise ExecutionError('INVALID_EXECUTION_POLICY')
+        if self.scope is not None and (type(self.scope) is not str or _SCOPE_RE.fullmatch(self.scope) is None):
+            raise ExecutionError('BINDING_PERMIT_MISMATCH')
+        for sha_field in (
+            self.http_runtime_sha256,
+            self.worker_runtime_sha256,
+            self.intake_runtime_sha256,
+            self.brief_sha256,
+            self.owner_sha256,
+            self.intake_approval_sha256,
+            self.job_permit_sha256,
+            self.issue_result_sha256,
+        ):
+            if sha_field is not None:
+                digest(sha_field)
+        for opt_id in (self.request_id, self.policy_id, self.reservation_id):
+            if opt_id is not None and not isinstance(opt_id, UUID):
+                raise ExecutionError('INVALID_EXECUTION_POLICY')
+        if self.reserved_millicredits is not None and (
+            type(self.reserved_millicredits) is not int
+            or not 1 <= self.reserved_millicredits <= 9_007_199_254_740_991
+        ):
+            raise ExecutionError('INVALID_EXECUTION_POLICY')
+        if self.open_nonce is not None:
+            _require_safe_label(self.open_nonce, 'INVALID_EXECUTION_POLICY')
+        if self.submit_until is not None:
+            _require_aware_utc(self.submit_until, 'INVALID_EXECUTION_POLICY')
 
     def matches_binding(self, expected: RevisionBinding) -> bool:
         if type(expected) is not RevisionBinding:
@@ -150,19 +196,35 @@ class BindingPermit:
             and self.job_id == expected.job_id
             and self.revision == expected.revision
             and self.image_job_id == expected.image_job_id
+            and self.image_revision == expected.image_revision
             and self.source_sha256 == expected.source_sha256
             and self.engine == expected.engine
         )
 
     def is_authorized(self, now: datetime) -> bool:
         current = _require_aware_utc(now, 'INVALID_EXECUTION_POLICY')
+        if self.submit_until is not None and current >= _require_aware_utc(self.submit_until, 'INVALID_EXECUTION_POLICY'):
+            return False
         return (
             self.approved is True
+            and self.allow_purchased_credits is True
             and _require_aware_utc(self.valid_from, 'INVALID_EXECUTION_POLICY')
             <= current
             < _require_aware_utc(self.expires_at, 'INVALID_EXECUTION_POLICY')
             and self.used_executions <= self.max_executions
         )
+
+
+@dataclass(frozen=True, repr=False)
+class RunnableBindingCandidate:
+    """Runnable binding with its current workflow stage kind (brief vs image/channel/post)."""
+
+    binding: RevisionBinding
+    stage_kind: StageKind
+
+    def __post_init__(self):
+        if type(self.binding) is not RevisionBinding or self.stage_kind not in ('brief', 'image', 'channel', 'post'):
+            raise ExecutionError('BINDING_SCOPE_MISMATCH')
 
 
 @dataclass(frozen=True, repr=False)
@@ -190,15 +252,33 @@ class BoundExecutionUnit:
 
 
 class BindingSelector(Protocol):
-    """Lists runnable RevisionBindings without claiming a DB stage lease."""
+    """Lists runnable RevisionBindings (or stage-tagged candidates) without claiming a DB stage lease."""
 
-    async def select_runnable_bindings(self, limit: int) -> Sequence[RevisionBinding]: ...
+    async def select_runnable_bindings(
+        self, limit: int
+    ) -> Sequence[RevisionBinding | RunnableBindingCandidate]: ...
 
 
 class BindingPermitProvider(Protocol):
     """Loads per-binding approval, Image permit, window, and cost reservation."""
 
     async def get_permit(self, binding: RevisionBinding, now: datetime) -> BindingPermit | None: ...
+
+
+class BriefWorkerFactory(Protocol):
+    """Assembles a brief-only binding-scoped ExecutionWorker before Image permit issuance."""
+
+    def open_brief_worker(
+        self, binding: RevisionBinding
+    ) -> AbstractAsyncContextManager[BoundExecutionUnit]: ...
+
+
+class ImageReadyzChecker(Protocol):
+    """Verifies authenticated Image /readyz (HTTP runtime SHA + admission state) before DB claim."""
+
+    async def check_ready(
+        self, binding: RevisionBinding, permit: BindingPermit, *, stage_kind: StageKind, now: datetime
+    ) -> bool: ...
 
 
 class BoundWorkerFactory(Protocol):
@@ -233,10 +313,15 @@ class DisabledBoundWorkerFactory:
 
 
 class BoundWorkerSupervisor:
-    """Selects a runnable binding, verifies its permit, and runs one bound worker step.
+    """Selects a runnable binding, verifies its permit/readiness, and runs one bound worker step.
 
-    Never assumes one generic ExecutionWorker runs arbitrary jobs: each step opens
-    a binding-scoped worker bound strictly to `target_binding == binding`.
+    Two-stage permit boundary:
+    - `brief` stage (when `brief_worker_factory` is supplied and candidate is tagged `'brief'`):
+      runs `worker.run_brief_once()` BEFORE Image permit issuance (never claims image/channel/post).
+    - `image` / `channel` / `post` stages:
+      require verified `BindingPermit` (issue-result, intake-approval, job-permit, open.json,
+      separate HTTP/Worker/Intake runtime SHAs, duplicate-response guard) AND optional
+      `readyz_checker` verification BEFORE assembling the worker or claiming any DB stage.
     """
 
     def __init__(
@@ -245,6 +330,8 @@ class BoundWorkerSupervisor:
         selector: BindingSelector | None = None,
         permit_provider: BindingPermitProvider | None = None,
         worker_factory: BoundWorkerFactory | None = None,
+        brief_worker_factory: BriefWorkerFactory | None = None,
+        readyz_checker: ImageReadyzChecker | None = None,
         max_candidates_per_step: int = 4,
         clock: Callable[[], datetime] | None = None,
     ):
@@ -252,10 +339,13 @@ class BoundWorkerSupervisor:
         self.selector = selector or DisabledBindingSelector()
         self.permit_provider = permit_provider or DisabledBindingPermitProvider()
         self.worker_factory = worker_factory or DisabledBoundWorkerFactory()
+        self.brief_worker_factory = brief_worker_factory
+        self.readyz_checker = readyz_checker
         self.max_candidates_per_step = max_candidates_per_step
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.permit_denials = 0
         self.scope_rejections = 0
+        self.readyz_denials = 0
 
     def _validate_permit(self, binding: RevisionBinding, permit: BindingPermit | None, now: datetime) -> bool:
         if permit is None:
@@ -269,8 +359,38 @@ class BoundWorkerSupervisor:
             return False
         return True
 
-    async def run_once_for(self, binding: RevisionBinding) -> bool:
-        """Verify permit strictly for one binding, assemble its bound worker, and run 1 step."""
+    async def _check_readyz(
+        self, binding: RevisionBinding, permit: BindingPermit, *, stage_kind: StageKind, now: datetime
+    ) -> bool:
+        if self.readyz_checker is None:
+            return True
+        ready = await self.readyz_checker.check_ready(
+            binding, permit, stage_kind=stage_kind, now=now
+        )
+        if ready is not True:
+            self.readyz_denials += 1
+            return False
+        return True
+
+    async def run_brief_once_for(self, binding: RevisionBinding) -> bool:
+        """Execute at most one brief-only step before Image permit issuance."""
+        if type(binding) is not RevisionBinding:
+            raise ExecutionError('INVALID_EXECUTION_INPUT')
+        if self.brief_worker_factory is None:
+            raise ExecutionError('BOUND_WORKER_FACTORY_DISABLED')
+        async with self.brief_worker_factory.open_brief_worker(binding) as unit:
+            if type(unit) is not BoundExecutionUnit:
+                self.scope_rejections += 1
+                raise ExecutionError('BINDING_SCOPE_MISMATCH')
+            unit.verify_scope(binding)
+            run_brief = getattr(unit.worker, 'run_brief_once', None)
+            if not callable(run_brief):
+                self.scope_rejections += 1
+                raise ExecutionError('BINDING_SCOPE_MISMATCH')
+            return bool(await run_brief())
+
+    async def run_once_for(self, binding: RevisionBinding, *, stage_kind: StageKind = 'image') -> bool:
+        """Verify permit + readyz strictly for one binding, assemble its bound worker, and run 1 step."""
         if type(binding) is not RevisionBinding:
             raise ExecutionError('INVALID_EXECUTION_INPUT')
         now = _require_aware_utc(self.clock(), 'INVALID_EXECUTION_POLICY')
@@ -278,6 +398,8 @@ class BoundWorkerSupervisor:
         if not self._validate_permit(binding, permit, now):
             raise ExecutionError('BINDING_PERMIT_REQUIRED')
         assert permit is not None
+        if not await self._check_readyz(binding, permit, stage_kind=stage_kind, now=now):
+            raise ExecutionError('IMAGE_NOT_READY')
         async with self.worker_factory.open_bound_worker(binding, permit) as unit:
             if type(unit) is not BoundExecutionUnit:
                 self.scope_rejections += 1
@@ -286,15 +408,27 @@ class BoundWorkerSupervisor:
             return bool(await unit.worker.run_once())
 
     async def run_once(self) -> bool:
-        """Select runnable bindings, skip unauthorized ones without claiming DB, run 1 step."""
+        """Select runnable bindings, run brief pre-permit or image/channel/post post-permit."""
         now = _require_aware_utc(self.clock(), 'INVALID_EXECUTION_POLICY')
-        bindings = tuple(await self.selector.select_runnable_bindings(self.max_candidates_per_step))[
+        candidates = tuple(await self.selector.select_runnable_bindings(self.max_candidates_per_step))[
             : self.max_candidates_per_step
         ]
-        for binding in bindings:
-            if type(binding) is not RevisionBinding:
+        for entry in candidates:
+            if type(entry) is RunnableBindingCandidate:
+                binding = entry.binding
+                stage_kind: StageKind = entry.stage_kind
+            elif type(entry) is RevisionBinding:
+                binding = entry
+                stage_kind = 'image'
+            else:
                 self.scope_rejections += 1
                 raise ExecutionError('BINDING_SCOPE_MISMATCH')
+
+            if stage_kind == 'brief' and self.brief_worker_factory is not None:
+                if await self.run_brief_once_for(binding):
+                    return True
+                continue
+
             permit = await self.permit_provider.get_permit(binding, now)
             if not self._validate_permit(binding, permit, now):
                 LOGGER.info(
@@ -304,6 +438,14 @@ class BoundWorkerSupervisor:
                 )
                 continue
             assert permit is not None
+            if not await self._check_readyz(binding, permit, stage_kind=stage_kind, now=now):
+                LOGGER.info(
+                    'Bound-worker supervisor skipped non-ready binding: job_id=%s revision=%s stage=%s',
+                    binding.job_id,
+                    binding.revision,
+                    stage_kind,
+                )
+                continue
             async with self.worker_factory.open_bound_worker(binding, permit) as unit:
                 if type(unit) is not BoundExecutionUnit:
                     self.scope_rejections += 1
