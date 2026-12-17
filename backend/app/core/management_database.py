@@ -39,7 +39,7 @@ SOURCE_SELECT = {
     'stores': columns('id deleted_at'),
     'store_memberships': columns('store_id user_id revoked_at'),
     'ad_jobs': columns('id store_id created_by'),
-    'owner_ad_job_sources': SELECT['owner_ad_job_sources'],
+    'owner_ad_job_sources': columns('job_id store_id source_asset_id store_intro featured_description'),
     'owner_source_assets': columns('id store_id object_key content_type byte_length sha256 width height stored_at revoked_at state')}
 
 
@@ -151,3 +151,20 @@ class SourceReaderDatabase(ManagementDatabase):
     management = False
     requires_actor = False
     audit = staticmethod(audit_source_reader)
+
+    @asynccontextmanager
+    async def transaction(self, *, store_id, job_id):
+        if not isinstance(store_id, UUID) or not isinstance(job_id, UUID):
+            raise OwnerUnavailable()
+        try:
+            async with asyncio.timeout(self.timeout):
+                async with self.pool.acquire(timeout=self.timeout) as connection:
+                    async with connection.transaction(readonly=True):
+                        await self.audit(connection, readonly=True)
+                        await connection.fetchval("SELECT set_config('quokka.source_store_id',$1,true)", str(store_id))
+                        await connection.fetchval("SELECT set_config('quokka.source_job_id',$1,true)", str(job_id))
+                        yield connection
+        except OwnerError:
+            raise
+        except Exception:
+            raise OwnerUnavailable() from None
