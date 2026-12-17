@@ -9,6 +9,7 @@ from datetime import datetime,timedelta,timezone
 import json
 from uuid import UUID,uuid4
 
+from app.services.sns_locking import lock_publication_account
 from app.services.sns_publication import (PreparedPublication,PublicationItem,PublicationError,
     canonical,fingerprint,identifier,digest,aware,require)
 
@@ -201,6 +202,9 @@ class PreparationRepository:
         require(type(spec) is PreparationSpec and type(retry) is bool)
         spec.__post_init__()
         async with self.publications.transaction() as c:
+            # A request row need not exist yet. Share the publication/approval
+            # account lock before taking the preparation and source locks.
+            await lock_publication_account(c, spec.account_id)
             await c.execute("SELECT pg_advisory_xact_lock(hashtextextended('sns_prepare:'||$1,0))",str(spec.request_id))
             previous=await c.fetchrow('SELECT * FROM sns_publish.preparations WHERE request_id=$1 ORDER BY attempt DESC LIMIT 1 FOR UPDATE',spec.request_id)
             if previous:
