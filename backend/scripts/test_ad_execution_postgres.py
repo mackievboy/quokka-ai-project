@@ -9,6 +9,7 @@ from uuid import UUID,uuid4
 
 import asyncpg
 import httpx
+from pydantic import ValidationError
 import test_owner_ad_jobs_postgres as owner_checks
 
 from app.core.owner_database import OwnerDatabase
@@ -431,10 +432,33 @@ async def run(port,password,certificate):
             await admin.execute('UPDATE ad_execution.engines SET approved=true WHERE version=$1',PLAN.engine.version)
             await isolate(blocked)
 
-            # The opt-in admission hook rejects known incompatible inputs before INSERT/202.
-            bad_values=owner_checks.JobCreate(**{**owner_checks.VALUES.model_dump(),'mood':'x'*21})
-            await owner_checks.missing(owner.submit(owner_checks.A,owner_checks.STORE,'revision-preflight-invalid',bad_values),'INVALID_SELECTION')
-            assert not await admin.fetchval("SELECT EXISTS(SELECT 1 FROM public.ad_jobs WHERE idempotency_key='revision-preflight-invalid')")
+            # Oversized text is now rejected by the API schema, before the
+            # repository can run. Keep both schema boundaries explicit.
+            boundary_values=owner_checks.JobCreate(**{
+                **owner_checks.VALUES.model_dump(),'mood':'x'*20,'promotion':'x'*100})
+            assert len(boundary_values.mood)==20 and len(boundary_values.promotion)==100
+            for field,maximum in (('mood',20),('promotion',100)):
+                try:
+                    owner_checks.JobCreate(**{
+                        **owner_checks.VALUES.model_dump(),field:'x'*(maximum+1)})
+                except ValidationError as error:
+                    assert [(e['loc'],e['type']) for e in error.errors()]==[
+                        ((field,),'string_too_long')]
+                else:
+                    raise AssertionError('Oversized advertisement text was accepted')
+
+            # Independently exercise the real preflight hook before INSERT/202:
+            # this synthetic price is valid in the DB but exceeds the LLM limit.
+            menu_id=UUID(owner_checks.MENU)
+            old_price=await admin.fetchval('SELECT price FROM public.menus WHERE id=$1',menu_id)
+            try:
+                await admin.execute('UPDATE public.menus SET price=1000001 WHERE id=$1',menu_id)
+                await owner_checks.missing(owner.submit(owner_checks.A,owner_checks.STORE,
+                    'revision-preflight-invalid',boundary_values),'INVALID_SELECTION')
+                assert not await admin.fetchval("SELECT EXISTS(SELECT 1 FROM public.ad_jobs WHERE idempotency_key='revision-preflight-invalid')")
+            finally:
+                await admin.execute('UPDATE public.menus SET price=$2 WHERE id=$1',menu_id,old_price)
+            print('PASS: mood/promotion schema boundaries and DB-valid/LLM-invalid price rejected before admission INSERT',flush=True)
 
             revoked=await job('revoked'); await enqueue(revoked)
             await admin.execute('UPDATE public.store_memberships SET revoked_at=now() WHERE store_id=$1 AND user_id=$2',owner_checks.STORE,owner_checks.A)
