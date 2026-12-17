@@ -139,6 +139,7 @@ Backend는 게시 준비 직전에 `POST https://r2-issuer:8443/internal/r2/publ
 | --- | --- |
 | `R2_PUBLISH_JPEG_ACCESS_KEY_ID` | `quokka-dev-sns-publish-jpegs`에 한정한 Object Read 토큰의 S3 Access Key ID |
 | `R2_PUBLISH_JPEG_SECRET_ACCESS_KEY` | 같은 토큰의 S3 Secret Access Key. 발급기에만 주입 |
+| `R2_PUBLISH_JPEG_LOCK_API_TOKEN` | 해당 Cloudflare 계정의 `Workers R2 Storage Read` API 토큰. 발급기가 게시 버킷의 잠금 정책을 조회할 때만 사용 |
 | `R2_PUBLISH_JPEG_APPROVAL_SECRET` | Backend와 발급기에만 주입하는 별도의 HS256 키. 32바이트 이상의 무작위 문자열 |
 | `R2_PUBLISH_JPEG_WRITE_ACCESS_KEY_ID` | 게시 버킷에만 한정한 별도 Object Read & Write 토큰의 S3 Access Key ID |
 | `R2_PUBLISH_JPEG_WRITE_SECRET_ACCESS_KEY` | 같은 쓰기 토큰의 S3 Secret Access Key. 발급기에만 주입 |
@@ -208,10 +209,21 @@ result = response.json()
 
 ### 게시 객체 교체 방지
 
-대상 버킷 `quokka-dev-sns-publish-jpegs`는 비공개로 운영한다. 게시를 활성화하기 전에
-Bucket Lock이 게시 키의 수명 동안 적용되는지 확인한다. 기간제 잠금을 쓸 때는 URL을
-다시 발급하는 시점에도 남은 잠금 기간이 서명 만료를 포함해야 한다. 잠금 상태는
-서명 GET URL의 HTTP 메서드 제한과 별도로 검증한다.
+대상 버킷 `quokka-dev-sns-publish-jpegs`는 비공개로 운영하며 `stores/` 접두사에 1일
+Bucket Lock 규칙이 적용되어 있다. 서명 URL을 발급할 때마다 발급기는 인증된 R2 GET으로
+JPEG의 SHA-256을 대조하고, [Bucket Lock Rules API](https://developers.cloudflare.com/api/r2/buckets/locks/methods/get/)에서
+현재 활성 정책을 다시 읽는다. 기간제(`Age`) 잠금은 **같은 인증 GET**의 R2 시스템
+`Last-Modified`에 규칙의 기간을 더해 판단한다. 고정 날짜(`Date`)와 무기한(`Indefinite`)
+규칙은 적용되는 접두사의 정책값으로 판단한다. 요청 본문이나 사용자 지정 객체 메타데이터의
+잠금 기한은 사용하지 않는다.
+
+URL 발급 직전 시각 기준으로 확인된 보호 기간이 30분을 포함할 때만 기존 1,800초 서명을
+반환한다. 적용 규칙이나 유효한 기한을 확인할 수 없거나 남은 시간이 30분 미만이면
+`409 PUBLISH_JPEG_PROTECTION_INSUFFICIENT`다. 정책 조회용 토큰이 없거나 Cloudflare
+조회가 실패하면 `503`이며, 저장 API는 기존 계약을 따른다. 1일 규칙에서는 같은 객체의
+업로드 시각으로부터 약 23시간 30분이 지나면 30분 URL을 재발급할 수 없다.
+이미 발급한 URL이 만료되기 전에 적용 규칙을 단축하거나 제거하면 보호가 중단된다.
+운영 시 정책을 변경하려면 신규 발급을 먼저 중지하고 발급된 URL 만료를 기다린다.
 
 비공개 `quokka-dev-sns-publish-jpegs-test`에서는 합성 매장 접두사에 1일 Bucket Lock을
 설정해 확인했다. 잠금 밖 대조 객체는 조건 없는 PUT 및 DELETE를 허용했다. 보호된
@@ -250,8 +262,8 @@ URL을 전달한다. 공통 `url_expires_at`에는 발급된 주소 중 가장 �
 | 400 | 본문 형식이나 필드가 잘못됨 |
 | 401 | 승인 JWT 누락, 서명·대상 불일치 또는 만료 |
 | 403 | 승인 JWT와 요청 본문의 자산 정보 불일치 |
-| 409 | R2 객체가 없거나 JPEG·크기·SHA-256 대조 실패 |
-| 503 | R2 권한·응답·연결 또는 발급기 오류 |
+| 409 | R2 객체가 없거나 JPEG·크기·SHA-256 대조 실패, 또는 잠금 기한이 URL 만료까지 확인되지 않음 |
+| 503 | R2 권한·응답·연결, 발급기 또는 잠금 정책 조회 오류 |
 
 게시 버킷은 비공개로 유지한다. 생산자는 조건부 쓰기(`If-None-Match: *`)를 사용하고,
 검증을 마친 객체가 URL 유효시간 안에 교체되지 않도록 버킷 잠금이나 동등한 저장 정책을

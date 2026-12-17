@@ -1,9 +1,12 @@
 import base64
 import hashlib
 import hmac
+import json
 import time
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -14,7 +17,7 @@ from infrastructure.cloudflare.r2_issuer import publish_jpeg
 from infrastructure.cloudflare.r2_issuer.app import IssuerSettings, create_app
 
 THUMB = IssuerSettings("a" * 32, "thumbnail-key", "thumbnail-secret", "thumbnail-bearer")
-PUBLICATION = publish_jpeg.PublishSettings("publish-key", "b" * 64, "c" * 64)
+PUBLICATION = publish_jpeg.PublishSettings("publish-key", "b" * 64, "c" * 64, "l" * 40)
 WRITER = IssuerSettings(THUMB.account_id, "publish-write-key", "w" * 64, "u" * 48)
 JPEG = b"\xff\xd8bounded test JPEG bytes\xff\xd9"
 BODY = {
@@ -44,6 +47,13 @@ class ObjectStream(httpx.AsyncByteStream):
         yield self.data[-1:]
 
 
+def lock_rule(condition, *, prefix="stores/", enabled=True):
+    return {"id": "test-publish-lock", "enabled": enabled, "prefix": prefix, "condition": condition}
+
+
+AGE_RULE = lock_rule({"type": "Age", "maxAgeSeconds": 86400})
+
+
 class PublishJpegTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.requests = []
@@ -51,13 +61,24 @@ class PublishJpegTests(unittest.IsolatedAsyncioTestCase):
         self.upstream_content = JPEG
         self.upstream_type = "image/jpeg"
         self.upstream_headers = {}
+        self.clock = datetime.now(timezone.utc).replace(microsecond=0)
+        self.last_modified = [format_datetime(self.clock - timedelta(hours=1), usegmt=True)]
+        self.lock_status = 200
+        self.lock_body = {"success": True, "result": {"rules": [AGE_RULE]}}
+        self.lock_response_bytes = None
 
         async def object_store(request):
             self.requests.append(request)
+            if request.url.host == "api.cloudflare.com":
+                encoded = (json.dumps(self.lock_body).encode()
+                           if self.lock_response_bytes is None else self.lock_response_bytes)
+                return httpx.Response(self.lock_status, stream=ObjectStream(encoded),
+                                      headers={"content-type": "application/json"})
+            headers = {"content-type": self.upstream_type,
+                       "content-length": str(len(self.upstream_content)), **self.upstream_headers}
             return httpx.Response(
                 self.upstream_status, stream=ObjectStream(self.upstream_content),
-                headers={"content-type": self.upstream_type, "content-length": str(len(self.upstream_content)),
-                         **self.upstream_headers},
+                headers=[*headers.items(), *(("last-modified", timestamp) for timestamp in self.last_modified)],
             )
 
         app = create_app(THUMB, publish_settings=PUBLICATION, publish_transport=httpx.MockTransport(object_store))
@@ -96,14 +117,22 @@ class PublishJpegTests(unittest.IsolatedAsyncioTestCase):
             key = hmac.new(key, component.encode(), hashlib.sha256).digest()
         expected = hmac.new(key, f"AWS4-HMAC-SHA256\n{stamp}\n{scope}\n{digest}".encode(), hashlib.sha256)
         self.assertEqual(signature, expected.hexdigest())
-        self.assertEqual(len(self.requests), 1)
-        verification = self.requests[0]
+        self.assertEqual(len(self.requests), 2)
+        verification, control_api = self.requests
         self.assertEqual(verification.method, "GET")
         self.assertEqual(verification.url.path, path)
         self.assertEqual(verification.url.query, b"")
         self.assertIn("SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-amz-security-token", verification.headers["authorization"])
         self.assertNotIn(PUBLICATION.secret_access_key, response.text)
         self.assertNotIn(PUBLICATION.approval_secret, response.text)
+        self.assertNotIn(PUBLICATION.lock_api_token, str(verification.headers))
+        self.assertNotIn(PUBLICATION.lock_api_token, response.text)
+        self.assertEqual(control_api.method, "GET")
+        self.assertEqual(str(control_api.url), f"https://api.cloudflare.com/client/v4/accounts/{THUMB.account_id}"
+                         f"/r2/buckets/{publish_jpeg.BUCKET}/lock")
+        self.assertEqual(control_api.headers["authorization"], f"Bearer {PUBLICATION.lock_api_token}")
+        self.assertEqual(control_api.headers["cache-control"], "no-cache")
+        self.assertNotIn("x-amz-security-token", control_api.headers)
 
     async def test_denies_invalid_signatures_and_expired_or_unscoped_approvals(self):
         now = int(time.time())
@@ -159,6 +188,101 @@ class PublishJpegTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 401)
         self.assertNotIn("get_url", response.json())
 
+    async def test_rejects_age_protection_missing_expired_or_below_thirty_minutes(self):
+        for case, age, status in (
+            ("missing R2 timestamp", None, 409),
+            ("elapsed retention", timedelta(days=1), 409),
+            ("10 minutes remaining on existing JPEG", timedelta(hours=23, minutes=50), 409),
+            ("one second short", timedelta(hours=23, minutes=30, seconds=1), 409),
+            ("exactly 30 minutes", timedelta(hours=23, minutes=30), 200),
+            ("sufficient", timedelta(hours=23), 200),
+            ("future R2 timestamp", timedelta(seconds=-1), 409),
+        ):
+            with self.subTest(case=case):
+                self.last_modified = [] if age is None else [format_datetime(self.clock - age, usegmt=True)]
+                with patch.object(publish_jpeg, "now_utc", return_value=self.clock):
+                    response = await self.issue()
+                self.assertEqual(response.status_code, status)
+                if status == 409:
+                    self.assertEqual(response.json()["error"]["code"], "PUBLISH_JPEG_PROTECTION_INSUFFICIENT")
+                    self.assertNotIn("get_url", response.json())
+
+    async def test_refuses_duplicate_or_invalid_r2_timestamps_and_ignores_unsigned_metadata(self):
+        timestamp = format_datetime(self.clock - timedelta(hours=1), usegmt=True)
+        self.upstream_headers["x-amz-meta-immutable-until"] = (self.clock + timedelta(days=2)).isoformat()
+        for values in ([], [timestamp, timestamp], ["not a date"], [timestamp.replace("GMT", "PST")]):
+            with self.subTest(values=values):
+                self.last_modified = values
+                response = await self.issue()
+                self.assertEqual(response.status_code, 409)
+                self.assertNotIn("get_url", response.json())
+
+    async def test_reloads_applicable_rules_on_each_reissue(self):
+        first = await self.issue()
+        self.assertEqual(first.status_code, 200)
+        for rules in (
+            [],
+            [lock_rule({"type": "Age", "maxAgeSeconds": 86400}, enabled=False)],
+            [lock_rule({"type": "Indefinite"}, prefix="different/")],
+            [lock_rule({"type": "Age", "maxAgeSeconds": True})],
+            [lock_rule({"type": "Age", "maxAgeSeconds": 10**20})],
+            [lock_rule({"type": "FutureRule", "date": "2099-01-01T00:00:00Z"})],
+        ):
+            with self.subTest(rules=rules):
+                self.lock_body["result"]["rules"] = rules
+                response = await self.issue()
+                self.assertEqual(response.status_code, 409)
+                self.assertNotIn("get_url", response.json())
+        self.assertEqual(sum(r.url.host == "api.cloudflare.com" for r in self.requests), 7)
+
+    async def test_allows_verified_date_or_indefinite_rule_and_honors_longest_match(self):
+        self.last_modified = []
+        short_date = (self.clock + timedelta(minutes=29)).isoformat()
+        long_date = (self.clock + timedelta(minutes=31)).isoformat()
+        for condition, status in (
+            ({"type": "Date", "date": short_date}, 409),
+            ({"type": "Date", "date": long_date}, 200),
+            ({"type": "Date", "date": "2100-01-01T00:00:00"}, 409),
+            ({"type": "Indefinite"}, 200),
+        ):
+            with self.subTest(condition=condition):
+                self.lock_body["result"]["rules"] = [lock_rule({"type": "Date", "date": short_date}),
+                                                     lock_rule(condition)]
+                self.assertEqual((await self.issue()).status_code, status)
+
+    async def test_refuses_unavailable_or_malformed_control_plane(self):
+        for status, body, raw in (
+            (302, {}, None),
+            (403, {}, None),
+            (200, {"success": False, "result": {"rules": [AGE_RULE]}}, None),
+            (200, {"success": True, "result": {}}, None),
+            (200, {}, b'{"success":false,"success":true,"result":{"rules":[]}}'),
+        ):
+            with self.subTest(status=status, body=body):
+                self.lock_status, self.lock_body, self.lock_response_bytes = status, body, raw
+                response = await self.issue()
+                self.assertEqual(response.status_code, 503)
+                self.assertNotIn("get_url", response.json())
+        with patch.object(publish_jpeg, "MAX_LOCK_RULES_BYTES", 4):
+            self.lock_status, self.lock_body, self.lock_response_bytes = 200, {"success": True}, None
+            self.assertEqual((await self.issue()).status_code, 503)
+
+    async def test_missing_policy_token_disables_signing_without_r2_requests(self):
+        calls = []
+
+        async def unexpected_request(request):
+            calls.append(request)
+            return httpx.Response(500)
+
+        app = create_app(THUMB, publish_settings=replace(PUBLICATION, lock_api_token=None),
+                         publish_transport=httpx.MockTransport(unexpected_request))
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://issuer.test") as client:
+                response = await client.post(publish_jpeg.PATH, headers=approval(), json=BODY)
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn("get_url", response.json())
+        self.assertEqual(calls, [])
+
     async def test_disabled_by_default_and_refuses_reused_secrets(self):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=create_app(THUMB)), base_url="https://issuer.test",
@@ -168,6 +292,9 @@ class PublishJpegTests(unittest.IsolatedAsyncioTestCase):
         reused = publish_jpeg.PublishSettings(THUMB.parent_access_key_id, "b" * 64, "c" * 64)
         with self.assertRaisesRegex(RuntimeError, "separate"):
             create_app(THUMB, publish_settings=reused)
+        with self.assertRaisesRegex(RuntimeError, "reused"):
+            create_app(THUMB, publish_settings=replace(PUBLICATION, lock_api_token="u" * 48),
+                       publish_write_settings=WRITER)
 
 class PublishJpegStoreTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -185,7 +312,8 @@ class PublishJpegStoreTests(unittest.IsolatedAsyncioTestCase):
                 headers={"content-type": "image/jpeg", "content-length": str(len(self.stored))},
             )
 
-        app = create_app(THUMB, publish_settings=PUBLICATION, publish_write_settings=WRITER,
+        app = create_app(THUMB, publish_settings=replace(PUBLICATION, lock_api_token=None),
+                         publish_write_settings=WRITER,
                          publish_transport=httpx.MockTransport(object_store))
         await self.enterAsyncContext(app.router.lifespan_context(app))
         self.client = await self.enterAsyncContext(httpx.AsyncClient(

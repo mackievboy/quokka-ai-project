@@ -409,23 +409,28 @@ def create_app(settings: IssuerSettings | None = None, *, job_settings: IssuerSe
             if any(type(claims[name]) is not str or claims[name] != value for name, value in payload.items()):
                 return _error(403)
             client = getattr(app.state, "publish_client", None)
-            if client is None:
+            if client is None or publication.lock_api_token is None:
                 return _error(503)
             try:
                 get = _sign_credentials(reader, publish_jpeg.BUCKET, ["GetObject"], [key], publish_jpeg.CREDENTIAL_TTL)
-                await publish_jpeg.verify_jpeg(
+                last_modified = await publish_jpeg.verify_jpeg(
                     client, config.r2_host, key, payload["sha256"], publish_jpeg.now_utc(), get,
                 )
+                rules = await publish_jpeg.read_bucket_lock_rules(client, config.account_id, publication.lock_api_token)
                 issued_at = publish_jpeg.now_utc()
                 if issued_at.timestamp() >= claims["exp"]:
                     return _error(401)
+                publish_jpeg.require_url_protection(rules, key, last_modified, issued_at)
                 result = publish_jpeg.response_json(payload, publication, config.r2_host, key, issued_at)
             except publish_jpeg.InvalidAsset:
                 return _error(409)
+            except publish_jpeg.InsufficientProtection:
+                return JSONResponse({"error": {"code": "PUBLISH_JPEG_PROTECTION_INSUFFICIENT",
+                    "message": "Bucket lock does not cover the signed URL lifetime.", "fields": []}},
+                    status_code=409)
             except Exception:
                 return _error(503)
             return JSONResponse(result)
-
 
     if writer is not None:
         @app.post(publish_jpeg.STORE_PATH)
