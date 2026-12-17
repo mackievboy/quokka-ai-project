@@ -65,7 +65,7 @@ class JobSourceReader:
     async def resolve_job_source(self, store_id, job_id):
         if not isinstance(store_id,UUID) or not isinstance(job_id,UUID):
             raise OwnerError('JOB_SOURCE_NOT_READY')
-        async with self.database.transaction() as connection:
+        async with self.database.transaction(store_id=store_id, job_id=job_id) as connection:
             row = await connection.fetchrow('SELECT a.id,a.object_key,a.content_type,a.byte_length,a.sha256,a.width,a.height,b.store_intro,b.featured_description '
                 'FROM public.owner_ad_job_sources b JOIN public.owner_source_assets a '
                 'ON a.id=b.source_asset_id AND a.store_id=b.store_id '

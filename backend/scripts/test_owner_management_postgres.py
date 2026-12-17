@@ -60,6 +60,7 @@ async def run(port, password, certificate):
         assert not await admin.fetchval("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='quokka_owner_management')")
         assert not await admin.fetchval("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name='menus' AND column_name='description')")
         await admin.execute(migration)
+        await admin.execute((base.launcher.ROOT/'supabase/migrations/202612170003_source_reader_job_scope.sql').read_text(encoding='utf-8'))
         await admin.execute("ALTER ROLE quokka_owner_management_login PASSWORD '"+password+"'")
         await admin.execute("ALTER ROLE quokka_owner_source_reader PASSWORD '"+password+"'")
         manager = await asyncpg.connect(user='quokka_owner_management_login', **options)
