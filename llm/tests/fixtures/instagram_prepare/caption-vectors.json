@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "source": "synthetic_inputs_with_manually_fixed_expected_captions",
+  "scope": "single_store_preview_and_prepare",
+  "encoding": "UTF-8, LF, no Unicode normalization",
+  "cases": [
+    {
+      "name": "korean_multiline",
+      "store": {
+        "name": "합성 닭강정",
+        "place": "합성 광장",
+        "start_at": "2026-12-16T17:00:00+09:00",
+        "end_at": "2026-12-16T22:00:00+09:00",
+        "post": "바삭한 닭강정\n따뜻하게 준비합니다.",
+        "hashtags": [
+          "#닭강정",
+          "#푸드트럭"
+        ]
+      },
+      "expected_caption": "바삭한 닭강정\n따뜻하게 준비합니다.\n\n🚚 합성 닭강정\n📍 합성 광장\n⏰ 12월 16일(수) 17:00~22:00\n#닭강정 #푸드트럭",
+      "caption_sha256": "ca3885eea5da9f398e49d7fac83900d1eaa263d3452991d7b440bb534bbaa085",
+      "test": "tests/test_instagram_fixtures.py::test_caption_fixed_vector[korean_multiline]"
+    },
+    {
+      "name": "whitespace_without_hashtags",
+      "store": {
+        "name": "  합성  푸드트럭\n2호  ",
+        "place": "합성\t광장",
+        "start_at": "2026-12-16T17:00:00+09:00",
+        "end_at": "2026-12-16T22:00:00+09:00",
+        "post": "  오늘의 메뉴\n맛있게 준비했습니다.  ",
+        "hashtags": []
+      },
+      "expected_caption": "오늘의 메뉴\n맛있게 준비했습니다.\n\n🚚 합성 푸드트럭 2호\n📍 합성 광장\n⏰ 12월 16일(수) 17:00~22:00",
+      "caption_sha256": "f406a8b6e7ae2a245fb6d281053206887bd683aadaa19b331e9ee65e070ea9ca",
+      "test": "tests/test_instagram_fixtures.py::test_caption_fixed_vector[whitespace_without_hashtags]"
+    },
+    {
+      "name": "utc_with_five_hashtags",
+      "store": {
+        "name": "합성 닭강정",
+        "place": "합성 광장",
+        "start_at": "2026-12-16T08:00:00Z",
+        "end_at": "2026-12-16T13:00:00Z",
+        "post": "오늘도 따뜻하게 준비합니다.",
+        "hashtags": [
+          "#닭강정",
+          "#푸드트럭",
+          "#합성메뉴",
+          "#합성광장",
+          "#저녁메뉴"
+        ]
+      },
+      "expected_caption": "오늘도 따뜻하게 준비합니다.\n\n🚚 합성 닭강정\n📍 합성 광장\n⏰ 12월 16일(수) 17:00~22:00\n#닭강정 #푸드트럭 #합성메뉴 #합성광장 #저녁메뉴",
+      "caption_sha256": "8164d1b402a49fa031cc38c8cc24cc196ce256fe0182ac59e69f6752c48efe2d",
+      "test": "tests/test_instagram_fixtures.py::test_caption_fixed_vector[utc_with_five_hashtags]"
+    }
+  ]
+}

@@ -166,3 +166,35 @@ def test_jpeg_fixture(name):
         records[name] = item
         path.write_text(json.dumps(records, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     assert item == json.loads(path.read_text(encoding="utf-8"))[name]
+
+
+CAPTION_VECTORS = json.loads(FIXTURE.with_name("caption-vectors.json").read_text(encoding="utf-8"))["cases"]
+
+
+@pytest.mark.parametrize("vector", CAPTION_VECTORS, ids=lambda vector: vector["name"])
+def test_caption_fixed_vector(vector):
+    from hashlib import sha256
+    from app.main import app
+    from app.publishing.api import get_instagram_client_factory
+    from tests.test_instagram_api import http
+
+    def blocked_factory():
+        pytest.fail("Preview must not create a Meta client")
+
+    app.dependency_overrides[get_instagram_client_factory] = blocked_factory
+    preview = http.post("/instagram/preview", json={"store": vector["store"]}, headers=AUTH)
+    assert preview.status_code == 200
+    assert preview.headers["cache-control"] == "no-store"
+    assert preview.json() == {"caption": vector["expected_caption"]}
+
+    meta = use_preparer(_ClosingFakeMeta(ok_id("400"), status("FINISHED")))
+    request = prepare_body(stores=[vector["store"]])
+    # Use a synthetic URL without a real signature or credentials.
+    request["images"] = ["https://assets.example.test/fixture.jpg"]
+    prepared = post_prepare(request)
+    assert prepared.status_code == 200
+    assert prepared.json()["caption"] == preview.json()["caption"] == vector["expected_caption"]
+    assert sha256(prepared.json()["caption"].encode("utf-8")).hexdigest() == vector["caption_sha256"]
+    assert meta.form(0)["caption"] == vector["expected_caption"]
+    assert len(meta.requests) == 2
+    assert not publish_requests(meta)
