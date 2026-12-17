@@ -190,7 +190,7 @@ async def run(port, password, certificate):
         class Results:
             async def owner_status(self, actor, store_id, job_id, *, include_assets):
                 assert (actor, store_id, job_id, include_assets) == (previous.owner_checks.A, store, item.job_id, True)
-                return dict(state='stored', confirmed_revision=1, current_revision=1,
+                return dict(state='stored', confirmed_revision=1, current_revision=1,publish_eligible=True,
                     confirmed_result=dict(revision=1, instagram_caption='Synthetic confirmed caption', hashtags=[]),
                     assets=dict(sns_final=SimpleNamespace(content_type='image/png', sha256=item.source_png_sha256)),
                     channels=[dict(channel='sns', state='stored', attempt=1)])

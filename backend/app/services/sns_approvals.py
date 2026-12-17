@@ -17,7 +17,12 @@ class ApprovalConflict(PublicationError):
         self.approval = approval
 
 
-async def audit_approver(connection, *, write):
+ASSET_SELECT = frozenset('id store_id job_id revision sns_attempt source_png_sha256 asset_sha256 object_key content_type byte_length width height reservation_expires_at stored_at state revoked_at created_by created_at updated_at'.split())
+ASSET_INSERT = frozenset('id store_id job_id revision sns_attempt source_png_sha256 asset_sha256 content_type byte_length width height reservation_expires_at created_by'.split())
+ASSET_UPDATE = frozenset(('stored_at', 'revoked_at', 'updated_at'))
+
+
+async def audit_approver(connection, *, write, publish_assets=False):
     identity = await connection.fetchrow(CONTEXT_SQL)
     require(identity['current_role'] == identity['session_role'] == 'quokka_sns_approver_login'
             and identity['row_security'] and identity['read_only'] == (not write),
@@ -31,17 +36,34 @@ async def audit_approver(connection, *, write):
             'APPROVAL_DATABASE_UNAVAILABLE')
     metadata = await connection.fetchrow(METADATA_SQL)
     columns, tables = json.loads(metadata['columns']), json.loads(metadata['tables'])
-    require(not metadata['schema_create'] and not metadata['owns_objects']
-            and len(columns) <= 10000 and len(tables) <= 10000
-            and all(not any(c[k] for k in ('can_select', 'can_insert', 'can_update', 'can_reference'))
-                    for c in columns)
-            and all(not t['table_select'] and not t['can_write'] for t in tables),
+    require(type(publish_assets) is bool and not metadata['schema_create'] and not metadata['owns_objects']
+            and len(columns) <= 10000 and len(tables) <= 10000,
             'APPROVAL_DATABASE_UNAVAILABLE')
+    found = set()
+    for column in columns:
+        asset = (publish_assets and column['schema_name']=='sns_publish'
+                 and column['table_name']=='publish_assets')
+        name = column['column_name']
+        require(column['can_select']==(asset and name in ASSET_SELECT)
+                and column['can_insert']==(asset and name in ASSET_INSERT)
+                and column['can_update']==(asset and name in ASSET_UPDATE)
+                and not column['can_reference'], 'APPROVAL_DATABASE_UNAVAILABLE')
+        if asset: found.add(name)
+    require(found==(set(ASSET_SELECT) if publish_assets else set()), 'APPROVAL_DATABASE_UNAVAILABLE')
+    asset_tables=[]
+    for table in tables:
+        require(not table['table_select'] and not table['can_write'], 'APPROVAL_DATABASE_UNAVAILABLE')
+        if publish_assets and table['schema_name']=='sns_publish' and table['table_name']=='publish_assets':
+            require(table['relkind']=='r' and table['relrowsecurity'] and table['relforcerowsecurity'],
+                    'APPROVAL_DATABASE_UNAVAILABLE')
+            asset_tables.append(table)
+    require(len(asset_tables)==int(publish_assets), 'APPROVAL_DATABASE_UNAVAILABLE')
     functions = await connection.fetch("SELECT p.proname,p.prosecdef,p.proconfig,r.rolname "
         "FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_roles r ON r.oid=p.proowner "
         "WHERE n.nspname='sns_publish' AND has_function_privilege(session_user,p.oid,'EXECUTE')")
-    require(len(functions) == 2 and {f['proname'] for f in functions}
-            == {'get_owner_approval', 'end_owner_approval'}
+    expected={'get_owner_approval', 'end_owner_approval'}
+    if publish_assets: expected.add('publish_asset_scope')
+    require(len(functions) == len(expected) and {f['proname'] for f in functions} == expected
             and all(f['prosecdef'] and f['proconfig'] == ['search_path=pg_catalog']
                     and f['rolname'] == 'postgres' for f in functions), 'APPROVAL_DATABASE_UNAVAILABLE')
 
@@ -52,11 +74,12 @@ class ApprovalLifecycle:
     actor must be a verified JWT subject. No actor/account/image comes from a
     client body. The SQL boundary also verifies original issuer and membership.
     """
-    def __init__(self, pool, account, *, timeout=5):
+    def __init__(self, pool, account, *, timeout=5, publish_assets=False):
         self.account = identifier(account)
         require(type(timeout) in (int, float) and math.isfinite(timeout) and 0 < timeout <= 10,
                 'INVALID_PUBLICATION_CONFIGURATION')
-        self.pool, self.timeout = pool, timeout
+        require(type(publish_assets) is bool, 'INVALID_PUBLICATION_CONFIGURATION')
+        self.pool, self.timeout, self.publish_assets = pool, timeout, publish_assets
 
     @asynccontextmanager
     async def transaction(self, actor, *, write=False):
@@ -67,7 +90,7 @@ class ApprovalLifecycle:
                     async with connection.transaction(isolation='read_committed', readonly=not write):
                         if write:
                             await connection.execute('SET TRANSACTION READ WRITE')
-                        await audit_approver(connection, write=write)
+                        await audit_approver(connection, write=write, publish_assets=self.publish_assets)
                         await connection.fetchval("SELECT set_config('quokka.user_id',$1,true)", str(actor))
                         yield connection
         except PublicationError:

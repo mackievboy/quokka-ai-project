@@ -102,6 +102,7 @@ async def read_owner_status(connection, actor, store_id, job_id, *, include_admi
     return dict(current_revision=current_revision, confirmed_revision=confirmed_revision,
                 admission_state=permitted['state'], admission_version=permitted['version'], stage=current['stage'],
                 state=state, workflow_state=workflow_state, cancel_requested=current['cancel_requested'],
+                publish_eligible=True,
                 reason_code=reason, channels=channels, confirmed_result=confirmed,
                 allowed_actions=['cancel'] if can_cancel else [])
 

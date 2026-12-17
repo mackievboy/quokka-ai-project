@@ -93,6 +93,94 @@ def result_app(lifespan):
     return app
 
 
+def _instagram_enabled(environ) -> bool:
+    raw = (environ.get('SNS_INSTAGRAM_ENABLED') or '').strip().lower()
+    if raw in ('', '0', 'false'):
+        return False
+    if raw in ('1', 'true'):
+        return True
+    raise ConfigurationError('SNS_INSTAGRAM_ENABLED must be a boolean flag.')
+
+
+async def mount_instagram_if_enabled(
+    app,
+    resources: AsyncExitStack,
+    *,
+    environ=None,
+    publisher_pool=None,
+    asset_db_session=None,
+    sign_jpeg=None,
+    clock_policy=None,
+    write_credentials_provider=None,
+    r2_transport=None,
+    r2_issuer_transport=None,
+    llm_jpeg_transport=None,
+):
+    """Opt-in Fail-Closed Instagram runtime assembly.
+
+    Disabled by default (zero regression). When SNS_INSTAGRAM_ENABLED=1/true,
+    all JPEG/R2 settings, LLM HTTP settings, account ID, publisher pool, audited
+    PublishAssetDBSession, trusted JPEG signer, and approved clock policy must
+    be present; otherwise raises ConfigurationError before mounting any route.
+    """
+    env = os.environ if environ is None else environ
+    if not _instagram_enabled(env):
+        app.state.instagram_service = None
+        app.state.publish_asset_store = None
+        return None
+
+    from app.api.sns_owner import attach_instagram
+    from app.services.sns_http_runtime import load_sns_http_connection
+    from app.services.sns_publication import PublicationError, identifier
+    from app.services.sns_publish_asset_store import (
+        load_publish_jpeg_r2_settings,
+        open_publish_jpeg_r2_components,
+    )
+
+    try:
+        account_id = identifier((env.get('SNS_INSTAGRAM_ACCOUNT_ID') or '').strip())
+        jpeg_r2_settings = load_publish_jpeg_r2_settings(env_file=None, environ=env)
+        connection = load_sns_http_connection(env_file=None, environ=env)
+    except (ConfigurationError, PublicationError):
+        raise ConfigurationError('Instagram runtime configuration is incomplete or invalid.') from None
+
+    if sign_jpeg is None:
+        from app.services.sns_publish_signer import (
+            has_publish_jpeg_signer_env,
+            load_publish_jpeg_signer_settings,
+            open_publish_jpeg_signer,
+        )
+        if has_publish_jpeg_signer_env(env):
+            signer_settings = load_publish_jpeg_signer_settings(env_file=None, environ=env)
+            sign_jpeg = await resources.enter_async_context(open_publish_jpeg_signer(signer_settings))
+
+    if any(dep is None for dep in (publisher_pool, asset_db_session, sign_jpeg, clock_policy)):
+        raise ConfigurationError('Instagram runtime dependencies are incomplete.')
+
+    components = await resources.enter_async_context(
+        open_publish_jpeg_r2_components(
+            settings=jpeg_r2_settings,
+            write_credentials_provider=write_credentials_provider,
+            r2_transport=r2_transport,
+            r2_issuer_transport=r2_issuer_transport,
+            llm_jpeg_transport=llm_jpeg_transport,
+        )
+    )
+    publish_asset_store = components.bind_store_service(asset_db_session)
+    service = attach_instagram(
+        app,
+        publisher_pool=publisher_pool,
+        account=account_id,
+        connection=connection,
+        sign_jpeg=sign_jpeg,
+        clock_policy=clock_policy,
+        publish_asset_store=publish_asset_store,
+    )
+    app.state.instagram_service = service
+    app.state.publish_asset_store = publish_asset_store
+    return service
+
+
 @asynccontextmanager
 async def development_lifespan(app):
     configure_logging(load_log_level(env_file=None))
@@ -115,8 +203,15 @@ async def development_lifespan(app):
             app.state.images = images
         app.state.runtime = OwnerRuntime(verifier, OwnerResultRepository(OwnerResultDatabase(pool)))
         try:
+            from app.services.sns_publish_asset_runtime import mount_publish_assets_if_enabled
+            await mount_publish_assets_if_enabled(app, resources)
+            await mount_instagram_if_enabled(app, resources)
             yield
         finally:
+            app.state.instagram_service = None
+            app.state.publish_asset_store = None
+            app.state.publish_asset_db = None
+            app.state.publish_asset_service = None
             app.state.runtime = None
             app.state.images = None
 
