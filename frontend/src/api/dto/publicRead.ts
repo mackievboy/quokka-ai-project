@@ -35,7 +35,7 @@ export interface PublicStoreSummaryDto {
   id: string
   name: string
   category: PublicCategoryDto
-  thumbnail_url: null
+  thumbnail_url: string | null
   is_open: boolean | null
   display_location: PublicDisplayLocationDto | null
   distance_m: number | null
