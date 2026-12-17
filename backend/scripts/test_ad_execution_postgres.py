@@ -9,6 +9,7 @@ from uuid import UUID,uuid4
 
 import asyncpg
 import httpx
+from pydantic import ValidationError
 import test_owner_ad_jobs_postgres as owner_checks
 
 from app.core.owner_database import OwnerDatabase
@@ -211,6 +212,36 @@ async def run(port,password,certificate):
             await rejects(repo.owner_status(owner_checks.B,owner_checks.STORE,identity),'JOB_NOT_AUTHORIZED')
             print('PASS: failed-channel-only retry has stable idempotency, preserves saved copy and successful SNS without another Image job',flush=True)
 
+            recoverable=await job('existing-r2-recovery')
+            await enqueue(recoverable)
+            await worker.run_once(); await worker.run_once()
+            active=await repo.claim()
+            terminal=producer.result(active.binding)
+            extra_name='sns_base_art' if active.binding.channel=='sns' else 'landing_result'
+            extra=Artifact(extra_name,'image/jpeg',len(BODY),SHA)
+            terminal=replace(terminal,artifacts=(*terminal.artifacts,extra))
+            await repo.observe(active,terminal)
+            await repo.uncertain(active)
+            await admin.execute('UPDATE ad_execution.runs SET deadline=clock_timestamp() WHERE job_id=$1',recoverable)
+            storage_worker=ExecutionWorker(repo,None,storage)
+            keys=['/private-test/'+a.object_key(active.binding) for a in terminal.artifacts]
+            objects[keys[0]]=(BODY,'image/jpeg')
+            start=len(requests)
+            await rejects(storage_worker.reconcile(active.binding.dispatch_id,storage_only=True),'STORAGE_NOT_OBSERVED')
+            head,rows=await repo.status(recoverable)
+            incomplete=next(r for r in rows if r['dispatch_id']==active.binding.dispatch_id)
+            assert head['confirmed_revision'] is None and incomplete['state']=='unknown'
+            assert incomplete['storage_receipt'] is None and requests[start:]==['GET','GET']
+            objects[keys[1]]=(BODY,'image/jpeg')
+            assert await storage_worker.reconcile(active.binding.dispatch_id,storage_only=True)
+            head,rows=await repo.status(recoverable)
+            recovered=next(r for r in rows if r['dispatch_id']==active.binding.dispatch_id)
+            assert head['confirmed_revision'] is None and recovered['state']=='stored'
+            assert [r['sha256'] for r in json.loads(recovered['storage_receipt'])]==[SHA,SHA]
+            assert requests[start:]==['GET','GET','GET','GET']
+            await isolate(recoverable)
+            print('PASS: persisted manifest recovers an expired dispatch via R2 GET only; a missing object leaves no receipt',flush=True)
+
             # A confirmed generation with corrupt stored bytes must not occupy the
             # only global slot forever. Another store still gets execution rights.
             await admin.execute('UPDATE ad_execution.control SET max_active=1')
@@ -225,7 +256,7 @@ async def run(port,password,certificate):
             objects[path]=(b'X'*len(BODY),'image/jpeg')
             puts=requests.count('PUT')
             calls=len(producer.calls)
-            await worker.reconcile(active.binding.dispatch_id)
+            await storage_worker.reconcile(active.binding.dispatch_id,storage_only=True)
             row=next(r for r in (await repo.status(corrupt))[1] if r['dispatch_id']==active.binding.dispatch_id)
             assert row['state']=='held' and row['hold_reason']=='ARTIFACT_INTEGRITY_MISMATCH'
             assert row['lease_token'] is None and row['lease_until'] is None
@@ -401,10 +432,33 @@ async def run(port,password,certificate):
             await admin.execute('UPDATE ad_execution.engines SET approved=true WHERE version=$1',PLAN.engine.version)
             await isolate(blocked)
 
-            # The opt-in admission hook rejects known incompatible inputs before INSERT/202.
-            bad_values=owner_checks.JobCreate(**{**owner_checks.VALUES.model_dump(),'mood':'x'*21})
-            await owner_checks.missing(owner.submit(owner_checks.A,owner_checks.STORE,'revision-preflight-invalid',bad_values),'INVALID_SELECTION')
-            assert not await admin.fetchval("SELECT EXISTS(SELECT 1 FROM public.ad_jobs WHERE idempotency_key='revision-preflight-invalid')")
+            # Oversized text is now rejected by the API schema, before the
+            # repository can run. Keep both schema boundaries explicit.
+            boundary_values=owner_checks.JobCreate(**{
+                **owner_checks.VALUES.model_dump(),'mood':'x'*20,'promotion':'x'*100})
+            assert len(boundary_values.mood)==20 and len(boundary_values.promotion)==100
+            for field,maximum in (('mood',20),('promotion',100)):
+                try:
+                    owner_checks.JobCreate(**{
+                        **owner_checks.VALUES.model_dump(),field:'x'*(maximum+1)})
+                except ValidationError as error:
+                    assert [(e['loc'],e['type']) for e in error.errors()]==[
+                        ((field,),'string_too_long')]
+                else:
+                    raise AssertionError('Oversized advertisement text was accepted')
+
+            # Independently exercise the real preflight hook before INSERT/202:
+            # this synthetic price is valid in the DB but exceeds the LLM limit.
+            menu_id=UUID(owner_checks.MENU)
+            old_price=await admin.fetchval('SELECT price FROM public.menus WHERE id=$1',menu_id)
+            try:
+                await admin.execute('UPDATE public.menus SET price=1000001 WHERE id=$1',menu_id)
+                await owner_checks.missing(owner.submit(owner_checks.A,owner_checks.STORE,
+                    'revision-preflight-invalid',boundary_values),'INVALID_SELECTION')
+                assert not await admin.fetchval("SELECT EXISTS(SELECT 1 FROM public.ad_jobs WHERE idempotency_key='revision-preflight-invalid')")
+            finally:
+                await admin.execute('UPDATE public.menus SET price=$2 WHERE id=$1',menu_id,old_price)
+            print('PASS: mood/promotion schema boundaries and DB-valid/LLM-invalid price rejected before admission INSERT',flush=True)
 
             revoked=await job('revoked'); await enqueue(revoked)
             await admin.execute('UPDATE public.store_memberships SET revoked_at=now() WHERE store_id=$1 AND user_id=$2',owner_checks.STORE,owner_checks.A)

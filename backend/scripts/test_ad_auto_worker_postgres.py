@@ -4,15 +4,20 @@ Uses real restricted DB accounts (quokka_owner_management_login, quokka_owner_so
 quokka_ad_executor_login) with zero privilege expansion, no shared DB, and no real LLM/Image/R2 calls.
 """
 import asyncio
+import base64
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import ssl
 import sys
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import asyncpg
+import httpx
 
 SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 TESTS_DIR = str(Path(__file__).resolve().parents[1] / 'tests')
@@ -21,7 +26,10 @@ for path in (SCRIPTS_DIR, TESTS_DIR):
         sys.path.insert(0, path)
 
 import test_owner_ad_jobs_postgres as owner_base  # noqa: E402
-from test_source_jpeg import jpeg  # noqa: E402
+from test_source_jpeg import jpeg
+from test_service_adapters import settings as http_settings
+from test_v6z6_validation import intake_manifest
+from run_ad_auto_worker import run_worker_process  # noqa: E402
 
 from app.core.management_database import (  # noqa: E402
     ManagementDatabase,
@@ -43,8 +51,11 @@ from app.services.ad_auto_coordinator import (  # noqa: E402
 from app.services.ad_auto_sql import SQLAdmissionSourceProvider, SQLRegistrationInspector  # noqa: E402
 from app.services.ad_auto_worker import BoundWorkerSupervisor  # noqa: E402
 from app.services.ad_execution import Budgets, EnginePin, ExecutionError, WorkflowPlan  # noqa: E402
-from app.services.ad_execution_sql import audit_executor  # noqa: E402
-from app.services.ad_jobs_sql import OwnerRepository  # noqa: E402
+from app.services.ad_execution_sql import audit_executor, revision_binding  # noqa: E402
+from app.services.ad_jobs_sql import OwnerRepository
+from app.services.service_http import ServiceHTTP
+from app.services.v6z6_image_http import NativeHTTPRoute
+from app.services.v6z6_native_config import project_business  # noqa: E402
 from app.services.llm_ad_execution_sql import V6ExecutionRepository  # noqa: E402
 from app.services.source_assets import (  # noqa: E402
     JobSourceReader,
@@ -117,6 +128,109 @@ class InMemoryAtomicPolicyProvider:
             if existing is not None and existing[1] == cost_reservation_ref:
                 del self._reservations[key]
                 self.used_executions = max(0, self.used_executions - 1)
+
+
+async def verify_enabled_worker(admin, job_id, photo, row, port, password, certificate):
+    """Open the packaged factory with real scoped DB roles and deterministic HTTP fixtures."""
+    role = 'quokka_v6_current_reader_login'
+    await admin.execute(f"CREATE ROLE {role} LOGIN PASSWORD '{password}'")
+    columns = {
+        'stores': 'id,name,category_code,deleted_at',
+        'store_categories': 'code,name,is_active',
+        'menus': 'id,store_id,name,price,currency,is_sold_out,is_selling,deleted_at',
+        'business_sessions': 'id,store_id,start_at,end_at,early_end_at,status,is_closed_all,region_code,'
+                             'place_name,latitude,longitude,deleted_at',
+    }
+    for table, names in columns.items():
+        await admin.execute(f'GRANT SELECT ({names}) ON public.{table} TO {role}')
+        await admin.execute(f'CREATE POLICY fixture_current ON public.{table} FOR SELECT TO {role} USING(true)')
+
+    binding = revision_binding(row)
+    route = NativeHTTPRoute(binding, 'pg-fixture', 'c'*64, 'd'*64)
+    snapshot = json.loads(await admin.fetchval('SELECT input_snapshot FROM public.ad_jobs WHERE id=$1', job_id))
+    prepared = json.loads(row['prepared_input'])['request']
+    submission = dict(binding=route.input_binding, snapshot=snapshot, prepared=prepared,
+                      job=dict(year=2026, state='ready', product=prepared['today']['featured']['name'],
+                               facts=prepared['today']['featured']['description'],
+                               business=project_business(prepared)),
+                      photo_base64=base64.b64encode(photo.body).decode())
+    asset = dict(id=str(binding.source_asset_id), store_id=str(binding.store_id),
+                 content_type='image/jpeg', sha256=photo.sha256, byte_length=len(photo.body),
+                 width=photo.width, height=photo.height)
+    now = datetime.now(timezone.utc)
+    expiry = (now+timedelta(minutes=5)).isoformat()
+    manifest = intake_manifest()
+    dsns = lambda login: f'postgresql://{login}:{password}@127.0.0.1:{port}/postgres'
+
+    await admin.execute("UPDATE ad_execution.workflows SET stage='image' WHERE job_id=$1", job_id)
+    try:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def write(name, value):
+                path = root/name
+                path.write_bytes(value if isinstance(value, bytes) else json.dumps(value).encode())
+                path.chmod(0o600)
+                return str(path)
+
+            binding_data = {key: str(getattr(binding,key)) for key in
+                            ('store_id','job_id','source_asset_id','image_job_id','snapshot_sha256','source_sha256')}
+            binding_data.update(revision=1, image_revision=1, engine_version=binding.engine.version,
+                                engine_package_sha256=binding.engine.package_sha256)
+            service = dict(origin='https://fixture.invalid', ca_file=str(certificate),
+                           token_file=write('token', b'local-fixture-bearer'), token_expires_at=expiry)
+            profile = dict(actor_id=str(owner_base.A), binding_file=write('binding', binding_data),
+                snapshot_file=write('snapshot', snapshot), submission_file=write('submission', submission),
+                photo_asset_file=write('asset', asset), approval_file=str(root/'approval'),
+                executor_dsn_file=write('executor', dsns('quokka_ad_executor_login').encode()),
+                executor_ca_file=str(certificate), current_dsn_file=write('reader', dsns(role).encode()),
+                current_read_login=role, current_ca_file=str(certificate),
+                intake_manifest_file=write('intake', manifest['image_intake_manifest']),
+                intake_sha256=manifest['image_intake_sha256'], llm=service,
+                image={**service,'scope':route.scope,'http_sha256':route.runtime_sha256,
+                       'worker_sha256':route.worker_sha256},
+                r2=dict(endpoint='https://'+'a'*32+'.r2.cloudflarestorage.com',
+                        bucket='synthetic-results', credentials_dir=str(root/'results')),
+                limits=dict(max_width=4096,max_height=4096,max_pixels=12000000), registration=None)
+            wrapper = dict(native_profile_file=write('native', profile),
+                execution_window=dict(approved=True, policy_id=str(uuid4()), max_steps=1,
+                    valid_from=(now-timedelta(minutes=5)).isoformat(),expires_at=expiry),
+                signals_root=str(root/'signals'),open_signal_file=str(root/'open'),
+                receipt_state_dir=str(root/'receipts'),permit_request_id=str(uuid4()),
+                permit_reservation_id=str(uuid4()))
+            env = dict(QUOKKA_AUTO_WORKER_ENABLED='true', QUOKKA_AUTO_WORKER_PROFILE=write('auto', wrapper),
+                       OWNER_SOURCE_DATABASE_URL=dsns('quokka_owner_source_reader'),
+                       DATABASE_SSL_ROOT_CERT=str(certificate))
+            health_requests = []
+            async def mock_service(request):
+                health_requests.append((request.method, request.url.path))
+                assert (request.method, request.url.path) == ('GET', '/health')
+                return httpx.Response(200, json={'status':'ok', 'contracts_version':'0.1.0'})
+            def open_mock_service(spec, **kwargs):
+                return ServiceHTTP(http_settings(spec['origin']), transport=httpx.MockTransport(mock_service))
+
+            reads = []
+            class MockSourceStore:
+                async def fetch(self, bound_source, artifact, remaining):
+                    assert bound_source == (binding.store_id, binding.source_asset_id)
+                    artifact.verify(photo.body, 'image/jpeg')
+                    reads.append(artifact.object_key(bound_source))
+                    return photo.body
+
+            @asynccontextmanager
+            async def open_mock_source():
+                yield MockSourceStore()
+
+            with (patch.dict('os.environ', env, clear=True),
+                  patch('app.services.v6z6_native_config._service', side_effect=open_mock_service),
+                  patch('app.services.auto_worker_v6z6.create_worker_read_storage', side_effect=open_mock_source)):
+                result = await run_worker_process('app.services.auto_worker_v6z6:create_runtime',
+                    cli_enabled=True, max_cycles=1, install_signals=False)
+            assert (result.cycles, result.step_errors, result.steps_executed) == (1,0,0), result
+            assert health_requests == [('GET', '/health')] and reads == [original_key(binding.store_id,binding.source_asset_id)]
+            assert await admin.fetchval('SELECT lease_token FROM ad_execution.workflows WHERE job_id=$1',job_id) is None
+            print('PASS: enabled v6z6 CLI executes one isolated poll, validates the original, and rejects an Image step without a permit',flush=True)
+    finally:
+        await admin.execute("UPDATE ad_execution.workflows SET stage='brief' WHERE job_id=$1", job_id)
 
 
 async def run(port, password, certificate):
@@ -384,6 +498,7 @@ async def run(port, password, certificate):
         assert stored_prepared['request']['store']['intro'] == store_intro_text
         assert stored_prepared['request']['today']['featured']['description'] == menu_desc_text
         print('PASS: persisted workflows.prepared_input matches PR #115 prepare_job_input(job, source) losslessly', flush=True)
+        await verify_enabled_worker(admin, good_job_id, photo, wf_row, port, password, certificate)
 
         # 6. Verify SQLRegistrationInspector against real PostgreSQL (exact replay vs real conflict)
         inspected = await sql_inspector.get_registration(good_job_id, 1)

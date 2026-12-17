@@ -159,11 +159,30 @@ class R2PrivateStore:
                     stored = await self._request('GET',key,artifact,b'',left())
                 if stored is None:
                     raise ExecutionError('STORAGE_NOT_OBSERVED')
-                return dict(object_key=key,content_type=artifact.content_type,byte_length=artifact.byte_length,
-                    sha256=artifact.sha256,verified_at=self.clock().isoformat())
+                return self._verified_receipt(key, artifact)
         except asyncio.CancelledError:
             raise
         except ExecutionError:
             raise
         except Exception:
             raise ExecutionError('STORAGE_UNAVAILABLE') from None
+
+    async def verify_existing(self, binding, artifact, remaining):
+        """Build a receipt with authenticated GET and the persisted artifact metadata."""
+        key = artifact.object_key(binding)
+        try:
+            async with asyncio.timeout(remaining):
+                stored = await self._request('GET', key, artifact, b'', remaining)
+                if stored is None:
+                    raise ExecutionError('STORAGE_NOT_OBSERVED')
+                return self._verified_receipt(key, artifact)
+        except asyncio.CancelledError:
+            raise
+        except ExecutionError:
+            raise
+        except Exception:
+            raise ExecutionError('STORAGE_READ_UNCERTAIN') from None
+
+    def _verified_receipt(self, key, artifact):
+        return dict(object_key=key,content_type=artifact.content_type,byte_length=artifact.byte_length,
+            sha256=artifact.sha256,verified_at=self.clock().isoformat())

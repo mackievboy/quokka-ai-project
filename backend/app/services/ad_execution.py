@@ -231,14 +231,20 @@ class Artifact:
         if self.derived_from_sha256 is not None: digest(self.derived_from_sha256)
 
     def object_key(self, binding):
-        asset_id = uuid5(binding.dispatch_id, self.name)
-        return (f'stores/{binding.store_id}/ad-jobs/{binding.job_id}/revisions/{binding.revision}/'
-                f'{binding.channel}/{binding.attempt}/{asset_id}.{MIME_EXTENSIONS[self.content_type]}')
+        return artifact_object_key(binding.store_id, binding.job_id, binding.revision,
+            binding.channel, binding.attempt, binding.dispatch_id, self.name,
+            MIME_EXTENSIONS[self.content_type])
 
     def verify(self, body, content_type):
         if (type(body) is not bytes or content_type != self.content_type or len(body) != self.byte_length
                 or hashlib.sha256(body).hexdigest() != self.sha256):
             raise ExecutionError('ARTIFACT_INTEGRITY_MISMATCH')
+
+
+def artifact_object_key(store_id, job_id, revision, channel, attempt, dispatch_id, name, extension):
+    asset_id = uuid5(dispatch_id, name)
+    return (f'stores/{store_id}/ad-jobs/{job_id}/revisions/{revision}/'
+            f'{channel}/{attempt}/{asset_id}.{extension}')
 
 
 def image_artifacts(channel, files):

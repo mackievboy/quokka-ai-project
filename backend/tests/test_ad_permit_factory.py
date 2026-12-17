@@ -9,7 +9,9 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
+from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 TESTS_DIR = str(Path(__file__).resolve().parent)
@@ -44,6 +46,8 @@ from app.services.ad_permit_handoff import (
 from app.services.auto_worker_v6z6 import (
     FEATURE_FLAG_ENV,
     PROFILE_PATH_ENV,
+    ScopedNativeWorker,
+    SQLRunnableBindingSelector,
     V6ImageReadyzChecker,
     V6PermittedBoundWorkerFactory,
     create_runtime,
@@ -67,6 +71,7 @@ from test_ad_auto_worker import (
 )
 from test_service_adapters import credential, settings as http_settings
 from test_v6z6_validation import intake_manifest
+from test_ad_auto_worker import run_ad_auto_worker
 
 
 BASE_NOW = datetime(2026, 12, 17, 11, 0, 0, tzinfo=timezone.utc)
@@ -769,44 +774,125 @@ class TwoStageSupervisorAndFactoryTests(IsolatedAsyncioTestCase):
             create_runtime({FEATURE_FLAG_ENV: 'true'})
         self.assertEqual(err3.exception.code, 'AUTO_WORKER_PROFILE_REQUIRED')
 
-        # Even with valid profile + feature flag, live runtime remains fail-closed until issuers are activated
-        manifest_info = intake_manifest()
-        manifest_bytes = manifest_info['image_intake_manifest']
-        manifest_sha = manifest_info['image_intake_sha256']
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            manifest_file = _write_0600(root / 'intake.json', manifest_bytes)
-            profile = {
-                'executor_dsn_file': str(root / 'exec'),
-                'executor_ca_file': str(root / 'ca'),
-                'source_dsn_file': str(root / 'src'),
-                'source_ca_file': str(root / 'ca'),
-                'current_dsn_file': str(root / 'cur'),
-                'current_ca_file': str(root / 'ca'),
-                'current_read_login': 'quokka_current_reader',
-                'cost_dsn_file': str(root / 'cost'),
-                'cost_ca_file': str(root / 'ca'),
-                'policy_id': str(POLICY_ID),
-                'intake_manifest_file': str(manifest_file),
-                'signals_root': str(root / 'signals'),
-                'open_signal_file': str(root / 'open.json'),
-                'receipt_state_dir': str(root / 'receipts'),
-                'runtime_pins': {
-                    'http_sha256': HTTP_RUNTIME_SHA,
-                    'worker_sha256': WORKER_RUNTIME_SHA,
-                    'intake_sha256': manifest_sha,
-                },
-                'llm': {},
-                'image': {},
-                'r2': {},
-                'limits': {'max_width': 4096, 'max_height': 4096, 'max_pixels': 12_000_000},
-            }
-            profile_file = _write_0600(root / 'profile.json', json_bytes(profile, 32768))
-            runtime = create_runtime({
-                FEATURE_FLAG_ENV: 'true',
-                PROFILE_PATH_ENV: str(profile_file),
-            })
-            with self.assertRaises(ExecutionError) as err4:
-                async with runtime:
-                    pass
-            self.assertEqual(err4.exception.code, 'AUTO_WORKER_LIVE_FACTORY_NOT_ACTIVATED')
+            profile = _write_0600(root / 'old-profile.json', b'{}')
+            with self.assertRaises(ExecutionError) as invalid:
+                create_runtime({FEATURE_FLAG_ENV: 'true', PROFILE_PATH_ENV: str(profile)})
+            self.assertEqual(invalid.exception.code, 'AUTO_WORKER_PROFILE_REJECTED')
+
+    async def test_cli_runs_scoped_worker_and_denies_closed_window(self):
+        binding = _build_revision_binding_for_runtime()
+        now = datetime.now(timezone.utc)
+        prepared = {'store': {}, 'today': {}}
+        photo_meta = dict(content_type='image/jpeg', byte_length=len(SOURCE_BYTES), width=4, height=3)
+        source = CompletedJobSource(
+            binding.store_id, binding.job_id, binding.source_asset_id, binding.source_sha256,
+            'image/jpeg', len(SOURCE_BYTES), 4, 3, original_key(binding.store_id, binding.source_asset_id),
+            None, None,
+        )
+        native = SimpleNamespace(binding=binding, photo_asset=photo_meta, photo=SOURCE_BYTES,
+            store_intro=None, featured_description=None, request={'prepared': prepared},
+            repository=SimpleNamespace(workflow_status=AsyncMock(return_value={
+                'prepared_input': json.dumps({'_backend_llm_format': 'v6z6', 'request': prepared})})),
+            image=ServiceHTTP(http_settings()), image_credentials=AsyncMock(),
+            profile={'image': {'http_sha256': HTTP_RUNTIME_SHA, 'worker_sha256': WORKER_RUNTIME_SHA},
+                     'intake_sha256': INTAKE_RUNTIME_SHA})
+
+        @asynccontextmanager
+        async def native_context(_path):
+            yield native
+
+        @asynccontextmanager
+        async def storage_context():
+            yield storage
+
+        storage = SimpleNamespace(fetch=AsyncMock(return_value=SOURCE_BYTES))
+        source_reader = SimpleNamespace(resolve_job_source=AsyncMock(return_value=source))
+        pool = object()
+        factory = 'app.services.auto_worker_v6z6:create_runtime'
+        target = 'app.services.auto_worker_v6z6'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            window = dict(approved=True, policy_id=str(POLICY_ID), max_steps=2,
+                          valid_from=(now-timedelta(minutes=5)).isoformat(),
+                          expires_at=(now+timedelta(minutes=5)).isoformat())
+            config = dict(native_profile_file=str(root/'native.json'), execution_window=window,
+                          signals_root=str(root/'signals'), open_signal_file=str(root/'open.json'),
+                          receipt_state_dir=str(root/'receipts'), permit_request_id=str(uuid4()),
+                          permit_reservation_id=str(uuid4()))
+            profile = _write_0600(root/'profile.json', json_bytes(config, 32768))
+            env = {FEATURE_FLAG_ENV: 'true', PROFILE_PATH_ENV: str(profile)}
+            with (patch.dict(os.environ, env),
+                  patch(f'{target}.NativeRuntime', side_effect=native_context) as open_native,
+                  patch(f'{target}._stdlib_binding', return_value=binding),
+                  patch(f'{target}.load_source_reader_database', return_value=SimpleNamespace(connect_timeout=5)),
+                  patch(f'{target}.open_database', new=AsyncMock(return_value=pool)),
+                  patch(f'{target}.close_database', new=AsyncMock()) as close_database,
+                  patch(f'{target}.JobSourceReader', return_value=source_reader),
+                  patch(f'{target}.create_worker_read_storage', side_effect=storage_context),
+                  patch.object(SQLRunnableBindingSelector, '__init__', return_value=None),
+                  patch.object(SQLRunnableBindingSelector, 'select_runnable_bindings',
+                               new=AsyncMock(return_value=(RunnableBindingCandidate(binding, 'image'),)))):
+                run = run_ad_auto_worker.run_worker_process
+                summary = await run(factory, cli_enabled=True, environ=env, max_cycles=1, install_signals=False)
+                self.assertEqual((summary.cycles, summary.steps_executed, summary.step_errors), (1, 0, 0))
+                storage.fetch.assert_awaited_once()
+                native.image_credentials.assert_not_awaited()  # missing file permit never reaches readyz
+                close_database.assert_awaited_once_with(pool, 5)
+                window['approved'] = False
+                _write_0600(profile, json_bytes(config, 32768))
+                with self.assertRaises(ExecutionError) as denied:
+                    await run(factory, cli_enabled=True, environ=env, max_cycles=1, install_signals=False)
+                self.assertEqual(denied.exception.code, 'AUTO_WORKER_EXECUTION_WINDOW_CLOSED')
+                open_native.assert_called_once()
+                close_database.assert_awaited_once()
+
+    async def test_scoped_worker_rejects_r2_bytes_before_lease(self):
+        binding = _build_revision_binding_for_runtime()
+        metadata = dict(content_type='image/jpeg', byte_length=len(SOURCE_BYTES), width=4, height=3)
+        native = SimpleNamespace(binding=binding, photo_asset=metadata, photo=SOURCE_BYTES,
+                                 store_intro=None, featured_description=None)
+        source = CompletedJobSource(
+            binding.store_id, binding.job_id, binding.source_asset_id, binding.source_sha256,
+            'image/jpeg', len(SOURCE_BYTES), 4, 3, original_key(binding.store_id, binding.source_asset_id),
+            None, None,
+        )
+        worker = ScopedNativeWorker(native, SimpleNamespace(resolve_job_source=AsyncMock(return_value=source)),
+                                    SimpleNamespace(fetch=AsyncMock(return_value=b'wrong bytes')), uuid4(), uuid4(),
+                                    SimpleNamespace(allow_execution=AsyncMock(return_value=True)))
+        with self.assertRaises(ExecutionError) as mismatch:
+            async with worker.open_brief_worker(binding):
+                self.fail('mismatched bytes must never reach a lease')
+        self.assertEqual(mismatch.exception.code, 'SOURCE_BINDING_REJECTED')
+
+    async def test_permit_expectations_bind_the_exact_stored_brief_and_prepared_hash(self):
+        binding = _build_revision_binding_for_runtime()
+        prepared = {'today': {'featured': {'name': '메뉴'}}, 'store': {'name': '테스트'}}
+        brief = b'{"brief":"stored"}'
+        expected_brief = hashlib.sha256(brief).hexdigest()
+        approval = {'brief_body_sha256': expected_brief}
+
+        @asynccontextmanager
+        async def transaction():
+            yield SimpleNamespace(fetchval=AsyncMock(return_value=brief))
+
+        native = SimpleNamespace(binding=binding, route=SimpleNamespace(scope=SCOPE),
+            repository=SimpleNamespace(transaction=transaction), approval=lambda: approval,
+            request={'prepared': prepared, 'job': {'facts': '테스트'}})
+        request_id, reservation_id = uuid4(), uuid4()
+        worker = ScopedNativeWorker(native, None, None, request_id, reservation_id, None)
+        facts = await worker.resolve_permit_expectations(binding)
+        self.assertEqual(facts['prepared_sha256'], hashlib.sha256(
+            json_bytes(prepared, 32768, sort_keys=True)).hexdigest())
+        self.assertEqual((facts['brief_sha256'], facts['request_id'], facts['reservation_id']),
+                         (expected_brief, request_id, reservation_id))
+        approval['brief_body_sha256'] = '0'*64
+        with self.assertRaises(ExecutionError) as mismatch:
+            await worker.resolve_permit_expectations(binding)
+        self.assertEqual(mismatch.exception.code, 'V6_NATIVE_BRIEF_REQUIRED')
+
+
+def _build_revision_binding_for_runtime():
+    return RevisionBinding(uuid4(), uuid4(), 1, hashlib.sha256(b'snapshot').hexdigest(),
+                           uuid4(), SOURCE_SHA, uuid4(), 1, ENGINE)

@@ -4,12 +4,14 @@ import os
 import unittest
 from datetime import datetime, timezone
 from unittest.mock import patch
+from uuid import UUID, uuid5
 
 import httpx
 import jwt
 
 from infrastructure.cloudflare.r2_issuer.app import (
     ISSUE_PATH,
+    JOB_ISSUE_PATH,
     MAX_REQUEST_BYTES,
     IssuerSettings,
     create_app,
@@ -28,6 +30,23 @@ REQUEST = {
     "content_type": "image/jpeg",
     "purpose": "relay_read",
 }
+JOB_SETTINGS = IssuerSettings("0" * 32, "job-access-key", "job-signing-secret-used-in-local-tests",
+                              "job-worker-bearer")
+JOB_AUTH = {"Authorization": f"Bearer {JOB_SETTINGS.service_bearer}"}
+DISPATCHES = {"sns": "00000000-0000-4000-8000-000000000003",
+              "landing": "00000000-0000-4000-8000-000000000004"}
+JOB_KEYS = [
+    f"stores/{REQUEST['store_id']}/ad-jobs/{REQUEST['asset_id']}/revisions/7/"
+    f"{channel}/1/{uuid5(UUID(DISPATCHES[channel]), name)}.{extension}"
+    for channel, name, extension in (
+        ("sns", "sns_final", "png"), ("sns", "sns_base_art", "png"),
+        ("sns", "sns_artwork", "svg"), ("sns", "sns_information", "svg"),
+        ("sns", "sns_information_fields", "json"), ("sns", "app_thumbnail", "jpg"),
+        ("landing", "landing_image", "png"), ("landing", "landing_result", "json"),
+    )
+]
+JOB_REQUEST = {"store_id": REQUEST["store_id"], "job_id": REQUEST["asset_id"],
+               "revision": 7, "dispatch_ids": DISPATCHES, "object_keys": JOB_KEYS}
 
 
 class IssuerTests(unittest.IsolatedAsyncioTestCase):
@@ -47,6 +66,52 @@ class IssuerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(error["fields"], list(fields))
         self.assertNotIn(SETTINGS.service_bearer, response.text)
         self.assertNotIn(SETTINGS.parent_secret_access_key, response.text)
+
+    async def test_job_route_requires_separate_configuration_and_authentication(self):
+        disabled = await self.client.post(JOB_ISSUE_PATH, json=JOB_REQUEST, headers=JOB_AUTH)
+        self.assertEqual(disabled.status_code, 404)
+        with self.assertRaises(RuntimeError):
+            create_app(SETTINGS, job_settings=SETTINGS)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(SETTINGS, job_settings=JOB_SETTINGS)),
+            base_url="https://issuer.test",
+        ) as client:
+            denied = await client.post(JOB_ISSUE_PATH, json=JOB_REQUEST, headers=AUTH)
+            self.assert_error(denied, 401, "SERVICE_AUTHENTICATION_FAILED")
+            denied = await client.post(ISSUE_PATH, json=REQUEST, headers=JOB_AUTH)
+            self.assert_error(denied, 401, "SERVICE_AUTHENTICATION_FAILED")
+
+    async def test_job_route_signs_only_the_eight_recomputed_keys(self):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(SETTINGS, job_settings=JOB_SETTINGS)),
+            base_url="https://issuer.test",
+        ) as client:
+            for overrides in (
+                {"object_keys": JOB_KEYS[:-1]},
+                {"object_keys": JOB_KEYS[:-1] + [JOB_KEYS[0]]},
+                {"object_keys": JOB_KEYS[:-1] + [JOB_KEYS[-1].replace("/landing/1/", "/landing/2/")]},
+                {"object_keys": JOB_KEYS[:-1] + [JOB_KEYS[-1].replace(REQUEST["store_id"], REQUEST["asset_id"])]},
+                {"object_keys": JOB_KEYS[:-1] + [JOB_KEYS[-1].replace("/revisions/7/", "/revisions/6/")]},
+                {"dispatch_ids": {**DISPATCHES, "landing": DISPATCHES["sns"]}},
+                {"actions": ["DeleteObject"]},
+                {"bucket": "other-bucket"},
+            ):
+                response = await client.post(JOB_ISSUE_PATH, json={**JOB_REQUEST, **overrides}, headers=JOB_AUTH)
+                self.assert_error(response, 400, "INVALID_CREDENTIAL_REQUEST")
+            response = await client.post(JOB_ISSUE_PATH, json=JOB_REQUEST, headers=JOB_AUTH)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        result = response.json()
+        self.assertEqual(result["r2_endpoint"], f"https://{JOB_SETTINGS.r2_host}")
+        self.assertEqual(result["object_keys"], JOB_KEYS)
+        token = base64.b64decode(result["session_token"], validate=True).removeprefix(b"jwt/")
+        claims = jwt.decode(token, JOB_SETTINGS.parent_secret_access_key, algorithms=["HS256"],
+                            issuer=JOB_SETTINGS.parent_access_key_id, audience=JOB_SETTINGS.r2_host)
+        self.assertEqual(claims["bucket"], "quokka-dev-ad-results")
+        self.assertEqual(claims["actions"], ["PutObject", "GetObject"])
+        self.assertEqual(claims["paths"], {"prefixPaths": [], "objectPaths": JOB_KEYS})
+        self.assertEqual(claims["exp"] - claims["iat"], 120)
+        self.assertEqual(result["secret_access_key"], hashlib.sha256(token).hexdigest())
 
     async def test_read_credentials_are_signed_for_one_key_and_one_action(self):
         response = await self.client.post(ISSUE_PATH, json=REQUEST, headers=AUTH)

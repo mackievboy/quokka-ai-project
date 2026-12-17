@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 FROM python:3.12-slim
 
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
+    DATABASE_SSL_ROOT_CERT=/app/certs/prod-ca-2021.crt
 WORKDIR /app
 COPY requirements.txt requirements-v6z6.txt requirements-llm-v6z6.txt requirements-image-v6z6.txt ./
 RUN pip install --no-cache-dir -r requirements-v6z6.txt
@@ -10,6 +11,8 @@ RUN --mount=type=bind,source=vendor,target=/wheels,readonly \
         -r requirements-llm-v6z6.txt -r requirements-image-v6z6.txt && pip check
 COPY app/ ./app/
 COPY certs/ ./certs/
+COPY uvicorn-log-config.json ./uvicorn-log-config.json
+COPY scripts/run_ad_auto_worker.py scripts/run_v6z6_native_once.py ./scripts/
 
-# Package preparation image only. No default worker/factory/DB/model activation.
+# Management API and worker each require an explicit command.
 CMD ["python", "-B", "-m", "app.services.v6z6_package_check"]

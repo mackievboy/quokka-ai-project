@@ -23,7 +23,7 @@ async def run_operation(factory_name, operation, *, dispatch_id=None, allow_regi
     factory = getattr(importlib.import_module(module), name)
     if not callable(factory) or inspect.iscoroutinefunction(factory):
         raise ExecutionError('V6_NATIVE_FACTORY_NOT_APPROVED')
-    runtime = factory()
+    runtime = factory(storage_recovery=True) if operation == 'reconcile-storage' else factory()
     if not hasattr(runtime, '__aenter__') or not hasattr(runtime, '__aexit__'):
         raise ExecutionError('V6_NATIVE_FACTORY_NOT_APPROVED')
     async with runtime as active:
@@ -53,14 +53,14 @@ def main(argv=None):
                         help='separate explicit gate; private registration settings also required')
     parser.add_argument('operation', nargs='?', choices=('preflight','preflight-brief',
                         'register','register-brief','advance','advance-brief',
-                        'reconcile-image','reconcile-channel'))
+                        'reconcile-image','reconcile-channel','reconcile-storage'))
     parser.add_argument('dispatch_id', nargs='?')
     args = parser.parse_args(argv)
     operation = args.operation or ('advance' if args.run_once else None)
     if (operation is None or (args.run_once and args.operation is not None)
             or (args.allow_register and operation not in ('register', 'register-brief'))
-            or (operation == 'reconcile-channel') != (args.dispatch_id is not None)):
-        parser.error('Choose exactly one operation; reconcile-channel needs one dispatch ID')
+            or (operation in ('reconcile-channel','reconcile-storage')) != (args.dispatch_id is not None)):
+        parser.error('Choose exactly one operation; channel and storage reconciliation need one dispatch ID')
     try:
         dispatch_id = UUID(args.dispatch_id) if args.dispatch_id is not None else None
     except ValueError:

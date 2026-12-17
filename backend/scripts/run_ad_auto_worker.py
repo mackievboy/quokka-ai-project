@@ -17,7 +17,7 @@ from app.services.ad_auto_worker import AutoWorkerRunner, BoundWorkerSupervisor,
 from app.services.ad_execution import ExecutionError
 
 FEATURE_FLAG_ENV = 'QUOKKA_AUTO_WORKER_ENABLED'
-APPROVED_FACTORY_RE = re.compile(r'app\.services\.auto_worker_[a-z_]{1,64}:create_runtime')
+APPROVED_FACTORY_RE = re.compile(r'app\.services\.auto_worker_[a-z][a-z0-9_]{0,63}:create_runtime')
 
 
 def feature_enabled(environ=None) -> bool:
