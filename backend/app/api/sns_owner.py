@@ -12,15 +12,37 @@ from app.services.sns_publication_sql import PublicationRepository
 PATH = "/owner/stores/{store_id}/ad-jobs/{job_id}/instagram"
 
 
-def attach_instagram(app, *, publisher_pool, account, connection, sign_jpeg, clock_policy):
-    """Compose before startup. The owner result service owns auth and its read-only pool."""
+def _require_publish_asset_store(publish_asset_store):
+    repository = getattr(publish_asset_store, "repository", None)
+    if (
+        publish_asset_store is None
+        or repository is None
+        or not callable(getattr(repository, "verify_completed", None))
+    ):
+        raise PublicationError("INVALID_PUBLICATION_CONFIGURATION")
+    return publish_asset_store
+
+
+def attach_instagram(app, *, publisher_pool, account, connection, sign_jpeg, clock_policy,
+                     publish_asset_store):
+    """Compose before startup. Requires a valid publish_asset_store (Fail-Closed)."""
+    store = _require_publish_asset_store(publish_asset_store)
     publications = PublicationRepository(publisher_pool)
 
-    async def read(actor, store, job):
+    async def read(actor, store_id, job):
         load = owner_source(app.state.runtime.repository, publications, account)
-        return await load(actor, store, job)
+        return await load(actor, store_id, job)
 
-    service = OwnerInstagram(publications, read, account, connection, sign_jpeg, clock_policy)
+    service = OwnerInstagram(
+        publications,
+        read,
+        account,
+        connection,
+        sign_jpeg,
+        clock_policy,
+        publish_asset_store=store,
+        require_publish_asset_store=True,
+    )
     app.include_router(instagram_router(service))
     return service
 

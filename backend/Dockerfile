@@ -6,7 +6,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt \
+    && pip check \
+    && python -c "import PIL; from PIL import Image, ImageCms, ImageOps; assert PIL.__version__ == '11.1.0'"
 COPY app/ ./app/
 COPY certs/ ./certs/
 COPY uvicorn-log-config.json ./uvicorn-log-config.json
