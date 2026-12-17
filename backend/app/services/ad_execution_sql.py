@@ -181,7 +181,7 @@ class ExecutionRepository:
         return row
 
     async def enqueue(self, store_id, job_id, source_asset_id, source_sha256, budgets, request_key, *,
-                      plan, expected_revision=0, image_job_id=None, featured_description=None):
+                      plan, expected_revision=0, image_job_id=None, featured_description=None, store_intro=None):
         """Trusted backend command after original-asset authorization; no HTTP route."""
         if any(not isinstance(v, UUID) for v in (store_id,job_id,source_asset_id,request_key)) or type(budgets) is not Budgets:
             raise ExecutionError('INVALID_EXECUTION_INPUT')
@@ -189,9 +189,11 @@ class ExecutionRepository:
             raise ExecutionError('INVALID_EXECUTION_INPUT')
         if image_job_id is not None and (not isinstance(image_job_id, UUID) or expected_revision != 0):
             raise ExecutionError('INVALID_EXECUTION_INPUT')
-        if featured_description is not None and self.llm_format != 'v6z6':
+        if (featured_description is not None or store_intro is not None) and self.llm_format != 'v6z6':
             raise ExecutionError('INVALID_EXECUTION_INPUT')
         validate_featured_description(featured_description)
+        if store_intro is not None and (type(store_intro) is not str or not store_intro.strip() or len(store_intro)>50):
+            raise ExecutionError('AD_INPUT_REJECTED', ('store.intro',))
         digest(source_sha256)
         if type(plan) is not WorkflowPlan or plan.brief_seconds+plan.image_submit_seconds+plan.post_seconds+budgets.storage_seconds>=budgets.total_seconds:
             raise ExecutionError('INVALID_STAGE_BUDGETS')
@@ -203,6 +205,8 @@ class ExecutionRepository:
             request['llm_format'] = self.llm_format
         if featured_description is not None:
             request['featured_description'] = featured_description
+        if store_intro is not None:
+            request['store_intro'] = store_intro
         fingerprint = snapshot_hash(request)
         async with self.transaction() as c:
             control = await self._control(c)
@@ -221,7 +225,8 @@ class ExecutionRepository:
                                    plan.engine.version,plan.engine.package_sha256):
                 raise ExecutionError('ENGINE_NOT_APPROVED')
             prepared=prepare_input(json.loads(job['input_snapshot']),
-                                   featured_description=featured_description)
+                                   featured_description=featured_description,
+                                   store_intro=store_intro)
             if self.llm_format != 'legacy':
                 prepared={'_backend_llm_format':self.llm_format,'request':prepared}
             pending = await c.fetchval("SELECT count(*) FROM ad_execution.attempts WHERE state IN ('queued','running','unknown')")

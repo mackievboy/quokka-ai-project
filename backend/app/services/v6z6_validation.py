@@ -50,9 +50,35 @@ def approved_featured_description(submission):
         raise ExecutionError('SOURCE_BINDING_REJECTED') from None
 
 
+def approved_store_intro(submission):
+    """Preserve optional approved store intro without altering older submissions."""
+    if submission is None:
+        return None
+    try:
+        if type(submission) is not dict:
+            raise ValueError()
+        prepared = submission.get('prepared')
+        if prepared is None:
+            return None
+        store = prepared['store']
+        if type(store) is not dict:
+            raise ValueError()
+        if 'intro' not in store:
+            return None
+        intro = store['intro']
+        if type(intro) is not str or not intro.strip() or len(intro) > 50:
+            raise ValueError()
+        return intro
+    except (KeyError, TypeError, ValueError):
+        raise ExecutionError('SOURCE_BINDING_REJECTED') from None
+
+
 def prepare_v6_input(snapshot, submission=None):
-    return prepare_input(snapshot,
-                         featured_description=approved_featured_description(submission))
+    return prepare_input(
+        snapshot,
+        featured_description=approved_featured_description(submission),
+        store_intro=approved_store_intro(submission),
+    )
 
 
 @dataclass(frozen=True, repr=False)
