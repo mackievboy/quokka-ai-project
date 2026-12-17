@@ -43,9 +43,9 @@ export function OwnerRegistrationScreen({ navigation }: Props) {
   const [businessNumber, setBusinessNumber] = useState(ownerApiMode === 'backend' ? '' : ownerApplication?.businessNumber ?? MOCK_BUSINESS_NUMBER)
   const [openingDate, setOpeningDate] = useState('')
   const [businessName, setBusinessName] = useState(ownerApiMode === 'backend' ? '' : ownerApplication?.businessName ?? MOCK_BUSINESS_NAME)
-  const [truckName, setTruckName] = useState(ownerApplication?.truckName ?? '행복 붕어빵 트럭')
+  const [truckName, setTruckName] = useState(ownerApiMode === 'backend' ? '' : ownerApplication?.truckName ?? '행복 붕어빵 트럭')
   const [category, setCategory] = useState(ownerApplication?.category ?? '분식')
-  const [operatingArea, setOperatingArea] = useState(ownerApplication?.operatingArea ?? '서울숲·성수동 일대')
+  const [operatingArea, setOperatingArea] = useState(ownerApiMode === 'backend' ? '' : ownerApplication?.operatingArea ?? '서울숲·성수동 일대')
   const [description, setDescription] = useState(ownerApplication?.description ?? '')
   const [scenario, setScenario] = useState<OwnerApplicationScenario>('auto-approve')
   const [errors, setErrors] = useState<FieldErrors>({})
@@ -58,7 +58,7 @@ export function OwnerRegistrationScreen({ navigation }: Props) {
   useEffect(() => {
     setErrors({})
     if (ownerApiMode === 'backend') {
-      setRepresentativeName(''); setBusinessNumber(''); setOpeningDate(''); setBusinessName(''); setDescription(''); setSubmitting(false); setVerificationMessage(null); setVerificationSuccess(false); setVerifiedBusinessKey(null); setStep(0)
+      setRepresentativeName(''); setBusinessNumber(''); setOpeningDate(''); setBusinessName(''); setTruckName(''); setOperatingArea(''); setDescription(''); setSubmitting(false); setVerificationMessage(null); setVerificationSuccess(false); setVerifiedBusinessKey(null); setStep(0)
     }
     return () => { verificationRef.current?.abort(); verificationRef.current = null }
   }, [account?.id, ownerApiMode])

@@ -41,7 +41,7 @@ import { AdGeneratingScreen } from './src/pages/owner/AdGeneratingScreen'
 import { AdManagementScreen } from './src/pages/owner/AdManagementScreen'
 import { AdResultScreen } from './src/pages/owner/AdResultScreen'
 import { AdReviewScreen } from './src/pages/owner/AdReviewScreen'
-import { BackendAdCreatorScreen, BackendAdReviewScreen, BackendAdJobScreen } from './src/pages/owner/BackendAdFlowScreens'
+import { BackendAdCreatorScreen, BackendAdHistoryScreen, BackendAdReviewScreen, BackendAdJobScreen } from './src/pages/owner/BackendAdFlowScreens'
 import { OwnerArchiveReviewScreen } from './src/pages/owner/OwnerArchiveReviewScreen'
 import { OwnerRc2ResultReviewScreen } from './src/pages/owner/OwnerRc2ResultReviewScreen'
 import { isDevArchiveReviewEnabled } from './src/features/ownerApi/archiveReviewTarget'
@@ -129,7 +129,7 @@ function OwnerTabNavigator() {
   const { season } = useSeasonalTheme()
   if (ownerApiMode === 'backend' && backendOwnerLoading) return <AppScreen eyebrow="OWNER STUDIO" title="점주 스튜디오"><StatusView tone="loading" title="매장 관리 권한을 확인하고 있어요" description="서버에서 관리 가능한 매장 정보를 불러오는 중입니다." /></AppScreen>
   if (!hasOwnerAccess) return <OwnerAccessRequiredScreen />
-  if (ownerApiMode === 'backend') return <AppScreen eyebrow="OWNER STUDIO" title="관리 매장" subtitle="서버에서 확인된 관리 매장을 확인하세요.">{backendOwnerStores.map(store => <AppCard key={store.id}><Text style={{ color: colors.brown, fontSize: 15, fontWeight: '900' }}>{store.name}</Text><Text style={{ color: colors.brownSoft, marginTop: 4, fontSize: 11 }}>매장 권한 확인 완료 · 카테고리 {store.categoryCode}</Text></AppCard>)}<StatusView tone="info" title="공개 등록 메뉴·영업 회차로 광고 접수 가능" description="공개 조회에 등록된 관리 매장은 메뉴·영업 회차를 선택해 실제 광고 작업을 접수할 수 있습니다. 비공개 매장·매장/메뉴 수정 및 점주 전용 목록 API는 후속 연동 대상입니다." />{isDevRc2ResultReviewEnabled() ? <AppButton variant="secondary" label="RC2 결과 조회 (읽기 전용)" onPress={() => navigation.navigate('OwnerRc2ResultReview')} /> : null}<AppButton label="광고 작업 접수" onPress={() => navigation.navigate('OwnerAdCreator')} /><AppButton variant="secondary" label="관리 매장 새로고침" onPress={refreshBackendOwnerStores} /><AppButton variant="ghost" label="계정 설정" onPress={() => navigation.navigate('AccountSettings')} /><AppButton variant="ghost" label="소비자 화면으로 돌아가기" onPress={() => navigation.navigate('CustomerTabs')} /></AppScreen>
+  if (ownerApiMode === 'backend') return <AppScreen eyebrow="OWNER STUDIO" title="관리 매장" subtitle="서버에서 확인된 관리 매장을 확인하세요.">{backendOwnerStores.map(store => <AppCard key={store.id}><Text style={{ color: colors.brown, fontSize: 15, fontWeight: '900' }}>{store.name}</Text><Text style={{ color: colors.brownSoft, marginTop: 4, fontSize: 11 }}>매장 권한 확인 완료 · 카테고리 {store.categoryCode}</Text></AppCard>)}<StatusView tone="info" title="점주 전용 메뉴·영업 회차·광고 이력 연동 완료" description="비공개 매장을 포함한 관리 매장의 메뉴·영업 회차를 인증 조회해 광고 작업을 접수하고, 접수 이력에서 기존 결과와 이미지를 읽기 전용으로 확인할 수 있습니다. 매장·메뉴·일정 수정 API는 후속 연동 대상입니다." />{isDevRc2ResultReviewEnabled() ? <AppButton variant="secondary" label="RC2 결과 조회 (읽기 전용)" onPress={() => navigation.navigate('OwnerRc2ResultReview')} /> : null}<AppButton label="광고 작업 접수" onPress={() => navigation.navigate('OwnerAdCreator')} /><AppButton variant="secondary" label="광고 작업 이력" onPress={() => navigation.navigate('BackendAdHistory')} /><AppButton variant="secondary" label="관리 매장 새로고침" onPress={refreshBackendOwnerStores} /><AppButton variant="ghost" label="계정 설정" onPress={() => navigation.navigate('AccountSettings')} /><AppButton variant="ghost" label="소비자 화면으로 돌아가기" onPress={() => navigation.navigate('CustomerTabs')} /></AppScreen>
   return (
     <OwnerTabs.Navigator screenOptions={ownerTabScreenOptions(season === 'christmas', bottom)}>
       <OwnerTabs.Screen name="OwnerDashboard" component={OwnerDashboardScreen} options={{ title: '홈' }} />
@@ -146,6 +146,7 @@ function ApprovedAdReview(props: ComponentProps<typeof AdReviewScreen>) { const 
 function ApprovedAdGenerating(props: ComponentProps<typeof AdGeneratingScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'mock' ? <AdGeneratingScreen {...props} /> : <OwnerAccessRequiredScreen /> }
 function ApprovedBackendAdReview(props: ComponentProps<typeof BackendAdReviewScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'backend' ? <BackendAdReviewScreen {...props} /> : <OwnerAccessRequiredScreen /> }
 function ApprovedBackendAdJob(props: ComponentProps<typeof BackendAdJobScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'backend' ? <BackendAdJobScreen {...props} /> : <OwnerAccessRequiredScreen /> }
+function ApprovedBackendAdHistory(props: ComponentProps<typeof BackendAdHistoryScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'backend' ? <BackendAdHistoryScreen {...props} /> : <OwnerAccessRequiredScreen /> }
 function ApprovedAdResult(props: ComponentProps<typeof AdResultScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'mock' ? <AdResultScreen {...props} /> : <OwnerAccessRequiredScreen /> }
 function ApprovedAdDetail(props: ComponentProps<typeof AdDetailScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'mock' ? <AdDetailScreen {...props} /> : <OwnerAccessRequiredScreen /> }
 function ApprovedOwnerProfile(props: ComponentProps<typeof OwnerProfileSettingsScreen>) { const { hasOwnerAccess, ownerApiMode } = useAppState(); return hasOwnerAccess && ownerApiMode === 'mock' ? <OwnerProfileSettingsScreen {...props} /> : <OwnerAccessRequiredScreen /> }
@@ -199,6 +200,7 @@ export default function App() {
             <RootStack.Screen name="OwnerAdGenerating" component={ApprovedAdGenerating} options={{ title: '' }} />
             <RootStack.Screen name="BackendAdReview" component={ApprovedBackendAdReview} options={{ title: '' }} />
             <RootStack.Screen name="BackendAdJob" component={ApprovedBackendAdJob} options={{ title: '' }} />
+            <RootStack.Screen name="BackendAdHistory" component={ApprovedBackendAdHistory} options={{ title: '' }} />
             <RootStack.Screen name="OwnerAdResult" component={ApprovedAdResult} options={{ title: '' }} />
             {isDevArchiveReviewEnabled() ? <RootStack.Screen name="OwnerArchiveReview" component={OwnerArchiveReviewScreen} options={{ title: 'X-024 비게시 결과' }} /> : null}
             {isDevRc2ResultReviewEnabled() ? <RootStack.Screen name="OwnerRc2ResultReview" component={OwnerRc2ResultReviewScreen} options={{ title: 'RC2 결과 조회 (읽기 전용)' }} /> : null}

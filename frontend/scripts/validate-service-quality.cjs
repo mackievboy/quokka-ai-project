@@ -8,6 +8,7 @@ const { kakaoDirectionsUrl, kakaoSearchUrl } = require('../src/features/map/kaka
 const { buildDuplicatedAdTitle, createDuplicatedAdRecord, filterAndSortAds } = require('../src/features/advertising/library.ts')
 const { decideAdminAdReview, initialAdminAdReviews } = require('../src/features/adminAdvertising/model.ts')
 const { LLM_AD_LIMITS, countGraphemes, validateEditableAdOutput } = require('../src/features/advertising/validation.ts')
+const { STORE_DESCRIPTION_MAX_LENGTH } = require('../src/features/ownerApplication/storeDescription.ts')
 
 // 1. Local history (recent searches / recent viewed)
 assert.deepEqual(addRecentValue([], '  성수동  '), ['성수동'])
@@ -111,10 +112,15 @@ assert.doesNotMatch(read('App.tsx'), /Reservation/i, '픽업 예약 경로는 �
 
 // 6. Final integration, contract consistency, branding & packaging boundary checks
 assert.equal(LLM_AD_LIMITS.storeIntro, 50, 'LLM 한 줄 소개 계약은 50자')
+assert.equal(STORE_DESCRIPTION_MAX_LENGTH, LLM_AD_LIMITS.storeIntro, '점주 한 줄 소개 최대 길이는 LLM 계약 50자와 일치')
 assert.match(read('src/pages/owner/TruckManagementScreen.tsx'), /LLM_AD_LIMITS\.storeIntro/)
-assert.match(read('src/pages/auth/OwnerRegistrationScreen.tsx'), /LLM_AD_LIMITS\.storeIntro/)
+assert.match(read('src/pages/auth/OwnerRegistrationScreen.tsx'), /STORE_DESCRIPTION_MAX_LENGTH/)
 assert.match(read('src/pages/customer/CustomerProfileScreen.tsx'), /if \(hasOwnerAccess\) \{ navigation\.navigate\('OwnerTabs'\); return \}/)
-assert.match(read('src/pages/owner/BackendAdFlowScreens.tsx'), /메뉴·영업 회차 선택 API 연동 대기 중/)
+assert.match(read('src/pages/owner/BackendAdFlowScreens.tsx'), /loadOwnerMenuPage/)
+assert.match(read('src/pages/owner/BackendAdFlowScreens.tsx'), /loadOwnerBusinessSessionPage/)
+assert.match(read('src/pages/owner/BackendAdFlowScreens.tsx'), /loadOwnerAdJobPage/)
+assert.match(read('src/pages/owner/BackendAdFlowScreens.tsx'), /BackendAdHistoryScreen/)
+assert.doesNotMatch(read('src/pages/owner/BackendAdFlowScreens.tsx'), /loadPublicStoreAdSelection/)
 assert.match(read('src/pages/owner/BackendAdFlowScreens.tsx'), /개발·리허설용 식별자 직접 입력 열기/)
 assert.match(read('src/pages/owner/BackendAdFlowScreens.tsx'), /확정 결과 이미지 전체화면 보기/)
 assert.match(read('src/pages/owner/OwnerArchiveReviewScreen.tsx'), /확대 보기/)
