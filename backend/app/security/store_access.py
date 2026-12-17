@@ -74,6 +74,11 @@ async def audit_owner_connection(connection, *, worker=False, readonly=True):
     if metadata['schema_create'] or metadata['owns_objects'] or len(columns)>10000 or len(tables)>10000:
         raise OwnerUnavailable()
     allowed = WORKER_COLUMNS if worker else OWNER_COLUMNS
+    # Rolling upgrade: accept exactly the established baseline or its single
+    # reviewed early-end column extension. Other grants still fail the audit.
+    if not worker and any(c['schema_name']=='public' and c['table_name']=='business_sessions'
+            and c['column_name']=='early_end_at' and c['can_select'] for c in columns):
+        allowed = {**OWNER_COLUMNS, 'business_sessions': OWNER_COLUMNS['business_sessions'] | {'early_end_at'}}
     found = set()
     for column in columns:
         table, name = column['table_name'], column['column_name']

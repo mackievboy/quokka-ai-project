@@ -1,5 +1,6 @@
 """Parameter-bound admission and reads under membership RLS; immutable inputs."""
 import json
+from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 import asyncpg
@@ -7,6 +8,7 @@ import asyncpg
 from app.core.owner_database import OwnerDatabase
 from app.schemas.ad_jobs import InputSnapshot, JobCreate, JobEvent, JobView, StoreView, idempotency_key
 from app.security.store_access import OwnerError
+from app.schemas.owner_selection import OwnerMenu, OwnerBusinessSession
 
 JOB_COLUMNS = 'id,store_id,state,version,input_snapshot,created_at,updated_at'
 SNAPSHOT_SQL = """
@@ -52,6 +54,35 @@ class OwnerRepository:
                 'WHERE ($1::uuid IS NULL OR id>$1) ORDER BY id LIMIT $2',after,limit+1)
             return [StoreView(id=str(r['id']),name=r['name'],category_code=r['category_code']) for r in rows[:limit]], (
                 str(rows[limit-1]['id']) if len(rows)>limit else None)
+
+    async def list_menus(self, actor, store_id, *, limit=20, after=None):
+        page_limit(limit)
+        async with self.database.transaction(actor) as connection:
+            await self.require_store(connection, store_id)
+            rows = await connection.fetch('SELECT id,name,price,currency,is_selling,is_sold_out '
+                'FROM public.menus WHERE store_id=$1 AND ($2::uuid IS NULL OR id>$2) ORDER BY id LIMIT $3',
+                store_id, after, limit+1)
+            items = [OwnerMenu(id=str(r['id']), name=r['name'], price=r['price'], currency=r['currency'],
+                is_selling=r['is_selling'], is_sold_out=r['is_sold_out'],
+                ad_selectable=r['is_selling'] and not r['is_sold_out'] and r['price'] is not None)
+                for r in rows[:limit]]
+            return items, str(rows[limit-1]['id']) if len(rows)>limit else None
+
+    async def list_business_sessions(self, actor, store_id, *, limit=20, after=None):
+        page_limit(limit)
+        async with self.database.transaction(actor) as connection:
+            await self.require_store(connection, store_id)
+            rows = await connection.fetch('SELECT id,start_at,end_at,early_end_at,place_name,status,is_closed_all '
+                'FROM public.business_sessions WHERE store_id=$1 AND ($2::uuid IS NULL OR id>$2) ORDER BY id LIMIT $3',
+                store_id, after, limit+1)
+            now = datetime.now(timezone.utc)
+            items = [OwnerBusinessSession(id=str(r['id']), start_at=r['start_at'], end_at=r['end_at'],
+                early_end_at=r['early_end_at'], place_name=r['place_name'], status=r['status'],
+                is_closed_all=r['is_closed_all'],
+                ad_selectable=r['status']=='confirmed' and not r['is_closed_all']
+                    and r['early_end_at'] is None and r['end_at']>now)
+                for r in rows[:limit]]
+            return items, str(rows[limit-1]['id']) if len(rows)>limit else None
 
     async def submit(self, actor, store_id, key, values: JobCreate):
         idempotency_key(key)
@@ -100,6 +131,21 @@ class OwnerRepository:
             if row['request_hash'] != fingerprint:
                 raise OwnerError('IDEMPOTENCY_CONFLICT')
             return job_view(row), True
+
+    async def list_jobs(self, actor, store_id, *, limit=20, after=None):
+        page_limit(limit)
+        async with self.database.transaction(actor) as connection:
+            await self.require_store(connection, store_id)
+            anchor = None
+            if after is not None:
+                anchor = await connection.fetchval('SELECT created_at FROM public.ad_jobs '
+                    'WHERE store_id=$1 AND id=$2', store_id, after)
+                if anchor is None:
+                    raise OwnerError('INVALID_QUERY', ('after',))
+            rows = await connection.fetch(f'SELECT {JOB_COLUMNS} FROM public.ad_jobs '
+                'WHERE store_id=$1 AND ($2::timestamptz IS NULL OR (created_at,id)<($2,$3::uuid)) '
+                'ORDER BY created_at DESC,id DESC LIMIT $4', store_id, anchor, after, limit+1)
+            return [job_view(r) for r in rows[:limit]], str(rows[limit-1]['id']) if len(rows)>limit else None
 
     async def get_job(self, actor, store_id, job_id):
         async with self.database.transaction(actor) as connection:

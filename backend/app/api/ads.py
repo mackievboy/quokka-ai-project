@@ -5,7 +5,9 @@ from fastapi.security import HTTPBearer
 
 from app.api.owner_common import OwnerRoute, authorized, query, integer, path_id, job_input
 from app.api.stores import create_owner_stores_router
-from app.schemas.ad_jobs import (JobCreate,AdmissionResponse,JobResponse,EventPage,
+from app.api.menus import create_owner_menus_router, selection_parameters, PARAMETERS
+from app.api.sessions import create_owner_sessions_router
+from app.schemas.ad_jobs import (JobCreate,AdmissionResponse,JobResponse,JobPage,EventPage,
                                  OwnerErrorResponse,idempotency_key)
 from app.security.store_access import OwnerError
 
@@ -18,6 +20,16 @@ JOB_PARAMETER={'name':'job_id','in':'path','required':True,'schema':{'type':'str
 def create_owner_router(runtime):
     router=APIRouter(route_class=OwnerRoute,tags=['owner-ad-jobs'],responses=RESPONSES)
     router.include_router(create_owner_stores_router(runtime))
+    router.include_router(create_owner_menus_router(runtime))
+    router.include_router(create_owner_sessions_router(runtime))
+    @router.get(PATH,response_model=JobPage,openapi_extra={'parameters':PARAMETERS})
+    async def history(request: Request,_bearer=Depends(HTTPBearer(auto_error=False))):
+        async with authorized(request,runtime) as (current,actor):
+            limit,after=selection_parameters(request)
+            items,next_after=await current.repository.list_jobs(
+                actor,path_id(request,'store_id'),limit=limit,after=after)
+            return JobPage(items=items,next_after=next_after)
+
     @router.post(PATH,response_model=AdmissionResponse,status_code=202,
         responses={200:{'model':AdmissionResponse}},openapi_extra={
             'parameters':[STORE_PARAMETER,{'name':'Idempotency-Key','in':'header','required':True,

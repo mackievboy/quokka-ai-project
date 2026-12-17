@@ -140,6 +140,11 @@ class AdmissionResponse(JobResponse):
     replayed: bool
 
 
+class JobPage(Model):
+    items: list[JobView]
+    next_after: str | None
+
+
 class StorePage(Model):
     items: list[StoreView]
     next_after: str | None
