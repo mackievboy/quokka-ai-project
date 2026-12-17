@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "unavailable_producer_cases": [
+    {
+      "requested_case": "META_UNKNOWN / meta_attempted=null / container_id present",
+      "reason": "Final container ID is extracted only after a successful response. That response confirms meta_attempted=true; later failures preserve true. The producer cannot emit this combination through the current prepare path.",
+      "response": null,
+      "automatic_retry_allowed": false,
+      "reapproval_allowed": false
+    }
+  ],
+  "decoder_negative_notes": {
+    "unregistered_field": "Forward-compatible decoders may ignore unknown fields. Validate existing fields and never use an unknown field to authorize retry or publication. This is synthetic robustness input, not proof that the producer emits extra fields.",
+    "oversized": "Configure a 65536-byte response limit for this fixture. Measure actual serialized UTF-8 size before parsing."
+  }
+}

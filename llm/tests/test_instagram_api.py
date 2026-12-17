@@ -1389,3 +1389,33 @@ def test_prepare_keeps_header_request_id_when_body_is_lost(protocol):
     assert body["meta_attempted"] is True
     assert body["container_id"] is None
     assert len(meta.requests) == 1
+
+
+@pytest.mark.parametrize("kind,payload", [
+    (b"eXIf", b"II\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00"),
+    (b"gAMA", b"\x00\x01\x86\xa0"),
+], ids=["orientation-six", "linear-gamma"])
+def test_convert_jpeg_rejects_unsupported_metadata_with_422(kind, payload):
+    from tests.test_sns_jpeg import metadata_png
+    png = metadata_png((kind, payload))
+    response = http.post("/instagram/convert-jpeg", json={
+        "png_base64": base64.b64encode(png).decode("ascii"),
+        "expected_png_sha256": sha256(png).hexdigest(),
+    }, headers=AUTH)
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "SOURCE_PNG_INVALID"
+
+
+@pytest.mark.parametrize("remaining,expected", [(1800, 200), (1200, 200), (1199, 409)])
+def test_prepare_signed_url_expiry_and_query_preservation(remaining, expected):
+    url = "https://assets.example.test/approved.jpg?X-Amz-Signature=fake%2Fvalue&X-Amz-Expires=1800&key=a+b"
+    meta = use_preparer(_ClosingFakeMeta(ok_id("400"), status("FINISHED")))
+    response = post_prepare(prepare_body(images=[url], url_expires_at=(START + timedelta(seconds=remaining)).isoformat()))
+    assert response.status_code == expected
+    if expected == 200:
+        assert meta.form(0)["image_url"] == url
+    else:
+        assert response.json()["error"]["code"] == "IMAGE_URL_EXPIRING"
+        assert response.json()["meta_attempted"] is False
+        assert not meta.requests
+    assert not publish_requests(meta)
