@@ -22,7 +22,7 @@ def approved_input(actor, store, job, account, view, approval, snapshot):
     """Only call with a fresh, actor-authorized owner result and a separate SNS grant."""
     now = datetime.now(timezone.utc)
     require(actor is not None and approval is not None and view is not None and view.get("state") == "stored"
-            and not view.get("mode") and view.get("publish_eligible", True) is True
+            and not view.get("mode") and view.get("publish_eligible") is True
             and approval["approved_by"] == actor and approval["account_id"] == account
             and approval["store_id"] == store and approval["job_id"] == job
             and approval["revoked_at"] is None
@@ -72,14 +72,44 @@ def owner_source(results, publications, account):
 
 class OwnerInstagram:
     """The caller supplies a trusted, hash-checking JPEG signer and approved clock policy."""
-    def __init__(self, publications, load, account, connection, sign_jpeg, clock_policy):
+    def __init__(self, publications, load, account, connection, sign_jpeg, clock_policy,
+                 *, publish_asset_store=None, require_publish_asset_store=False):
         require(all(callable(v) for v in (load, sign_jpeg, clock_policy, connection.adapter)),
                 "INVALID_PUBLICATION_CONFIGURATION")
+        if require_publish_asset_store or publish_asset_store is not None:
+            repository = getattr(publish_asset_store, "repository", None)
+            require(
+                publish_asset_store is not None
+                and repository is not None
+                and callable(getattr(repository, "verify_completed", None)),
+                "INVALID_PUBLICATION_CONFIGURATION",
+            )
         self.publications, self.load = publications, load
         self.account = identifier(account)
         self.connection, self.sign_jpeg, self.clock_policy = connection, sign_jpeg, clock_policy
+        self.publish_asset_store = publish_asset_store
+        self.require_publish_asset_store = bool(require_publish_asset_store)
         self.preparations = PreparationRepository(publications)
         self.publisher = PublicationService(publications, self, timeout_seconds=180, allowed_accounts=(account,))
+
+    async def _verify_completed_asset(self, actor, store, job, item):
+        if self.publish_asset_store is None:
+            if self.require_publish_asset_store:
+                raise PublicationError("INVALID_PUBLICATION_CONFIGURATION")
+            return
+        verified = await self.publish_asset_store.repository.verify_completed(
+            actor, store, item.asset_id, expected_sha256=item.asset_sha256,
+        )
+        require(
+            verified is not None
+            and verified.store_id == store
+            and verified.job_id == job
+            and verified.revision == item.revision
+            and verified.sns_attempt == item.sns_attempt
+            and verified.source_png_sha256 == item.source_png_sha256
+            and verified.asset_sha256 == item.asset_sha256,
+            "INPUT_CHANGED",
+        )
 
     async def publish(self, claim):
         return await self._adapter().publish(claim)
@@ -96,6 +126,8 @@ class OwnerInstagram:
             reserve_prepare_call=self.preparations.reserve_call)
 
     async def prepare(self, actor, store, job):
+        if self.require_publish_asset_store and self.publish_asset_store is None:
+            raise PublicationError("INVALID_PUBLICATION_CONFIGURATION")
         source = await self.load(actor, store, job)
         spec = source.spec
         try:
@@ -104,6 +136,7 @@ class OwnerInstagram:
             if exc.code != "PUBLICATION_NOT_FOUND":
                 raise
         item = spec.items[0]
+        await self._verify_completed_asset(actor, store, job, item)
         # A publisher-specific asset, never an arbitrary client URL or the SNS PNG.
         url, expiry, sha = await self.sign_jpeg(item)
         parts = urlsplit(url)
@@ -112,7 +145,13 @@ class OwnerInstagram:
                 and parts.query and parts.path and not any(c.isspace() for c in url), "INPUT_CHANGED")
 
         async def recheck(current):
-            return current == spec and await self.load(actor, store, job) == source
+            if current != spec or await self.load(actor, store, job) != source:
+                return False
+            try:
+                await self._verify_completed_asset(actor, store, job, item)
+            except PublicationError:
+                return False
+            return True
 
         async def payload(lease, *, url_expires_at):
             require(lease.spec == spec and url_expires_at == expiry)
