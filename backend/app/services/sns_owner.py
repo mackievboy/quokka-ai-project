@@ -61,7 +61,8 @@ def owner_source(results, publications, account):
                 JOIN public.ad_jobs j ON j.id=a.job_id AND j.store_id=a.store_id
                 WHERE a.store_id=$1 AND a.job_id=$2 AND a.revision=$3
                   AND a.account_id=$4 AND a.approved_by=$5
-                ORDER BY a.sns_attempt DESC LIMIT 1
+                  AND a.revoked_at IS NULL
+                ORDER BY a.sns_attempt DESC, a.approved_at DESC LIMIT 1
             """, store, job, view["confirmed_revision"], account, actor)
             require(row is not None, "NOT_AUTHORIZED")
             raw = row["input_snapshot"]
