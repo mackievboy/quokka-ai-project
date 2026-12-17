@@ -233,15 +233,17 @@ class PublishJPEGValidationAndAdapterTests(IsolatedAsyncioTestCase):
             self.assertEqual(request.url.path, "/configurable/v1/convert-jpeg")
             self.assertEqual(request.headers["authorization"], "Bearer " + "t" * 32)
             req = json.loads(request.content)
-            self.assertEqual(req["source_sha256"], png_sha)
-            self.assertTrue(req["no_crop"] and req["no_padding"] and req["no_upscale"])
-            self.assertEqual(base64.b64decode(req["source_png_base64"], validate=True), png)
+            self.assertEqual(set(req),{'png_base64','expected_png_sha256'})
+            self.assertEqual(req["expected_png_sha256"], png_sha)
+            self.assertEqual(base64.b64decode(req["png_base64"], validate=True), png)
             return httpx.Response(
                 200,
                 json={
                     "content_type": "image/jpeg",
                     "jpeg_base64": base64.b64encode(good_jpeg).decode("ascii"),
                     "sha256": "0" * 64,  # Must be ignored; Backend computes SHA-256 itself.
+                    "jpeg_sha256":expected_jpeg_sha,"source_png_sha256":png_sha,
+                    "byte_length":len(good_jpeg),"width":1080,"height":1080,
                 },
             )
 
@@ -277,6 +279,8 @@ class PublishJPEGValidationAndAdapterTests(IsolatedAsyncioTestCase):
                         json={
                             "content_type": "image/jpeg",
                             "jpeg_base64": base64.b64encode(b).decode("ascii"),
+                            "jpeg_sha256":hashlib.sha256(b).hexdigest(),"source_png_sha256":png_sha,
+                            "byte_length":len(b),"width":800,"height":1000,
                         },
                     )
 

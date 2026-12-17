@@ -98,8 +98,8 @@ async def convert_jpeg(request: Request):
     if STATE.get('force_504'):
         return JSONResponse({{'error': {{'code': 'CONVERSION_TIMEOUT'}}}}, status_code=504)
     body = await request.json()
-    raw = base64.b64decode(body['source_png_base64'].encode('ascii'), validate=True)
-    if hashlib.sha256(raw).hexdigest() != body['source_sha256']:
+    raw = base64.b64decode(body['png_base64'].encode('ascii'), validate=True)
+    if hashlib.sha256(raw).hexdigest() != body['expected_png_sha256']:
         return JSONResponse({{'error': {{'code': 'PUBLISH_IMAGE_UNSUPPORTED'}}}}, status_code=422)
     with Image.open(BytesIO(raw)) as img:
         img = ImageOps.exif_transpose(img)
@@ -119,6 +119,8 @@ async def convert_jpeg(request: Request):
         'content_type': 'image/jpeg',
         'jpeg_base64': base64.b64encode(jpeg).decode('ascii'),
         'sha256': '0' * 64,  # Deliberately bogus so Backend proves server-side SHA-256 recomputation.
+        'jpeg_sha256': hashlib.sha256(jpeg).hexdigest(),
+        'source_png_sha256': hashlib.sha256(raw).hexdigest(),
         'byte_length': len(jpeg),
         'width': w,
         'height': h,

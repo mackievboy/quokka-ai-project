@@ -202,12 +202,16 @@ async def development_lifespan(app):
             await resources.enter_async_context(images.reader)
             app.state.images = images
         app.state.runtime = OwnerRuntime(verifier, OwnerResultRepository(OwnerResultDatabase(pool)))
-        await mount_instagram_if_enabled(app, resources)
         try:
+            from app.services.sns_publish_asset_runtime import mount_publish_assets_if_enabled
+            await mount_publish_assets_if_enabled(app, resources)
+            await mount_instagram_if_enabled(app, resources)
             yield
         finally:
             app.state.instagram_service = None
             app.state.publish_asset_store = None
+            app.state.publish_asset_db = None
+            app.state.publish_asset_service = None
             app.state.runtime = None
             app.state.images = None
 

@@ -198,6 +198,35 @@ def main():
     args=parser.parse_args()
     asyncio.run(vectors(args))
     asyncio.run(captured_fixtures(args))
+    asyncio.run(jpeg_fixture(args))
+
+
+async def jpeg_fixture(args):
+    """#123 adapter replay of actual #121 JPEG request/response bytes."""
+    import base64
+    import hashlib
+    import httpx
+    from app.services.sns_publish_jpeg import LLMPublishJPEGClient,PublishJPEGProcessor
+    fixture=json.loads((args.llm_root/'tests/fixtures/sns_jpeg.json').read_text(encoding='utf-8'))['normal']
+    request=fixture['request_json']
+    png=base64.b64decode(request['png_base64'],validate=True)
+    calls=[]
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):yield json.dumps(fixture['response_json']).encode()
+    def transport(message):
+        calls.append(message)
+        assert json.loads(message.content)==request
+        return httpx.Response(fixture['http_status'],headers={'content-type':'application/json'},stream=Stream())
+    client=LLMPublishJPEGClient('https://llm.invalid',convert_path='/instagram/convert-jpeg',
+        token_provider=AsyncMock(return_value='x'*32),transport=httpx.MockTransport(transport))
+    processor=PublishJPEGProcessor(client,concurrency=1)
+    try:
+        jpeg=await processor.convert(png,expected_png_sha256=request['expected_png_sha256'])
+        assert jpeg.asset_sha256==fixture['response_json']['jpeg_sha256']==hashlib.sha256(jpeg.body).hexdigest()
+        assert (jpeg.width,jpeg.height)==(80,100) and len(calls)==1
+        print(json.dumps({'jpeg_fixture':'actual_121_normal','backend_adapter_calls':1,
+                          'sha256_verified':True,'dimensions_verified':True,'publish_calls':0}))
+    finally:await processor.aclose()
 
 
 if __name__=='__main__':main()

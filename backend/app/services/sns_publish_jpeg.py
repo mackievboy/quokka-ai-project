@@ -293,15 +293,16 @@ class LLMPublishJPEGClient:
         source_png_sha256: str,
         max_bytes: int = MAX_PUBLISH_JPEG_BYTES,
     ) -> bytes:
+        if type(png_bytes) is not bytes or not 0<len(png_bytes)<=5*1024*1024:
+            raise PublishJPEGError('PUBLISH_IMAGE_UNSUPPORTED')
+        if (type(source_png_sha256) is not str or re.fullmatch('[0-9a-f]{64}',source_png_sha256) is None
+                or not hmac.compare_digest(hashlib.sha256(png_bytes).hexdigest(),source_png_sha256)):
+            raise PublishJPEGError('INPUT_CHANGED')
+        if type(max_bytes) is not int or not 4<=max_bytes<=MAX_PUBLISH_JPEG_BYTES:
+            raise PublishJPEGError('PUBLISH_IMAGE_UNSUPPORTED')
         request_payload = {
-            'source_content_type': 'image/png',
-            'source_sha256': source_png_sha256,
-            'source_png_base64': base64.b64encode(png_bytes).decode('ascii'),
-            'target_content_type': 'image/jpeg',
-            'max_bytes': max_bytes,
-            'no_crop': True,
-            'no_padding': True,
-            'no_upscale': True,
+            'expected_png_sha256': source_png_sha256,
+            'png_base64': base64.b64encode(png_bytes).decode('ascii'),
         }
         body = canonical(request_payload) if len(png_bytes) < 40000 else (
             __import__('json').dumps(request_payload, separators=(',', ':'), allow_nan=False).encode('utf-8')
@@ -338,7 +339,23 @@ class LLMPublishJPEGClient:
         finally:
             _private_request.reset(marker)
 
-        return decode_base64_jpeg_payload(data, max_bytes=max_bytes)
+        raw=decode_base64_jpeg_payload(data,max_bytes=max_bytes)
+        if (data.get('source_png_sha256')!=source_png_sha256
+                or data.get('jpeg_sha256')!=hashlib.sha256(raw).hexdigest()
+                or type(data.get('byte_length')) is not int or data['byte_length']!=len(raw)
+                or any(type(data.get(key)) is not int or not 0<data[key]<=4096
+                       for key in ('width','height'))):
+            raise PublishJPEGError('PUBLISH_IMAGE_UNSUPPORTED')
+        def dimensions():
+            try:
+                Image,_,_=_pillow()
+                with Image.open(BytesIO(raw),formats=('JPEG',)) as image:
+                    return image.size==(data['width'],data['height'])
+            except Exception:
+                return False
+        if not await asyncio.to_thread(dimensions):
+            raise PublishJPEGError('PUBLISH_IMAGE_UNSUPPORTED')
+        return raw
 
 
 def _local_convert_png_to_jpeg_sync(
