@@ -96,9 +96,31 @@ limit remain. The configured path stays external configuration; #121's current
 path is /instagram/convert-jpeg. Response bodies remain bounded at 11,000,000
 bytes, sufficient for the producer's maximum JPEG Base64 envelope.
 
+## #124 Image review follow-up
+
+The converted JPEG must have exactly the source PNG's width and height. Matching
+aspect ratio alone is insufficient: proportional downscaling and one-pixel
+rounding/cropping are rejected even when every reported JPEG hash/size/dimension
+matches the returned JPEG itself. This consumes #121's no-resize contract.
+
+On the new registration path, the existing current-input/authority callback is
+also checked immediately after conversion, after the SQL reservation wait before
+R2 ensure, and after storage before DB completion. A revision/SNS attempt/PNG
+change during conversion creates no reservation or R2 request. A change during
+reservation blocks R2 writes; a change during storage leaves the row pending.
+There is no DB lock across remote I/O and no claim of a distributed transaction:
+already started remote storage cannot be undone, and no object/history deletion
+or retry is introduced. Existing owner response/post-I/O checks remain.
+
+Regression coverage includes self-consistent 80x100 -> 40x50 responses, one-pixel
+dimension changes, paused conversion with changed revision/attempt/PNG, changes
+during reservation/storage and a real restricted SQL + HTTP/R2 mock case proving
+zero inserted reservation rows and zero R2 requests for stale conversion.
+
 ## Validation
 
-- Exact main/#120/#122/#123 combined source: Backend 925/925, ComfyUI Mock 7/7,
+- Exact main/#120/#122/#123 combined source with #124 review fixes: Backend
+  929/929, ComfyUI Mock 7/7,
   pip check passed in network-disabled, read-only Linux CPU container.
 - New owner-source/route tests cover auth, immutable source, changed revision/
   facts, wrong JPEG record, private preview, replay and authority loss.
@@ -122,6 +144,11 @@ bytes, sufficient for the producer's maximum JPEG Base64 envelope.
 Private logs outside Git: backend/.venv/sns-pr123-combined-linux.log,
 sns-pr123-combined-pg.log, sns-pr123-combined-wire.log and
 sns-pr123-jpeg-adapter-unit.log in the original workspace.
+The #124 review fixes additionally passed 133 SNS tests, full Linux checks and
+fresh TLS PostgreSQL including zero SQL reservations/R2 requests on stale
+conversion. Follow-up logs: pr124-review-fixes-targeted.log,
+pr124-review-fixes-linux.log, pr124-review-fixes-pg.log and
+pr124-review-fixes-wire.log. The actual #121 JPEG fixture remains compatible.
 
 ## Actual activation / approval contract still pending
 

@@ -1,5 +1,6 @@
 """No network/DB/Meta: owner scope and frozen source across JPEG/R2 awaits."""
 from copy import deepcopy
+import asyncio
 from dataclasses import replace
 from datetime import datetime,timezone
 import hashlib
@@ -18,7 +19,8 @@ from app.services.ad_jobs import OwnerRuntime
 from app.services.owner_result_images import OwnerResultAsset
 from app.services.sns_owner_assets import OwnerPublishAssets
 from app.services.sns_publication import PublicationError
-from app.services.sns_publish_asset_store import PublishAssetRecord
+from app.services.sns_publish_asset_store import PublishAssetRecord,PublishAssetStoreService
+from app.services.sns_publish_jpeg import ConvertedPublishJPEG
 from test_owner_result_api import empty_lifespan
 
 
@@ -130,3 +132,60 @@ class OwnerPublishAssetsTests(IsolatedAsyncioTestCase):
         response=await self.client.get(self.path+'/content',headers=self.auth)
         self.assertEqual(response.status_code,404)
         self.storage.read_verified_jpeg.assert_not_awaited()
+
+    def real_store_with_mock_boundaries(self,convert):
+        pending=replace(self.record,stored_at=None)
+        repository=SimpleNamespace(get_current=AsyncMock(return_value=None),
+            reserve=AsyncMock(return_value=(pending,False)),complete=AsyncMock(return_value=(self.record,False)))
+        storage=SimpleNamespace(ensure=AsyncMock())
+        self.service.store=PublishAssetStoreService(repository=repository,publish_storage=storage,
+            processor=SimpleNamespace(convert=convert))
+        return repository,storage
+
+    async def test_source_changes_during_conversion_never_reserve_write_or_complete(self):
+        for changed in ({**self.view,'current_revision':2},
+                        {**self.view,'channels':[dict(channel='sns',state='stored',attempt=2)],
+                         'assets':{'sns_final':replace(self.asset,object_key=self.asset.object_key.replace('/sns/1/','/sns/2/'))}},
+                        {**self.view,'assets':{'sns_final':replace(self.asset,sha256='c'*64)}}):
+            self.results.owner_status.return_value=self.view
+            started,finish=asyncio.Event(),asyncio.Event()
+            async def convert(*args,**kwargs):
+                started.set()
+                await finish.wait()
+                return ConvertedPublishJPEG(b'\xff\xd8\xff\xd9','b'*64,4,80,100)
+            repository,storage=self.real_store_with_mock_boundaries(convert)
+            task=asyncio.create_task(self.client.post(self.path,headers=self.auth))
+            try:
+                await asyncio.wait_for(started.wait(),timeout=2)
+                self.results.owner_status.return_value=changed
+            finally:finish.set()
+            response=await asyncio.wait_for(task,timeout=2)
+            self.assertEqual(response.status_code,409)
+            self.assertEqual(response.json()['error']['code'],'INPUT_CHANGED')
+            repository.reserve.assert_not_awaited()
+            storage.ensure.assert_not_awaited()
+            repository.complete.assert_not_awaited()
+
+    async def test_change_during_reservation_blocks_storage_and_completion(self):
+        converted=ConvertedPublishJPEG(b'\xff\xd8\xff\xd9','b'*64,4,80,100)
+        repository,storage=self.real_store_with_mock_boundaries(AsyncMock(return_value=converted))
+        async def reserve(*args,**kwargs):
+            self.results.owner_status.return_value={**self.view,'current_revision':2}
+            return replace(self.record,stored_at=None),False
+        repository.reserve.side_effect=reserve
+        response=await self.client.post(self.path,headers=self.auth)
+        self.assertEqual(response.status_code,409)
+        repository.reserve.assert_awaited_once()
+        storage.ensure.assert_not_awaited()
+        repository.complete.assert_not_awaited()
+
+    async def test_change_during_storage_keeps_pending_without_db_completion(self):
+        converted=ConvertedPublishJPEG(b'\xff\xd8\xff\xd9','b'*64,4,80,100)
+        repository,storage=self.real_store_with_mock_boundaries(AsyncMock(return_value=converted))
+        async def ensure(*args,**kwargs):
+            self.results.owner_status.return_value={**self.view,'current_revision':2}
+        storage.ensure.side_effect=ensure
+        response=await self.client.post(self.path,headers=self.auth)
+        self.assertEqual(response.status_code,409)
+        storage.ensure.assert_awaited_once()
+        repository.complete.assert_not_awaited()

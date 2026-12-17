@@ -98,13 +98,10 @@ def _is_same_aspect_ratio_no_crop_no_pad(
     source_width: int,
     source_height: int,
 ) -> bool:
-    """Verify no upscale and aspect preservation without cropping or padding."""
-    if width > source_width or height > source_height:
-        return False
-    if width == source_width and height == source_height:
-        return True
-    # Allow at most 1px integer rounding when scaled down proportionally.
-    return abs(width * source_height - height * source_width) <= max(source_width, source_height)
+    """Require original dimensions: no scaling, cropping, padding or rounding."""
+    return (all(type(value) is int and value>0
+                for value in (width,height,source_width,source_height))
+            and (width,height)==(source_width,source_height))
 
 
 def _check_srgb_profile(decoded, ImageCms) -> None:

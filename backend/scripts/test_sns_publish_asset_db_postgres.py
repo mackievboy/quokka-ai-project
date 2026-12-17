@@ -155,6 +155,20 @@ async def run(port,password,certificate):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='https://synthetic.invalid') as client:
                 assert (await client.post(path)).status_code==401
                 headers={'Authorization':'Bearer synthetic-local-fixture'}
+                class ChangeDuringConversion:
+                    async def convert(self,*args,**kwargs):
+                        value=await processor.convert(*args,**kwargs)
+                        view['current_revision']=2
+                        return value
+                app.state.publish_asset_store.processor=ChangeDuringConversion()
+                try:
+                    stale=await client.post(path,headers=headers)
+                    assert stale.status_code==409 and stale.json()['error']['code']=='INPUT_CHANGED'
+                    assert methods==[], 'Stale conversion reached R2'
+                    assert await admin.fetchval('SELECT count(*) FROM sns_publish.publish_assets WHERE store_id=$1 AND job_id=$2 AND source_png_sha256=$3',store,job_id,png_sha)==0
+                finally:
+                    view['current_revision']=1
+                    app.state.publish_asset_store.processor=processor
                 created=await client.post(path,headers=headers)
                 assert created.status_code==201,created.text
                 api=created.json()['item']
@@ -164,7 +178,7 @@ async def run(port,password,certificate):
                 assert download.status_code==200 and download.headers['cache-control']=='no-store'
                 assert hashlib.sha256(download.content).hexdigest()==api['asset_sha256']
                 assert api['source_png_sha256']==png_sha and 'object_key' not in api and methods.count('PUT')==1
-        print('PASS: opt-in runtime and real restricted DB + R2 mock complete one JPEG, replay same asset and serve hash-verified private preview; no approval/Meta/publish',flush=True)
+        print('PASS: stale conversion creates no SQL reservation or R2 request; current opt-in runtime completes one JPEG, replays same asset and serves hash-verified private preview; no approval/Meta/publish',flush=True)
         # Revoked membership hides even a previously completed immutable asset.
         await admin.execute('UPDATE public.store_memberships SET revoked_at=clock_timestamp() WHERE store_id=$1 AND user_id=$2',store,checks.A)
         assert await repository.verify_completed(checks.A,store,first.id,expected_sha256='a'*64) is None

@@ -763,6 +763,13 @@ class PublishAssetStoreService:
         except PublishJPEGError as exc:
             raise PublicationError(exc.code) from None
 
+        async def require_current_input():
+            if recheck_access is not None:
+                require(await recheck_access() is True,"INPUT_CHANGED")
+
+        # Conversion is an await boundary. Do not reserve or write a result whose
+        # confirmed revision/attempt/PNG or current authority has already changed.
+        await require_current_input()
         reserved, already_completed = await self.repository.reserve(
             actor,
             store_id,
@@ -773,6 +780,9 @@ class PublishAssetStoreService:
             converted=converted,
             reservation_seconds=self.reservation_seconds,
         )
+        # Reservation may wait on another coordinator's transaction. Recheck
+        # after that wait and before any R2 ensure/PUT, including peer completion.
+        await require_current_input()
         if already_completed:
             return reserved, True
 
@@ -792,6 +802,9 @@ class PublishAssetStoreService:
         except ExecutionError:
             raise PublicationError("PUBLICATION_UNAVAILABLE") from None
 
+        # A change during storage cannot undo a remote PUT. Keep the reservation
+        # pending instead of marking stale bytes complete or deleting history.
+        await require_current_input()
         completed, peer_completed = await self.repository.complete(
             actor, store_id, reserved.id, expected_sha256=reserved.asset_sha256
         )
