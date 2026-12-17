@@ -32,13 +32,19 @@ class JobCreate(Model):
     menu_ids: list[str] = Field(min_length=1, max_length=10, repr=False)
     featured_menu_id: str = Field(repr=False)
     session_id: str = Field(repr=False)
-    mood: str | None = Field(default=None, max_length=100, repr=False)
-    promotion: str | None = Field(default=None, max_length=1000, repr=False)
+    source_asset_id: str | None = Field(default=None, repr=False)
+    mood: str | None = Field(default=None, max_length=20, repr=False)
+    promotion: str | None = Field(default=None, max_length=100, repr=False)
 
     @field_validator('featured_menu_id', 'session_id')
     @classmethod
     def identifier(cls, value):
         return canonical_id(value)
+
+    @field_validator('source_asset_id')
+    @classmethod
+    def optional_identifier(cls,value):
+        return canonical_id(value) if value is not None else None
 
     @field_validator('menu_ids')
     @classmethod
@@ -66,7 +72,9 @@ class JobCreate(Model):
         return self
 
     def fingerprint(self):
-        data = json.dumps(self.model_dump(), ensure_ascii=False, sort_keys=True,
+        # Keep historical hashes exactly unchanged for omitted/null source IDs.
+        values=self.model_dump(exclude={'source_asset_id'} if self.source_asset_id is None else set())
+        data = json.dumps(values, ensure_ascii=False, sort_keys=True,
                           separators=(',', ':'), allow_nan=False).encode('utf-8')
         return hashlib.sha256(data).hexdigest()
 
@@ -138,6 +146,11 @@ class JobResponse(Model):
 
 class AdmissionResponse(JobResponse):
     replayed: bool
+
+
+class JobPage(Model):
+    items: list[JobView]
+    next_after: str | None
 
 
 class StorePage(Model):

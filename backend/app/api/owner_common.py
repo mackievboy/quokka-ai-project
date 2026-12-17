@@ -16,7 +16,7 @@ from app.security.jwt import AuthenticatedUser
 from app.security.store_access import OwnerError, OwnerUnavailable
 from app.services.ad_jobs import OwnerRuntime
 
-FIELDS = ('menu_ids','featured_menu_id','session_id','mood','promotion','idempotency_key','limit','after','after_version')
+FIELDS = ('menu_ids','featured_menu_id','session_id','source_asset_id','mood','promotion','idempotency_key','limit','after','after_version')
 ERRORS = {
  'AUTHENTICATION_REQUIRED': (401,'An authenticated session is required.'),
  'INVALID_QUERY': (400,'Invalid query parameters.'),
@@ -43,21 +43,22 @@ def error_response(code, fields=()):
 
 
 class OwnerRoute(APIRoute):
+    error_response=staticmethod(error_response)
     def get_route_handler(self):
         original = super().get_route_handler()
         async def handler(request):
             try:
                 response = await original(request)
             except (MissingAccessToken,InvalidAccessToken):
-                response = error_response('AUTHENTICATION_REQUIRED')
+                response = self.error_response('AUTHENTICATION_REQUIRED')
             except AuthenticationUnavailable:
-                response = error_response('SERVICE_UNAVAILABLE')
+                response = self.error_response('SERVICE_UNAVAILABLE')
             except OwnerError as error:
-                response = error_response(error.code,error.fields)
+                response = self.error_response(error.code,error.fields)
             except TimeoutError:
-                response = error_response('SERVICE_UNAVAILABLE')
+                response = self.error_response('SERVICE_UNAVAILABLE')
             except Exception:
-                response = error_response('INTERNAL_ERROR')
+                response = self.error_response('INTERNAL_ERROR')
             response.headers['Cache-Control']='no-store'
             return response
         return handler

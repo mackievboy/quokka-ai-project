@@ -316,4 +316,6 @@ def create_public_read_router(
         return Page[PublicMenu](items=tuple(menu_dto(menu, store.id) for menu in selected),
                                 next_cursor=next_cursor)
 
+    from app.api.catalog import create_catalog_router
+    router.include_router(create_catalog_router(runtime))
     return router

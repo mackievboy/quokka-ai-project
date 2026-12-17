@@ -15,15 +15,16 @@ from app.services.v6z6_validation import CurrentInputChanged
 
 
 class SQLCurrentInputReader:
-    def __init__(self, pool, binding, snapshot, *, featured_description=None):
+    def __init__(self, pool, binding, snapshot, *, featured_description=None, store_intro=None):
         if (not callable(getattr(pool, 'acquire', None)) or type(binding) is not RevisionBinding
                 or type(snapshot) is not dict or type(snapshot.get('store')) is not dict
                 or snapshot['store'].get('id') != str(binding.store_id)):
             raise ExecutionError('V6_CURRENT_READER_UNAVAILABLE')
         binding.__post_init__()
-        prepare_input(snapshot, featured_description=featured_description)
+        prepare_input(snapshot, featured_description=featured_description, store_intro=store_intro)
         self.pool, self.binding, self.snapshot = pool, binding, deepcopy(snapshot)
         self.featured_description = featured_description
+        self.store_intro = store_intro
 
     async def __call__(self, binding, *, purpose, remaining):
         if binding != self.binding or purpose != 'generate':
@@ -64,7 +65,8 @@ class SQLCurrentInputReader:
                             value = row[key]
                             session[key] = value.isoformat() if key in ('start_at','end_at') else value
                         return prepare_input(snapshot,
-                                             featured_description=self.featured_description)
+                                             featured_description=self.featured_description,
+                                             store_intro=self.store_intro)
         except asyncio.CancelledError:
             raise
         except CurrentInputChanged:

@@ -119,6 +119,21 @@ class R2PrivateStore:
         finally:
             _private_request.reset(token)
 
+    async def fetch(self,binding,artifact,remaining):
+        """Authenticated immutable GET only; never repair a missing object by PUT."""
+        try:
+            async with asyncio.timeout(remaining):
+                result=await self._request('GET',artifact.object_key(binding),artifact,b'',remaining)
+                if result is None:
+                    raise ExecutionError('STORAGE_NOT_OBSERVED')
+                return result
+        except asyncio.CancelledError:
+            raise
+        except ExecutionError:
+            raise
+        except Exception:
+            raise ExecutionError('STORAGE_READ_UNCERTAIN') from None
+
     async def ensure(self, binding, artifact, body, remaining, *, write_deadline):
         """A lost PUT response is resolved by GET of the SAME immutable key."""
         artifact.verify(body,artifact.content_type)

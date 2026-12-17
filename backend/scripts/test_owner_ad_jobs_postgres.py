@@ -5,7 +5,7 @@ Supabase/R2, calls AI, applies a shared migration or registers shared fixtures.
 """
 import asyncio
 from contextlib import asynccontextmanager
-from datetime import datetime,timezone
+from datetime import datetime,timezone,timedelta
 import json
 import ssl
 import sys
@@ -101,6 +101,51 @@ async def run(port,password,certificate):
         assert [s.id for s in stores]==[str(STORE)]
         stores,_=await repo.list_stores(B)
         assert [s.id for s in stores]==[str(OTHER)]  # owner can read a private store
+        # Menu lists work with existing grants, including unpriced/unsold rows.
+        menus,next_after=await repo.list_menus(A,STORE,limit=1)
+        assert [m.id for m in menus]==[MENU] and menus[0].ad_selectable and next_after==MENU
+        menus,next_after=await repo.list_menus(A,STORE,limit=1,after=UUID(next_after))
+        assert [m.id for m in menus]==[MENU2] and menus[0].price is None and not menus[0].ad_selectable
+        seen=[MENU,MENU2]
+        while next_after is not None:
+            page,next_after=await repo.list_menus(A,STORE,limit=1,after=UUID(next_after))
+            seen.extend(m.id for m in page)
+        assert len(seen)==len(set(seen)) and seen==sorted(seen)
+        for column in ('is_sold_out','is_selling'):
+            value=column=='is_sold_out'
+            await admin.execute('UPDATE public.menus SET '+column+'=$1 WHERE id=$2',value,UUID(MENU))
+            assert not (await repo.list_menus(A,STORE))[0][0].ad_selectable
+            await admin.execute('UPDATE public.menus SET '+column+'=$1 WHERE id=$2',not value,UUID(MENU))
+        await admin.execute('UPDATE public.menus SET deleted_at=now() WHERE id=$1',UUID(MENU2))
+        visible=[m.id for m in (await repo.list_menus(A,STORE))[0]]
+        assert MENU in visible and MENU2 not in visible
+        await admin.execute('UPDATE public.menus SET deleted_at=NULL WHERE id=$1',UUID(MENU2))
+        await missing(repo.list_menus(B,STORE),'STORE_NOT_FOUND')
+        assert await repo.list_jobs(A,STORE)==([],None)
+        await missing(repo.list_jobs(B,STORE),'STORE_NOT_FOUND')
+        # New code accepts old grants, but the new session route fails closed
+        # until its one-column read grant has been applied.
+        await missing(repo.list_business_sessions(A,STORE),'SERVICE_UNAVAILABLE')
+        migration=(launcher.ROOT/'supabase/migrations/202612170001_owner_selection_early_end.sql').read_text(encoding='utf-8')
+        try:await admin.execute(migration.replace('COMMIT;','SELECT 1/0; COMMIT;'))
+        except asyncpg.DivisionByZeroError:await admin.execute('ROLLBACK')
+        else:raise AssertionError('Owner selection grant rollback not exercised')
+        await admin.execute(migration)
+        future=datetime.now(timezone.utc)+timedelta(days=1)
+        await admin.execute('UPDATE public.business_sessions SET start_at=$1,end_at=$2 WHERE id=$3',future,future+timedelta(hours=2),UUID(SESSION))
+        sessions,next_after=await repo.list_business_sessions(A,STORE,limit=1)
+        assert [s.id for s in sessions]==[SESSION] and sessions[0].ad_selectable and next_after==SESSION
+        remaining,_=await repo.list_business_sessions(A,STORE,after=UUID(next_after))
+        assert remaining and all(not s.ad_selectable for s in remaining)
+        for column,value in (('early_end_at',future+timedelta(hours=1)),('end_at',datetime.now(timezone.utc)-timedelta(seconds=1))):
+            # End time may not precede its start: use an earlier valid interval.
+            if column=='end_at':await admin.execute('UPDATE public.business_sessions SET start_at=$1 WHERE id=$2',value-timedelta(hours=1),UUID(SESSION))
+            await admin.execute('UPDATE public.business_sessions SET '+column+'=$1 WHERE id=$2',value,UUID(SESSION))
+            assert not (await repo.list_business_sessions(A,STORE))[0][0].ad_selectable
+            await admin.execute('UPDATE public.business_sessions SET early_end_at=NULL,start_at=$1,end_at=$2 WHERE id=$3',future,future+timedelta(hours=2),UUID(SESSION))
+        await missing(repo.list_business_sessions(B,STORE),'STORE_NOT_FOUND')
+        assert (await repo.list_business_sessions(C,STORE))[0][0].id==SESSION
+        print('PASS: owner menu/session pages, private visibility, unavailable items, UTC, early-end grant rollback/upgrade and cross-store RLS',flush=True)
         await missing(repo.submit(A,OTHER,'cross-store-request',VALUES),'STORE_NOT_FOUND')
         foreign=JobCreate(menu_ids=['00000000-0000-4000-8000-000000000103'],
             featured_menu_id='00000000-0000-4000-8000-000000000103',session_id=SESSION)
@@ -126,6 +171,12 @@ async def run(port,password,certificate):
         await missing(repo.get_job(B,OTHER,UUID(created.id)),'JOB_NOT_FOUND')
         pair=await asyncio.gather(*(repo.submit(A,STORE,'concurrent-request1',VALUES) for _ in range(2)))
         assert pair[0][0].id==pair[1][0].id and sorted(p[1] for p in pair)==[False,True]
+        recent,cursor=await repo.list_jobs(A,STORE,limit=1)
+        assert recent[0].id==pair[0][0].id and cursor==recent[0].id
+        older,cursor=await repo.list_jobs(A,STORE,limit=1,after=UUID(cursor))
+        assert older[0].id==created.id and cursor is None
+        assert (await repo.list_jobs(C,STORE))[0][0].id==recent[0].id
+        await missing(repo.list_jobs(A,STORE,after=uuid4()),'INVALID_QUERY')
         assert await admin.fetchval('SELECT count(*) FROM public.ad_job_events WHERE job_id=$1',UUID(pair[0][0].id))==1
         print('PASS: JWT actor RLS, private owner store, cross-store/menu denial, frozen snapshot, concurrent idempotency',flush=True)
 
@@ -158,6 +209,9 @@ async def run(port,password,certificate):
 
         await admin.execute('UPDATE public.store_memberships SET revoked_at=now() WHERE store_id=$1 AND user_id=$2',STORE,A)
         await missing(repo.get_job(A,STORE,UUID(created.id)),'STORE_NOT_FOUND')
+        await missing(repo.list_menus(A,STORE),'STORE_NOT_FOUND')
+        await missing(repo.list_business_sessions(A,STORE),'STORE_NOT_FOUND')
+        await missing(repo.list_jobs(A,STORE),'STORE_NOT_FOUND')
         await missing(repo.submit(A,STORE,'initial-ad-request',VALUES),'STORE_NOT_FOUND')
         await missing(worker.advance(UUID(pair[0][0].id),0,'processing'),'TRANSITION_REJECTED')
         await admin.execute('UPDATE public.store_memberships SET revoked_at=NULL WHERE store_id=$1 AND user_id=$2',STORE,A)
@@ -206,10 +260,19 @@ async def run(port,password,certificate):
             application=create_app(owner_runtime=OwnerRuntime(verifier,repo))
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application),base_url='https://in-process.invalid') as client:
                 headers={'authorization':'Bearer '+token(),'idempotency-key':'http-admission-001'}
+                for endpoint in ('menus','business-sessions'):
+                    response=await client.get(f'/owner/stores/{STORE}/{endpoint}?limit=1',headers=headers)
+                    assert response.status_code==200,response.text
+                    assert response.headers['cache-control']=='no-store' and response.json()['next_after']
+                    other={'authorization':'Bearer '+token(claims={'sub':str(B)})}
+                    assert (await client.get(f'/owner/stores/{STORE}/{endpoint}',headers=other)).status_code==404
                 response=await client.post(f'/owner/stores/{STORE}/ad-jobs',headers=headers,json=VALUES.model_dump())
                 assert response.status_code==202,response.text
                 assert response.headers['cache-control']=='no-store'
                 identity=response.json()['item']['id']
+                history=await client.get(f'/owner/stores/{STORE}/ad-jobs?limit=1',headers=headers)
+                assert history.status_code==200 and history.json()['items'][0]['id']==identity
+                assert history.headers['cache-control']=='no-store'
                 response=await client.get(f'/owner/stores/{STORE}/ad-jobs/{identity}',headers=headers)
                 assert response.status_code==200 and response.json()['item']['state']=='accepted'
                 other={'authorization':'Bearer '+token(claims={'sub':str(B)})}
