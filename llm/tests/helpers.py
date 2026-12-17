@@ -7,6 +7,10 @@ from app.schemas import AdContent, AdRequest
 from app.validators.rules import check_ad
 from tests.fakes import SAMPLE_AD_CONTENT
 
+# 생성 경로(/brief·/post) 테스트가 쓰는 서비스 토큰. 실제 토큰이 아니다.
+SERVICE_TOKEN = "service-token-for-tests-0123456789abcdef"
+AUTH = {"Authorization": f"Bearer {SERVICE_TOKEN}"}
+
 # SAMPLE_AD_CONTENT(꿀떡트럭 예시 결과)와 짝이 맞는 입력
 REQUEST_DATA = {
     "store": {

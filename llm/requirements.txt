@@ -1,5 +1,8 @@
+# -*- coding: utf-8 -*-
 fastapi
 uvicorn[standard]
 openai>=3.60,<4
 regex>=2024.11.6
 httpx2>=2.16,<3
+# 검증 패키지 (llm/contracts, #91). llm/ 에서 설치한다: 경로는 실행 위치(llm/, Docker는 /app) 기준
+./contracts

@@ -1,7 +1,9 @@
 """Quokka AI LLM service entry point.
 
-POST /generate: 입력 검사 → 광고 생성 → 규칙 검사 → 결과와 문제 목록을 돌려준다.
-요청·응답 모양은 LLM 쪽 초안이며 Backend와 shared/contracts/에서 합의한 뒤 맞춘다.
+POST /brief: 광고 기획서를 만든다.
+POST /post: 기획서와 완성 이미지로 게시글을 만든다.
+/instagram/*: 인스타 게시 API (app/publishing/api.py). 오류 처리는 그 경로 묶음 안에서 한다.
+서비스 토큰: /brief·/post·/instagram/*은 `Authorization: Bearer <LLM_SERVICE_TOKEN>`이 맞아야 한다 (/health는 열어 둔다).
 
 실행 (llm/에서): .venv\\Scripts\\python -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --env-file .env
 """
@@ -9,25 +11,41 @@ POST /generate: 입력 검사 → 광고 생성 → 규칙 검사 → 결과와 
 import logging
 from collections.abc import Callable
 from functools import lru_cache
-from typing import Annotated
+from typing import Annotated, cast
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.routing import Match
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.generators.ad_copy import AdClient, AdGenerationError, OpenAIAdClient, generate_ad
+from quokka_llm_contracts import VERSION as CONTRACTS_VERSION
+
+from app.generators.ad_copy import (
+    AdGenerationError,
+    OpenAIStructuredClient,
+    StructuredClient,
+)
+from app.generators.post import generate_post
+from app.generators.prompt import build_brief, generate_brief
+from app.publishing.api import router as instagram_router
+from app.service_auth import service_token_status
 from app.schemas import (
-    AdRequest,
+    BriefDraft,
+    BriefRequest,
+    BriefResponse,
+    CallMeta,
     ErrorDetail,
     ErrorResponse,
-    GenerateResponse,
     GenerationMeta,
     IssueItem,
+    PostRequest,
+    PostResponse,
 )
-from app.validators.rules import check_ad
+from app.validators.brief import check_brief
+from app.validators.rules import Issue
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +69,7 @@ _MESSAGES: dict[str, str] = {
     "INTERNAL_ERROR": "서버 오류로 광고를 생성할 수 없습니다",
     "SERVICE_UNAVAILABLE": "광고 생성이 일시적으로 실패했습니다. 잠시 후 다시 시도해 주세요",
     "GENERATION_REFUSED": "이 입력으로는 광고를 생성할 수 없습니다. 입력 내용을 확인해 주세요",
+    "UNAUTHORIZED": "서비스 인증이 필요합니다",
 }
 
 
@@ -72,23 +91,19 @@ def _field_path(loc: tuple) -> str:
 
 
 @lru_cache(maxsize=1)
-def get_ad_client() -> AdClient:
-    """실제 OpenAI 클라이언트를 한 번만 만들어 재사용한다.
-
-    환경변수가 없으면 config_error를 낸다. 실패는 캐시되지 않으므로 설정을 고치면 다음 요청부터 동작한다.
-    """
-    return OpenAIAdClient()
+def get_structured_client() -> StructuredClient:
+    """기획서와 게시글 생성에 쓰는 OpenAI 클라이언트를 한 번만 만들어 재사용한다."""
+    return OpenAIStructuredClient()
 
 
-def get_ad_client_factory() -> Callable[[], AdClient]:
-    """클라이언트 대신 "클라이언트를 만드는 함수"를 넘긴다.
+def get_structured_client_factory() -> Callable[[], StructuredClient]:
+    """FastAPI가 본문을 검증한 뒤에만 클라이언트를 만들도록 생성 함수를 넘긴다."""
+    return get_structured_client
 
-    FastAPI는 요청 본문을 검사하기 전에 의존성을 먼저 실행한다. 여기서 바로 클라이언트를 만들면
-    설정이 없을 때 잘못된 요청도 400이 아니라 500(config_error)이 된다.
-    그래서 generate()가 입력 검사를 통과한 뒤에 이 함수를 불러 클라이언트를 만든다.
-    확인·테스트에서는 app.dependency_overrides로 가짜 클라이언트를 돌려주는 함수로 바꿔 끼운다.
-    """
-    return get_ad_client
+
+def _issue_items(issues: list[Issue]) -> list[IssueItem]:
+    # 검사기는 소문자 code를 쓰고, API 응답에서는 오류 code와 같은 대문자 표기로 바꾼다.
+    return [IssueItem(field=i.field, code=i.code.upper(), message=i.message) for i in issues]
 
 
 # 클라이언트를 만들 때(설정 없음)와 생성 중 실패를 한곳에서 같은 모양으로 바꾼다.
@@ -148,46 +163,142 @@ class _UnexpectedErrorMiddleware:
             await _error(500, "INTERNAL_ERROR")(scope, receive, send)
 
 
+# 서비스 토큰이 필요한 생성 경로. 모델을 불러 비용이 드는 경로라 Backend만 부르게 한다.
+_TOKEN_PATHS = frozenset({"/brief", "/post"})
+
+
+def _needs_service_token(scope: Scope) -> bool:
+    """라우터가 이 요청을 생성 경로로 보낼지, 라우터와 같은 방법(route.matches)으로 판단한다.
+
+    주소 글자만 비교하면 앞 경로(root_path, 예: /llm/brief)가 붙었을 때 라우터는 /brief를 실행하는데
+    토큰 확인은 건너뛸 수 있다 (#95 리뷰). 라우터가 쓰는 판단을 그대로 쓰면 둘이 어긋나지 않는다.
+    메서드만 다른 경우(PARTIAL, 예: GET /brief)도 확인한다. 끝에 /가 붙은 주소는 라우터가 실행하지 않고
+    307로 돌려보내므로 여기서 막지 않는다.
+    """
+    for route in app.router.routes:
+        if getattr(route, "path", None) in _TOKEN_PATHS and route.matches(scope)[0] is not Match.NONE:
+            return True
+    return False
+
+
+class _ServiceTokenMiddleware:
+    """생성 경로(/brief·/post)에서 요청 본문을 읽기 전에 서비스 토큰을 확인한다.
+
+    - 토큰이 없거나 틀리면 401 UNAUTHORIZED. 본문 검사·모델 호출을 하지 않는다.
+    - 서버에 토큰이 설정되지 않았거나 짧으면 500 INTERNAL_ERROR. OpenAI 키가 없을 때(config_error)와 같은
+      서버 설정 오류로 본다. 이때도 경로를 열어 두지 않는다.
+    - Authorization 헤더가 두 개 이상이면 어느 것을 믿을지 정할 수 없으므로 401로 막는다.
+    - 토큰 값은 응답·로그에 넣지 않는다. /instagram/*은 그 경로 묶음(app/publishing/api.py)이 따로 확인한다.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not _needs_service_token(scope):
+            await self.app(scope, receive, send)
+            return
+        values = [value for name, value in scope["headers"] if name == b"authorization"]
+        authorization = values[0].decode("latin-1") if len(values) == 1 else None
+        status = service_token_status(authorization)
+        if status == "ok":
+            await self.app(scope, receive, send)
+            return
+        if status == "not_configured":
+            logger.warning("서비스 토큰이 설정되지 않았거나 짧아 생성 경로를 막습니다")
+            response = _error(500, "INTERNAL_ERROR")
+        else:
+            response = _error(401, "UNAUTHORIZED")
+            response.headers["WWW-Authenticate"] = "Bearer"
+        await response(scope, receive, send)
+
+
 app.add_middleware(_UnexpectedErrorMiddleware)
+app.add_middleware(_ServiceTokenMiddleware)  # 나중에 더한 것이 바깥이라, 토큰을 가장 먼저 확인한다
+app.include_router(instagram_router)
 
 
 @app.get("/health")
 def health() -> dict[str, str]:
-    """Return the service health status."""
-    return {"status": "ok"}
+    """서버가 켜졌는지 확인한다. 인증 없이 부른다.
+
+    contracts_version: 이 서버가 쓰는 검증 패키지(llm/contracts) 버전 (#91 10번).
+    Backend가 설치한 패키지 버전과 같은지 보는 진단용이다. 인증이나 배포 파일이 맞다는 증명이 아니다.
+    """
+    return {"status": "ok", "contracts_version": CONTRACTS_VERSION}
 
 
 @app.post(
-    "/generate",
-    response_model=GenerateResponse,
+    "/brief",
+    response_model=BriefResponse,
     responses={
         400: {"model": ErrorResponse},
-        # FastAPI가 422를 자동으로 명세에 넣어 지울 수 없다. 실제로는 나오지 않는다고 설명만 바꾼다.
+        401: {"model": ErrorResponse},
         422: {"description": "사용하지 않음: 입력 오류는 400 INVALID_REQUEST로 돌려준다"},
         500: {"model": ErrorResponse},
         503: {"model": ErrorResponse},
     },
 )
-def generate(
-    request: AdRequest,
-    client_factory: Annotated[Callable[[], AdClient], Depends(get_ad_client_factory)],
-) -> GenerateResponse:
-    """광고 콘텐츠를 생성하고 규칙 검사 결과(issues)와 함께 돌려준다.
+def brief(
+    request: BriefRequest,
+    client_factory: Annotated[Callable[[], StructuredClient], Depends(get_structured_client_factory)],
+) -> BriefResponse:
+    """두 단계 흐름 1단계: 사장님 입력으로 이미지 엔진에 넘길 광고 기획서를 만든다.
 
-    입력 형식이 틀리면 400 INVALID_REQUEST로 돌려준다. 입력·생성 결과 내용은 로그에 남기지 않는다.
-    OpenAI 호출이 끝날 때까지 기다리는 동기 함수다 (FastAPI가 별도 스레드에서 실행).
+    LLM은 사진·장소·시간·프로모션을 보지 않는다. 장소·시간·프로모션·메뉴판과 규칙 줄은 코드가 붙인다.
+    규칙 위반(issues)이 있어도 200으로 돌려준다.
     """
-    client = client_factory()  # 입력 검사를 통과한 뒤에 만든다. 설정이 없으면 config_error → 500
-    result = generate_ad(request, client)  # 실패하면 AdGenerationError → _generation_error
-    issues = check_ad(request, result.content)
-    return GenerateResponse(
-        content=result.content,
-        # 검사기는 소문자 code를 쓰고, API 응답에서는 오류 code와 같은 대문자 표기로 바꾼다.
-        issues=[IssueItem(field=i.field, code=i.code.upper(), message=i.message) for i in issues],
+    client = client_factory()  # 입력 검사를 통과한 뒤에 만든다
+    result = generate_brief(request, client)
+    draft = cast(BriefDraft, result.content)  # generate_structured()가 BriefDraft 모양을 이미 검사했다
+    return BriefResponse(
+        brief=build_brief(request, draft),
+        issues=_issue_items(check_brief(request, draft)),
         meta=GenerationMeta(
             model=result.model,
             elapsed_seconds=result.elapsed_seconds,
             input_tokens=result.input_tokens,
             output_tokens=result.output_tokens,
         ),
+    )
+
+
+@app.post(
+    "/post",
+    response_model=PostResponse,
+    responses={
+        400: {"model": ErrorResponse},
+        401: {"model": ErrorResponse},
+        422: {"description": "사용하지 않음: 입력 오류는 400 INVALID_REQUEST로 돌려준다"},
+        500: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+def post(
+    request: PostRequest,
+    client_factory: Annotated[Callable[[], StructuredClient], Depends(get_structured_client_factory)],
+) -> PostResponse:
+    """두 단계 흐름 2단계: 기획서·엔진 결과·SNS 완성 이미지로 게시글·짧은 게시글·랜딩 소개 글·해시태그를 만든다.
+
+    생성 → 코드 검사(찾은 곳) → 편집 → 심사 (LLM 호출 3번).
+    돌려주는 것은 Backend에 필요한 칸뿐이다. 가게 줄·메뉴 줄·해시태그는 게시할 때 붙인다.
+    """
+    client = client_factory()  # 입력 검사를 통과한 뒤에 만든다
+    result = generate_post(request, client)
+    return PostResponse(
+        post=result.post,
+        short_post=result.short_post,
+        hashtags=result.hashtags,
+        landing_intro=result.landing_intro,
+        issues=_issue_items(result.issues),
+        meta=[
+            CallMeta(
+                step=step,
+                model=call.model,
+                elapsed_seconds=call.elapsed_seconds,
+                input_tokens=call.input_tokens,
+                output_tokens=call.output_tokens,
+            )
+            for step, call in result.calls
+        ],
     )

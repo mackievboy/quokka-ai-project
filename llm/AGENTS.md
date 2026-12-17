@@ -25,7 +25,7 @@
 ## 목표 기술·경계
 
 - Python 3.12·LLM·Prompt Engineering·Structured Output·Instagram API가 목표다. 현재 fastapi·uvicorn만 requirements에 선언되어 있다.
-- Dockerfile의 Python 3.13은 기준 3.12와 불일치한다. 별도 환경 변경 작업에서 정합성을 맞추고 문서 작업 중 바꾸지 않는다.
+- Dockerfile도 기준과 같은 Python 3.12(`python:3.12-slim`)를 쓴다. 버전을 바꿀 때는 Dockerfile·가상환경·테스트 기준을 함께 바꾼다.
 - 모델·외부 API/로컬 추론 방식·추가 라이브러리·프롬프트 구현 규칙·API 인증/권한은 담당자가 확정한다.
 - Backend와 shared/contracts/에 입력·출력·오류·Timeout·재시도·게시 결과 계약을 합의한다. 이미지 담당자와 프롬프트 전달 규격을 맞춘다.
 - 광고 사실·가격·상품 정보를 보존하고 없는 혜택·효능을 생성하지 않도록 검수한다. 입력과 모델 출력을 신뢰하지 않고 구조를 검증한다.

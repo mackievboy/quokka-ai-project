@@ -352,7 +352,7 @@ Backend가 먼저 끊은 경우
 
 오류 응답
 
-- 지금 `/generate`와 같은 모양 `{"error": {"code", "message", "fields"}}`을 쓴다.
+- `/brief`·`/post`와 같은 모양 `{"error": {"code", "message", "fields"}}`을 쓴다.
 - Meta가 준 HTTP 상태·code·subcode가 있으면 `meta` 칸에 담는다.
 - Meta 원문 메시지, 토큰, 사진 주소는 넣지 않는다.
 - `/instagram/publish`의 오류에는 `media_publish_sent`(이번 호출이 게시 요청을 보냈는지)를 넣는다. code 이름이 아니라 이 값으로 이번 호출의 전송 여부를 판단한다(Backend 리뷰 반영).
@@ -572,7 +572,7 @@ LLM 결과와 #73 상태 (상태 이름은 Backend가 정한다)
 ### 정할 것 6: 짧은 게시글 칸
 
 - 이름은 `short_post`다. 광고 글을 만드는 단계의 결과에 칸 하나를 더한다.
-  - 지금 main에서는 `/generate`, 두 단계 흐름에서는 `/post` 결과다.
+  - 두 단계 흐름의 `/post` 결과다.
 - 모든 광고에 만든다. 어느 광고가 묶일지는 게시할 때 정해지기 때문이다.
 - 길이는 최대 80자(화면 글자 기준, 공백 포함), 1~2문장이다.
   - 10곳을 묶고 가게 줄이 가장 길어도 2,200자 안에 들어간다.
@@ -606,8 +606,8 @@ LLM 결과와 #73 상태 (상태 이름은 Backend가 정한다)
 
 - Instagram은 2025년 12월부터 게시물 하나에 해시태그를 5개까지만 허용한다. 사진 1장과 캐러셀 모두 같다.
 - 게시 전 검사는 이미 5개다(main).
-- 지금 광고 생성과 Frontend 수정 검사는 5~10개다. 6개 이상이면 게시 준비에서 `CAPTION_INVALID`로 멈춘다.
-  - 광고 생성: `/generate`의 `HASHTAGS_MIN`·`HASHTAGS_MAX`.
+- 기존 v5 광고 생성과 당시 Frontend 수정 검사는 5~10개였다. 6개 이상이면 게시 준비에서 `CAPTION_INVALID`로 멈춘다.
+  - v5 생성기: `HASHTAGS_MIN`·`HASHTAGS_MAX`.
   - Frontend 수정 검사: `hashtagsMin: 5`, `hashtagsMax: 10`.
 - 생성은 5개. 수정은 0~5개다(Frontend 제안, Backend 동의). 본문과 별도 칸을 합쳐 최종 게시 해시태그는 5개 이하다.
 - 기존 5~10개 저장본은 몰래 자르지 않는다. 수정·재검사를 안내한다(Frontend).
