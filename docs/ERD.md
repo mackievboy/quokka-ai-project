@@ -243,3 +243,24 @@ Backend(jins091125)가 소유하고 Frontend(mackievboy)·Infra(seolwoom)가 소
 작업 입력과 이력은 불변이며 version 비교 전이만 허용한다. 상태·스냅샷 의미의 단일 원본은 [계약 후보](../shared/contracts/owner-ad-jobs.md)다.
 회원·매장 삭제의 RESTRICT 및 삭제 차단은 현재 감사 보존 후보이며 보관 기간·탈퇴/개인정보 삭제 절차 확정을 뜻하지 않는다.
 RLS·정확한 컬럼 권한·좁은 이력 trigger·적용/복구 순서는 [정책 검토](../supabase/policies/owner-ad-jobs.md)에 있다.
+
+## 광고 실행 저장 후속 후보 (2026-12-10)
+
+목적은 #66 접수 데이터의 수정 없이 실행권·원격 대조·검증된 저장·버전을 별도로 영속 관리하는 것이다. 생산자는 Backend executor, 소비자는 후속 Backend 상태/결과 어댑터와 Frontend이며 Image·LLM·Infra·보안 리뷰 대상이다. 운영 ERD 확정과 구분한다.
+
+| `ad_execution` 테이블 | 키와 역할 |
+|---|---|
+| control | boolean singleton PK, 관리자 지정 max_active/max_pending. 초기값 없음 |
+| heads | job_id PK, 복합 FK(store_id,job_id), current_revision·nullable confirmed_revision |
+| runs | PK(job_id,revision), unique(store_id,job_id,revision), unique(job_id,request_key), source/snapshot SHA-256·시간/시도 예산·deadline·취소 요청 |
+| attempts | PK(job_id,revision,channel,attempt), unique dispatch_id 및 채널별 retry_key, run 복합 FK, lease/phase/state·manifest·GET 검증 receipt |
+| events | identity PK, dispatch FK, 이전/현재 상태·phase·timestamptz, attempt 변경과 원자적 append |
+| engines | PK(version,package_sha256), 관리자만 변경하는 approved. 실제 기본 엔진 자동 등록 없음 |
+| workflows | PK(job_id,revision), run 복합 FK, unique Image job ID·parent/revision·엔진 FK, 공통 Brief/Image/Post stage/lease, 불변 준비 입력·content/issues, Post 원본 SNS dispatch FK/SHA |
+| workflow_events | identity PK, workflow FK, stage/state/operation ID·UTC 시각, 공통 단계 변경과 원자적 append |
+
+신규 Migration은 `202612100001_ad_execution_candidate.sql`이며 #66 다음 순서다. 현재 ad_jobs를 backfill하거나 상태를 바꾸지 않는다. source_asset_id는 인가된 원본 registry 연결을 요구하는 내부 참조이고 실제 사진 registry의 FK가 구현됐다는 의미가 아니다. 상태·버전·입력 의미는 [계약 후보](../shared/contracts/ad-execution-candidate.md), 적용/복구·권한은 [정책 안내](../supabase/policies/ad-execution-candidate.md)를 따른다. 실제 공유 DB 적용은 별도 승인 단계다.
+
+리뷰 후 `202612100002_ad_revision_workflow.sql`을 다음 순서로 추가했다. 기존 Migration은 유지하며 engines/workflows/workflow_events 및 executor의 접수 version 읽기만 추가한다. 예전 run의 workflow 자동 생성·모델 재접수는 하지 않는다. 저장된 Brief/Post와 엔진/원본 연결은 trigger로 불변이다. 확정 참조는 현재 두 채널 저장, 검수 통과 Post 및 저장된 SNS 출처 SHA/dispatch 대조를 모두 요구한다.
+
+`202612100003_ad_execution_hold_reasons.sql`은 attempts/workflows에 nullable `hold_reason`을 추가한다. NULL 또는 held 상태의 지정된 사유만 CHECK로 허용하며 executor에 해당 컬럼 SELECT/UPDATE만 부여한다. 기존 행은 NULL로 유지하고 기존 Migration·이력·manifest·저장 영수증을 변경하지 않는다. 사유와 상태 의미의 원본은 [단일 계약 후보](../shared/contracts/ad-execution-candidate.md)다. Backend/Infra 보안 및 Frontend 상태 소비자 리뷰 대상이며 공유 DB 적용은 별도 승인한다.

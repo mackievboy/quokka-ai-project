@@ -213,3 +213,20 @@ RLS는 행 접근을 제한하지만 column 공개를 자동 제한하지 않는
 - 기존 공개/이미지 역할은 신규 관계·작업·이력을 읽지 못한다. 실제 제한 로그인·RLS·철회·취소·재시작은 격리 로컬 DB 검증 대상이며 공유 환경 적용·VM 검증은 별도다.
 
 운영 활성화 전 관리 권한 부여/회수, 요청·비용 한도, 작업 실행·결과 대조·성공 저장, 보관·회원 탈퇴/개인정보 삭제와 FK RESTRICT 해소 절차를 협의한다.
+
+## 광고 executor·R2 쓰기 보안 후보 (2026-12-10)
+
+변경 목적은 중복 생성·지연 결과·응답 유실·저장 위조를 내부 실행 경계에서 차단하는 것이다. 영향은 Backend 실행 코드·신규 ad_execution schema이며 기존 owner/public/worker 권한을 확대하지 않는다. Backend·Infra/보안과 Image·LLM·Frontend가 [공통 후보](../shared/contracts/ad-execution-candidate.md)를 리뷰한다.
+
+- 별도 비우회 executor LOGIN을 시스템 전용으로 사용한다. #66 작업/현재 membership/삭제 여부만 읽고 source·admission·membership을 수정할 수 없다. 새 테이블 FORCE RLS·정확한 컬럼 grants·권한 drift 감사를 적용한다. 이벤트 append만 고정 definer trigger를 사용한다.
+- enqueue/retry/cancel/status는 신뢰하는 서버 내부 명령이며 owner API로 노출하지 않는다. 실제 원본 registry 인가·업로드·서비스 인증·운영 worker Secret 공급은 미연결이다. 잘못된 매장/사용자 자산 입력을 내부 명령에 직접 연결하지 않는다.
+- lease 만료·취소 요청·timeout은 원격 종료 증명이 아니다. unknown 상태와 슬롯을 보존하고 Image는 같은 작업/dispatch를 조회한다. 채널 재실행은 종결 실패·retry_safe·현재 버전·예산을 확인한 명시적 재시도만 허용한다. 동기 LLM Brief/Post에는 원격 조회가 없으므로 unknown을 자동 재호출하거나 가상 lookup으로 해소하지 않는다.
+- R2 쓰기는 Backend가 담당하는 후보다. 별도의 키 범위 PUT+GET 자격증명 공급은 Infra와 협의한다. 기존 읽기 issuer를 쓰기 경로로 확장하지 않는다. 불변 비공개 키·조건부 PUT·인증 GET의 실제 MIME/길이/SHA-256 확인을 완료 조건으로 사용한다.
+- object_key·자산 manifest는 서버가 구성한다. URL·임의 파일 경로를 읽지 않는다. HTTPS·인증서 확인, byte/deadline 제한·redirect/proxy/cookie 차단·비밀 HTTP 로그 억제를 적용한다. SVG/JSON은 비공개 보존만 하고 브라우저에 실행하지 않는다.
+- confirmed_revision은 저장 결과의 내부 확정이며 공개 적격·점주 승인·SNS 게시·랜딩 배포가 아니다. 원격 IAM scope, 이미지 실제 디코딩, 저장 증빙의 운영 관측·삭제/탈퇴·비용/점주별 한도는 활성화 전 남은 검토다.
+
+격리 localhost TLS·실제 제한 LOGIN/RLS 검증과 Mock Producer/R2 검증을 구분해 [Backend 안내](../backend/docs/ad-execution-candidate.md) 및 PR에 결과를 기록한다. 공유 Supabase·GCP·유료 생성·운영 게시 검증을 뜻하지 않는다.
+
+리뷰 후 revision 공통 실행권·불변 Brief/Post와 SNS 출처, 승인 엔진 package pin·유료 호출 직전 현재 권한/승인 재검사, 관측 UTC/증빙 ID와 전체 Image/채널/attempt 바인딩을 추가했다. 검수 이슈 및 image fact_check는 우선 held이며 경고 예외는 단독 확정하지 않는다. 새 definer는 workflow 이벤트의 고정 append만 수행한다. 점주 내부 투영도 현재 membership을 검사하고 비밀/실행 내부 필드를 제외한다. 원본 사진 registry·실제 서비스 인증·LLM wire 검증 및 취소 종결 영수증은 후속 연결·리뷰 대상이다.
+
+무결성 오류로 인한 전역 큐 고착을 막기 위해 DB에 종결 rendered 증빙이 있는 채널만 확인된 무결성 오류에서 held로 전환한다. Post 호출 전 부적합 입력과 수신 완료 후 사용할 수 없는 LLM 결과도 제한된 사유로 보류한다. 유효 lease와 바인딩을 검사하고 안전한 allowlist 사유만 저장/투영하며 객체·원본·이전 확정본을 보존한다. 원격 실행 불명·전송/HTTP 오류·미확정 종결 증빙은 슬롯을 유지한다. FORCE RLS·기존 계정 격리는 유지하며 추가 grants와 사유 제약은 Backend/Infra 보안 리뷰 대상이다. 근거·전환은 [단일 계약 후보](../shared/contracts/ad-execution-candidate.md), 검증은 [Backend 안내](../backend/docs/ad-execution-candidate.md)를 따른다.
