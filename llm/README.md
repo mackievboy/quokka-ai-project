@@ -93,7 +93,9 @@ llm/
 ├── prompts/                 # 프롬프트 원문과 CHANGELOG.md
 ├── docs/                    # LLM 쪽 협의안
 ├── tests/                   # pytest (실제 OpenAI·Meta를 부르지 않는 가짜 클라이언트 사용)
-├── requirements.txt         # 서비스 실행용
+├── vendor/                  # Docker용 공식 wheel과 해시가 담긴 install.txt
+├── requirements-runtime.txt # Docker와 로컬 공통 의존성
+├── requirements.txt         # 로컬 실행용 (공통 의존성 + ./contracts)
 ├── requirements-dev.txt     # + pytest
 └── Dockerfile               # python:3.12-slim, 포트 8001
 ```
@@ -130,9 +132,21 @@ python -m venv .venv
 - requirements.txt는 검증 패키지를 `./contracts`로 설치한다. 이렇게 설치하면 그때의 복사본이 들어가서,
   `contracts/`를 고쳐도 다시 설치하기 전까지 반영되지 않는다. 패키지를 고칠 때는 위의 편집 모드(`-e`)로 설치한다.
 - 테스트 벡터를 다시 만들 때: `PYTHONPATH=. .venv/Scripts/python contracts/make_vectors.py`
-- Docker: `docker build -t quokka-llm .` 뒤 `docker run --env-file .env -p 8001:8001 quokka-llm`.
 - 실제 OpenAI·Meta 호출은 비용이 들고 실제 게시가 될 수 있다. 담당자가 요청한 호출만 한다. 운영 계정으로 게시 시험을 하지 않는다.
 - 개발 서버 주소와 토큰은 비공개 채널로만 주고받는다.
+
+### Docker 이미지
+
+`llm/`에서 BuildKit으로 `docker build -t quokka-llm .`을 실행한 뒤
+`docker run --env-file .env -p 8001:8001 quokka-llm`으로 시작한다.
+
+Docker는 공통 의존성을 먼저 설치하고, 빌드 중에만 `vendor/`를 마운트해
+[공식 wheel 0.1.0](https://github.com/mackievboy/quokka-ai-project/releases/tag/quokka-llm-contracts-v0.1.0)을
+`install.txt`의 SHA-256으로 검증해 설치한다. 해시가 다르거나 `pip check`가 실패하면 빌드가 중단된다.
+`contracts/`의 로컬 수정은 이미지에 반영되지 않는다.
+
+버전을 올릴 때는 Backend와 같은 릴리스에서 wheel과 `install.txt`를 받아 `vendor/`의 두 파일을 함께 교체한다.
+클린 빌드 후 `GET /health`의 `contracts_version`과 릴리스 버전이 일치하는지 확인한다.
 
 ## 6. 프롬프트를 바꿀 때
 

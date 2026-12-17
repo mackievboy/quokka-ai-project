@@ -1,4 +1,4 @@
 # -*- coding: utf-8 -*-
-# 개발·테스트용. 서비스 실행(Docker 이미지)에는 requirements.txt만 쓴다.
+# 로컬 개발·테스트용. Docker는 공통 의존성과 공식 wheel을 설치한다.
 -r requirements.txt
 pytest>=9.2,<10
