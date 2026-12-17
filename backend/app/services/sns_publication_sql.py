@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 import asyncpg
 
+from app.services.sns_locking import lock_publication_account
 from app.schemas.ad_jobs import InputSnapshot
 from app.security.store_access import CONTEXT_SQL, METADATA_SQL
 from app.services.sns_publication import (
@@ -198,7 +199,7 @@ class PublicationRepository:
         require(type(plan) is PreparedPublication)
         plan.__post_init__()
         async with self.transaction() as c:
-            await c.execute("SELECT pg_advisory_xact_lock(hashtextextended('sns_publish:' || $1,0))", plan.account_id)
+            await lock_publication_account(c, plan.account_id)
             row = await c.fetchrow('SELECT * FROM sns_publish.requests WHERE id=$1', plan.request_id)
             if row:
                 require(row['plan_hash'] == plan.sha256, 'IDEMPOTENCY_CONFLICT')
@@ -232,7 +233,13 @@ class PublicationRepository:
     async def claim(self, request_id, *, allowed_accounts=None):
         require(isinstance(request_id, UUID))
         async with self.transaction() as c:
+            account = await c.fetchval('SELECT account_id FROM sns_publish.requests WHERE id=$1', request_id)
+            require(account is not None, 'PUBLICATION_NOT_FOUND')
+            # Account identity is immutable. Resolve it without a row lock, then
+            # serialize with preparation/revocation BEFORE locking the request.
+            await lock_publication_account(c, account)
             row = saved(await c.fetchrow('SELECT * FROM sns_publish.requests WHERE id=$1 FOR UPDATE', request_id))
+            require(row['account_id'] == account, 'INVALID_SAVED_PUBLICATION')
             if row['state'] != 'prepared':
                 return None  # sending/unknown are NOT automatically reclaimed after restart.
             plan = PreparedPublication.from_data(row['plan'])
