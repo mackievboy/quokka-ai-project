@@ -8,6 +8,7 @@ class OwnerRuntime:
     verifier: object
     repository: object
     deadline_seconds: float = 12.0
+    mock_image_handoff: object | None = None
 
     def __post_init__(self):
         if (type(self.deadline_seconds) not in (int,float) or not math.isfinite(self.deadline_seconds)

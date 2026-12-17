@@ -481,6 +481,47 @@ class PermitHandoffVerificationTests(IsolatedAsyncioTestCase):
             self.assertEqual(conflict_err.exception.code, 'PERMIT_RESPONSE_CONFLICT')
 
 
+    async def test_server_scope_map_requires_the_jobs_own_open_signal(self):
+        from app.services.image_store_scopes import ImageStoreScopes
+
+        binding = self._binding()
+        arts = _build_permit_artifacts(binding)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            sig_dir = root / 'signals' / str(binding.image_job_id)
+            _write_0600(sig_dir / 'issue-result.json', arts['issue_bytes'])
+            _write_0600(sig_dir / 'intake-approval.json', arts['intake_bytes'])
+            _write_0600(sig_dir / 'job-permit.json', arts['job_permit_bytes'])
+            _write_0600(root / 'open.json', arts['open_bytes'])
+
+            class StaticFacts:
+                scope = SCOPE
+
+                async def resolve_permit_expectations(self, _binding):
+                    return {
+                        'scope': self.scope,
+                        'brief_sha256': arts['brief_sha256'],
+                        'owner_sha256': arts['owner_sha256'],
+                        'prepared_sha256': arts['prepared_sha256'],
+                        'valid_from': BASE_NOW - timedelta(minutes=1),
+                    }
+
+            facts = StaticFacts()
+            provider = FileBindingPermitProvider(
+                signals_root=root / 'signals', open_signal_path=None, runtime_pins=RUNTIME_PINS,
+                expected_policy_id=POLICY_ID, facts_resolver=facts,
+                receipt_ledger=FilePermitReceiptLedger(root / 'receipts'),
+                store_scopes=ImageStoreScopes({str(binding.store_id): SCOPE}),
+            )
+            self.assertIsNone(await provider.get_permit(binding, BASE_NOW))
+            _write_0600(sig_dir / 'open.json', arts['open_bytes'])
+            self.assertIsNotNone(await provider.get_permit(binding, BASE_NOW))
+            facts.scope = 'other-store'
+            with self.assertRaises(ExecutionError) as error:
+                await provider.get_permit(binding, BASE_NOW)
+            self.assertEqual(error.exception.code, 'BINDING_SCOPE_MISMATCH')
+
+
 class TwoStageSupervisorAndFactoryTests(IsolatedAsyncioTestCase):
     async def test_brief_runs_before_permit_while_image_channel_post_require_permit_open_and_readyz(self):
         store_id, job_id = uuid4(), uuid4()

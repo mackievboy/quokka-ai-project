@@ -18,6 +18,7 @@ from app.security.jwt import jwt_verifier
 from app.security.public_read_db import matches_development_project
 from app.security.store_access import OwnerUnavailable
 from app.services.ad_execution import prepare_input
+from app.services.mock_image_handoff import load_mock_image_handoff
 from app.services.owner_management import ManagementRepository,ManagementRuntime
 from app.services.source_assets import OriginalUpload
 from app.services.source_jpeg import SourceJPEGLimits,SourceJPEGDecoder
@@ -44,6 +45,7 @@ def create_app():
     @asynccontextmanager
     async def lifespan(application):
         application.state.owner_runtime=None
+        mock_handoff=load_mock_image_handoff(os.environ)
         async with AsyncExitStack() as resources:
             try:
                 configure_logging(load_log_level(env_file=None))
@@ -76,6 +78,7 @@ def create_app():
                     uploader=OriginalUpload(repository.sources,storage)
                 application.state.owner_runtime=ManagementRuntime(verifier,repository,decoder=decoder,
                     uploader=uploader,reservation_seconds=lifetime,
+                    mock_image_handoff=mock_handoff,
                     photo_concurrency=_integer('OWNER_SOURCE_PHOTO_CONCURRENCY',default=1,maximum=4))
                 yield
             finally:
