@@ -29,6 +29,7 @@ from app.services.image_client import ImageAccess
 from app.services.image_trial_config import read_file, read_object
 from app.services.llm_ad_execution_sql import V6ExecutionRepository
 from app.services.llm_ad_results import decode_result
+from app.services.pipeline import ExecutionWorker
 from app.services.r2_job_credentials import R2JobCredentials, RESULTS_BUCKET
 from app.services.service_http import ServiceCredential, ServiceHTTP, ServiceHTTPSettings, json_bytes
 from app.services.storage import R2PrivateStore, WriteCredentials
@@ -90,6 +91,14 @@ def _service(spec, *, timeout, max_request_bytes=16 * 1024 * 1024, max_response_
     context = ssl.create_default_context(cafile=_path(spec['ca_file']))
     return ServiceHTTP(ServiceHTTPSettings(spec['origin'], timeout, 2,
         max_request_bytes, max_response_bytes, 2, context))
+
+
+async def _service_credential(spec):
+    raw = await asyncio.to_thread(_private_bytes, _path(spec['token_file']), 8194)
+    credential = ServiceCredential(raw.decode('ascii').rstrip('\r\n'),
+        datetime.fromisoformat(spec['token_expires_at']))
+    credential.remaining(datetime.now(timezone.utc))
+    return credential
 
 
 def _database(dsn_file, ca_file, *, expected=None):
@@ -176,7 +185,7 @@ async def audit_current_reader(pool, expected):
 
 
 class NativeRuntime:
-    def __init__(self, profile_path):
+    def __init__(self, profile_path, *, storage_recovery=False):
         profile = _private_object(profile_path, 16384)
         if (set(profile) != PROFILE_FIELDS or type(profile['llm']) is not dict
                 or set(profile['llm']) != SERVICE_FIELDS or type(profile['image']) is not dict
@@ -194,6 +203,14 @@ class NativeRuntime:
         self.profile = profile
         self.binding = _binding(_private_object(profile['binding_file']))
         self.binding.__post_init__()
+        self.executor_settings = _database(profile['executor_dsn_file'], profile['executor_ca_file'],
+                                           expected='quokka_ad_executor_login')
+        self.storage_recovery = storage_recovery
+        self.worker = self.repository = None
+        self.stack = None
+        if self.storage_recovery:
+            return
+
         self.route = NativeHTTPRoute(self.binding, profile['image']['scope'],
             profile['image']['http_sha256'], profile['image']['worker_sha256'])
         self.snapshot = _private_object(profile['snapshot_file'], 32768)
@@ -220,16 +237,12 @@ class NativeRuntime:
         self.limits = ImageLimits(**profile['limits'])
         self.intake = _private_bytes(_path(profile['intake_manifest_file']), 32768)
         check_image_intake_contracts(self.intake, profile['intake_sha256'])
-        self.executor_settings = _database(profile['executor_dsn_file'], profile['executor_ca_file'],
-                                           expected='quokka_ad_executor_login')
         self.current_settings = _database(profile['current_dsn_file'], profile['current_ca_file'],
                                           expected=profile['current_read_login'])
         if self.current_settings.user == self.executor_settings.user:
             raise ExecutionError('V6_DATABASE_ROLE_REJECTED')
-        self.worker = self.repository = None
         self.llm_credentials = None
         self._require_image_approval = True
-        self.stack = None
 
     def approval(self):
         value = _private_object(self.profile['approval_file'])
@@ -247,64 +260,65 @@ class NativeRuntime:
             raise ExecutionError('V6_IMAGE_APPROVAL_REQUIRED') from None
         return value
 
+    async def _open_storage(self, stack):
+        r2 = self.profile['r2']
+        if 'issuer' in r2:
+            issuer = await stack.enter_async_context(_service(r2['issuer'], timeout=5,
+                max_request_bytes=4096, max_response_bytes=16384))
+
+            async def issuer_bearer():
+                return await _service_credential(r2['issuer'])
+
+            credentials = R2JobCredentials(issuer, issuer_bearer, self.repository,
+                self.binding, r2['endpoint'], r2['bucket'])
+        else:
+            async def credentials(key, remaining):
+                prefix = (f'stores/{self.binding.store_id}/ad-jobs/{self.binding.job_id}/'
+                          f'revisions/{self.binding.revision}/')
+                if not key.startswith(prefix):
+                    raise ExecutionError('INVALID_STORAGE_CREDENTIALS')
+                name = hashlib.sha256(key.encode()).hexdigest() + '.json'
+                value = await asyncio.to_thread(_private_object,
+                    str(Path(_path(r2['credentials_dir'])) / name), 32768)
+                return WriteCredentials(value['object_key'], value['access_key_id'],
+                    value['secret_access_key'], value['session_token'], datetime.fromisoformat(value['expires_at']))
+
+        return await stack.enter_async_context(R2PrivateStore(
+            r2['endpoint'], r2['bucket'], credentials, max_bytes=32 * 1024 * 1024))
+
     async def __aenter__(self):
         stack = AsyncExitStack()
         self.stack = stack
         try:
             executor = await open_database(self.executor_settings)
             stack.push_async_callback(close_database, executor, self.executor_settings.connect_timeout)
+            self.repository = V6ExecutionRepository(executor, db_timeout=10, target_binding=self.binding)
+            if self.storage_recovery:
+                self.storage = await self._open_storage(stack)
+                self.worker = ExecutionWorker(self.repository, None, self.storage)
+                return self
+
             current_pool = await open_database(self.current_settings)
             stack.push_async_callback(close_database, current_pool, self.current_settings.connect_timeout)
             await audit_current_reader(current_pool, self.profile['current_read_login'])
-            self.repository = V6ExecutionRepository(executor, db_timeout=10, target_binding=self.binding)
             self.current = SQLCurrentInputReader(
                 current_pool, self.binding, self.snapshot,
                 featured_description=self.featured_description)
             self.llm = await stack.enter_async_context(_service(self.profile['llm'], timeout=240))
             self.image = await stack.enter_async_context(_service(self.profile['image'], timeout=30))
 
-            async def token(spec):
-                raw = await asyncio.to_thread(_private_bytes, _path(spec['token_file']), 8194)
-                credential = ServiceCredential(raw.decode('ascii').rstrip('\r\n'),
-                    datetime.fromisoformat(spec['token_expires_at']))
-                credential.remaining(datetime.now(timezone.utc))
-                return credential
-
             async def llm_credentials(stage, remaining):
                 if stage not in ('brief', 'post'):
                     raise ExecutionError('LLM_AUTH_REJECTED')
-                return await token(self.profile['llm'])
+                return await _service_credential(self.profile['llm'])
 
             async def image_credentials(binding, purpose, remaining):
                 if binding != self.binding or purpose not in ('readyz', 'submit', 'reconcile', 'asset'):
                     raise ExecutionError('IMAGE_SCOPE_MISMATCH')
                 return ImageAccess(self.binding.store_id, self.route.scope,
-                                   await token(self.profile['image']))
+                                   await _service_credential(self.profile['image']))
 
-            r2 = self.profile['r2']
-            if 'issuer' in r2:
-                issuer = await stack.enter_async_context(_service(r2['issuer'], timeout=5,
-                    max_request_bytes=4096, max_response_bytes=16384))
-
-                async def issuer_bearer():
-                    return await token(r2['issuer'])
-
-                r2_credentials = R2JobCredentials(issuer, issuer_bearer, self.repository,
-                    self.binding, r2['endpoint'], r2['bucket'])
-            else:
-                async def r2_credentials(key, remaining):
-                    prefix = (f'stores/{self.binding.store_id}/ad-jobs/{self.binding.job_id}/'
-                              f'revisions/{self.binding.revision}/')
-                    if not key.startswith(prefix):
-                        raise ExecutionError('INVALID_STORAGE_CREDENTIALS')
-                    name = hashlib.sha256(key.encode()).hexdigest() + '.json'
-                    value = await asyncio.to_thread(_private_object,
-                        str(Path(_path(r2['credentials_dir'])) / name), 32768)
-                    return WriteCredentials(value['object_key'], value['access_key_id'],
-                        value['secret_access_key'], value['session_token'], datetime.fromisoformat(value['expires_at']))
-
-            self.storage = await stack.enter_async_context(R2PrivateStore(
-                r2['endpoint'], r2['bucket'], r2_credentials, max_bytes=32 * 1024 * 1024))
+            self.storage = await self._open_storage(stack)
 
             async def source_reader(binding, *, purpose, remaining):
                 if binding != self.binding or purpose not in ('read', 'generate'):
@@ -447,6 +461,12 @@ class NativeRuntime:
     async def operate(self, operation, *, dispatch_id=None, allow_register=False):
         if self.worker is None or self.repository is None:
             raise ExecutionError('V6_NATIVE_FACTORY_NOT_APPROVED')
+        if self.storage_recovery:
+            if operation != 'reconcile-storage' or type(dispatch_id) is not UUID or allow_register:
+                raise ExecutionError('V6_NATIVE_OPERATION_REJECTED')
+            if not await self.worker.reconcile(dispatch_id, storage_only=True):
+                raise ExecutionError('STORAGE_RECOVERY_NOT_COMPLETED')
+            return 'reconciled_storage'
         if dispatch_id is not None and operation != 'reconcile-channel':
             raise ExecutionError('V6_NATIVE_OPERATION_REJECTED')
         if operation == 'preflight-brief':
@@ -477,8 +497,8 @@ class NativeRuntime:
         raise ExecutionError('V6_NATIVE_OPERATION_REJECTED')
 
 
-def create_runtime():
+def create_runtime(*, storage_recovery=False):
     path = os.environ.get('QUOKKA_V6Z6_NATIVE_PROFILE')
     if not path:
         raise ExecutionError('V6_PRIVATE_PROFILE_REJECTED')
-    return NativeRuntime(path)
+    return NativeRuntime(path, storage_recovery=storage_recovery)

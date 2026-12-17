@@ -26,7 +26,7 @@ class Producer(Protocol):
 
 
 class ExecutionWorker:
-    def __init__(self, repository, producer: Producer, storage, *, clock=None):
+    def __init__(self, repository, producer: Producer | None, storage, *, clock=None):
         if getattr(producer, 'mode', None) == 'archive':
             raise ExecutionError('ARCHIVE_EXECUTION_DISABLED')
         self.repository, self.producer, self.storage = repository, producer, storage
@@ -165,9 +165,9 @@ class ExecutionWorker:
         except ExecutionError:
             pass  # expiry is swept; LLM is never automatically re-claimed
 
-    async def reconcile(self, dispatch_id):
+    async def reconcile(self, dispatch_id, *, storage_only=False):
         value = await self.repository.reconcile_claim(dispatch_id)
-        await self._execute(value, reconcile=True)
+        return await self._execute(value, reconcile=True, storage_only=storage_only)
 
     async def reconcile_trial_channel(self, approval, dispatch_id):
         await self.producer.bind_image_trial(approval)
@@ -176,14 +176,17 @@ class ExecutionWorker:
         )
         await self._execute(value, reconcile=True)
 
-    async def _execute(self, value, *, reconcile):
+    async def _execute(self, value, *, reconcile, storage_only=False):
         rendered_saved = value.observation is not None and value.observation.outcome=='rendered'
+        verify_existing = reconcile and rendered_saved
         try:
             async with asyncio.timeout(self.remaining(value)):
                 result = value.observation
                 if result is not None and result.outcome != 'rendered':
                     result = None
                 if result is None:
+                    if storage_only:
+                        raise ExecutionError('STORAGE_MANIFEST_REQUIRED')
                     if value.binding.attempt>1 and not reconcile and not await self.repository.may_retry_dispatch(value):
                         await self.repository.hold(value)
                         return
@@ -198,20 +201,30 @@ class ExecutionWorker:
                     rendered_saved = result.outcome=='rendered'
                 if result.outcome != 'rendered':
                     return
+                if result.binding != value.binding:
+                    raise ExecutionError('MISBOUND_OBSERVATION')
                 if not await self.repository.may_store(value):
                     await self.repository.hold(value)
-                    return
+                    return False
                 receipts = []
                 async with asyncio.timeout(min(value.storage_seconds, self.remaining(value))):
                     for artifact in result.artifacts:
                         if not await self.repository.may_store(value):
                             await self.repository.hold(value)
-                            return
-                        body, mime = await self.producer.fetch(value.binding, artifact, self.remaining(value))
-                        artifact.verify(body, mime)
-                        receipts.append(await self.storage.ensure(value.binding, artifact, body, self.remaining(value),
-                            write_deadline=value.execution_deadline))
+                            return False
+                        if verify_existing:
+                            receipt = await self.storage.verify_existing(value.binding, artifact, self.remaining(value))
+                        else:
+                            body, mime = await self.producer.fetch(value.binding, artifact, self.remaining(value))
+                            artifact.verify(body, mime)
+                            receipt = await self.storage.ensure(value.binding, artifact, body, self.remaining(value),
+                                write_deadline=value.execution_deadline)
+                        receipts.append(receipt)
+                if verify_existing and not await self.repository.may_store(value):
+                    await self.repository.hold(value)
+                    return False
                 await self.repository.complete(value, receipts)
+                return True
         except asyncio.CancelledError:
             await self._unknown(value)
             raise
@@ -221,8 +234,10 @@ class ExecutionWorker:
             # Do not release capacity if observing that terminal result failed.
             if rendered_saved and error.code in CHANNEL_HOLD_REASONS:
                 await self.repository.hold(value,reason=error.code)
-                return
+                return False
             await self._unknown(value)
+            if storage_only and error.code in ('STORAGE_MANIFEST_REQUIRED', 'STORAGE_NOT_OBSERVED'):
+                raise
             raise ExecutionError('EXECUTION_NEEDS_RECONCILIATION') from None
         except Exception:
             await self._unknown(value)

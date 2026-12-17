@@ -270,6 +270,43 @@ class NativeConfigTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(assemble.await_args.args[-1], runtime.storage)
                 self.assertIsNone(provider.session)
 
+    async def test_storage_recovery_cli_opens_executor_and_r2_without_image_credentials(self):
+        from scripts.run_v6z6_native_once import run_operation
+
+        expired=(datetime.now(timezone.utc)-timedelta(days=1)).isoformat()
+        for service in ('image','llm'):
+            self.profile[service]['token_expires_at']=expired
+            self.profile[service]['token_file']=str(self.root/'missing-provider-token')
+        for field in ('approval_file','photo_asset_file','submission_file','current_dsn_file'):
+            self.profile[field]=str(self.root/'expired-run-private-file')
+        path=save(self.root,'storage-recovery.json',self.profile)
+        dispatch_id=uuid4()
+        runtime='app.services.v6z6_native_config'
+        with (patch.dict(os.environ,{'QUOKKA_V6Z6_NATIVE_PROFILE':path}),
+              patch(runtime+'.open_database',new_callable=AsyncMock) as db,
+              patch(runtime+'.close_database',new_callable=AsyncMock) as close,
+              patch(runtime+'._service',side_effect=AssertionError('provider client opened')),
+              patch(runtime+'.assemble_native_worker',side_effect=AssertionError('producer assembled')),
+              patch(runtime+'.ExecutionWorker.reconcile',new_callable=AsyncMock,return_value=True) as recover):
+            self.assertEqual(await run_operation(runtime+':create_runtime','reconcile-storage',
+                dispatch_id=dispatch_id),'reconciled_storage')
+            self.assertEqual(db.await_args.args[0].user,'quokka_ad_executor_login')
+            db.assert_awaited_once()
+            close.assert_awaited_once()
+            recover.assert_awaited_once_with(dispatch_id,storage_only=True)
+
+    async def test_storage_recovery_runtime_reports_noncompletion_and_rejects_generation(self):
+        runtime=NativeRuntime(self.path,storage_recovery=True)
+        runtime.repository=object()
+        runtime.worker=AsyncMock()
+        runtime.worker.reconcile.return_value=False
+        with self.assertRaises(ExecutionError) as caught:
+            await runtime.operate('reconcile-storage',dispatch_id=uuid4())
+        self.assertEqual(caught.exception.code,'STORAGE_RECOVERY_NOT_COMPLETED')
+        with self.assertRaises(ExecutionError):
+            await runtime.operate('advance')
+        runtime.worker.run_once.assert_not_called()
+
     async def test_brief_only_operations_isolate_image_readyz_and_preserve_approval_gates(self):
         # Set allow_purchased_credits=False to prove brief-only ops never require Image cost approval,
         # while Image-touching ops remain strictly fail-closed.
@@ -402,3 +439,16 @@ class NativeConfigTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(SystemExit):
             cli_main(['--factory', 'app.services.v6z6_native_config:create_runtime',
                       '--allow-register', 'advance-brief'])
+
+    def test_cli_storage_recovery_requires_one_dispatch_and_disallows_registration(self):
+        from scripts.run_v6z6_native_once import main as cli_main
+
+        factory='app.services.v6z6_native_config:create_runtime'
+        dispatch_id=uuid4()
+        with patch('scripts.run_v6z6_native_once.run_operation',
+                   new_callable=AsyncMock,return_value='reconciled_storage') as run:
+            self.assertEqual(cli_main(['--factory',factory,'reconcile-storage',str(dispatch_id)]),0)
+            run.assert_awaited_once_with(factory,'reconcile-storage',dispatch_id=dispatch_id,allow_register=False)
+        for args in (['reconcile-storage'], ['--allow-register','reconcile-storage',str(dispatch_id)]):
+            with self.assertRaises(SystemExit):
+                cli_main(['--factory',factory,*args])

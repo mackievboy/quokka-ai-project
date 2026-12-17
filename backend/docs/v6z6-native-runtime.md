@@ -51,6 +51,7 @@ python -B scripts/run_v6z6_native_once.py --factory app.services.v6z6_native_con
 python -B scripts/run_v6z6_native_once.py --factory app.services.v6z6_native_config:create_runtime advance
 python -B scripts/run_v6z6_native_once.py --factory app.services.v6z6_native_config:create_runtime reconcile-image
 python -B scripts/run_v6z6_native_once.py --factory app.services.v6z6_native_config:create_runtime reconcile-channel <기존-dispatch-UUID>
+python -B scripts/run_v6z6_native_once.py --factory app.services.v6z6_native_config:create_runtime reconcile-storage <기존-dispatch-UUID>
 ```
 
 `preflight`는 현재 입력·승인·공식 패키지·LLM health와 Image `readyz`의
@@ -61,6 +62,14 @@ python -B scripts/run_v6z6_native_once.py --factory app.services.v6z6_native_con
 완료를 뜻하지 않는다. 응답 불명 Image 단계는 동일 ID `reconcile-image`, 채널
 저장 불명은 기존 dispatch ID `reconcile-channel`을 사용한다. LLM 응답 불명을
 자동 재호출하지 않는다.
+
+Image 조회가 종료됐거나 Image·LLM 자격증명이 만료됐으면 기존 dispatch ID로
+`reconcile-storage`를 실행한다. 기존 프로필의 고정 작업 바인딩, executor DB 연결,
+유효한 R2 자격증명만 사용한다. DB에 커밋된 렌더링 결과의 키·MIME·길이·SHA-256을
+인증 GET으로 대조하고 모든 객체가 일치할 때 채널 저장 상태를 복구한다. Image·LLM
+호출과 R2 PUT은 발생하지 않는다. 메타데이터 또는 객체가 없으면 기존 미확정 상태를
+유지하며, 해시가 다르면 무결성 오류로 보류한다. 다음 단계 진행과 결과 확정에는
+기존 권한·리비전·다른 채널 상태 검사가 계속 적용된다.
 
 자동 발급 모드에서는 등록 트랜잭션이 SNS·랜딩의 최초 dispatch ID를 확정한다.
 검증된 자산을 처음 저장할 때 워커는 현재 작업·리비전의 dispatch ID 두 개를

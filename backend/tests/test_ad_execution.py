@@ -67,6 +67,7 @@ class ModelTests(TestCase):
 class WorkerTests(IsolatedAsyncioTestCase):
     def setUp(self):
         self.repo,self.producer,self.storage = AsyncMock(),AsyncMock(),AsyncMock()
+        self.producer.mode='synthetic'
         self.repo.claim_stage.return_value=None
         self.repo.claim.return_value=LEASE
         self.repo.reconcile_claim.return_value=LEASE
@@ -75,6 +76,7 @@ class WorkerTests(IsolatedAsyncioTestCase):
         self.producer.lookup_channel.return_value=OBSERVATION
         self.producer.fetch.return_value=(BODY,'image/jpeg')
         self.storage.ensure.return_value=receipt()
+        self.storage.verify_existing.return_value=receipt()
         self.worker=ExecutionWorker(self.repo,self.producer,self.storage,clock=lambda:NOW)
 
     async def test_normal_completion_requires_durable_observation_and_verified_storage(self):
@@ -108,12 +110,45 @@ class WorkerTests(IsolatedAsyncioTestCase):
         self.producer.lookup_channel.assert_awaited_once()
         self.repo.complete.assert_awaited_once()
 
-    async def test_storage_recovery_reuses_durable_manifest_without_model_or_lookup(self):
-        self.repo.reconcile_claim.return_value=replace(LEASE,observation=OBSERVATION)
-        await self.worker.reconcile(BINDING.dispatch_id)
-        self.producer.submit_image.assert_not_called()
-        self.producer.lookup_channel.assert_not_called()
-        self.storage.ensure.assert_awaited_once()
+    async def test_storage_recovery_reuses_durable_manifest_after_image_and_write_deadline(self):
+        recovery=replace(LEASE,observation=OBSERVATION,execution_deadline=NOW-timedelta(seconds=1))
+        self.repo.reconcile_claim.return_value=recovery
+        self.assertTrue(await self.worker.reconcile(BINDING.dispatch_id,storage_only=True))
+        self.assertEqual(self.producer.mock_calls,[])
+        self.storage.ensure.assert_not_called()
+        self.storage.verify_existing.assert_awaited_once_with(BINDING,ARTIFACT,60)
+        self.repo.complete.assert_awaited_once_with(recovery,[receipt()])
+
+    async def test_storage_only_requires_persisted_rendered_manifest(self):
+        with self.assertRaises(ExecutionError) as caught:
+            await self.worker.reconcile(BINDING.dispatch_id,storage_only=True)
+        self.assertEqual(caught.exception.code,'STORAGE_MANIFEST_REQUIRED')
+        self.repo.uncertain.assert_awaited_once_with(LEASE)
+        self.repo.complete.assert_not_called()
+        self.assertEqual(self.storage.mock_calls,[])
+        self.assertEqual(self.producer.mock_calls,[])
+
+    async def test_recovery_with_a_missing_object_keeps_partial_result_unknown(self):
+        another=Artifact('sns_base_art','image/png',len(BODY),SHA)
+        recovery=replace(LEASE,observation=replace(OBSERVATION,artifacts=(ARTIFACT,another)))
+        self.repo.reconcile_claim.return_value=recovery
+        self.storage.verify_existing.side_effect=[receipt(),ExecutionError('STORAGE_NOT_OBSERVED')]
+        with self.assertRaises(ExecutionError) as caught:
+            await self.worker.reconcile(BINDING.dispatch_id,storage_only=True)
+        self.assertEqual(caught.exception.code,'STORAGE_NOT_OBSERVED')
+        self.repo.uncertain.assert_awaited_once_with(recovery)
+        self.repo.complete.assert_not_called()
+        self.storage.ensure.assert_not_called()
+        self.assertEqual(self.producer.mock_calls,[])
+
+    async def test_recovery_rechecks_authority_after_get_before_completion(self):
+        recovery=replace(LEASE,observation=OBSERVATION)
+        self.repo.reconcile_claim.return_value=recovery
+        self.repo.may_store.side_effect=[True,True,False]
+        self.assertFalse(await self.worker.reconcile(BINDING.dispatch_id,storage_only=True))
+        self.repo.hold.assert_awaited_once_with(recovery)
+        self.repo.complete.assert_not_called()
+        self.assertEqual(self.producer.mock_calls,[])
 
     async def test_unknown_observation_is_requeried_instead_of_treated_as_final(self):
         self.repo.reconcile_claim.return_value=replace(LEASE,observation=Observation(BINDING,'unknown',uuid4()))
@@ -157,13 +192,14 @@ class WorkerTests(IsolatedAsyncioTestCase):
         self.producer.retry_channel.assert_not_called()
 
     async def test_reconcile_of_verified_manifest_can_hold_without_recreating(self):
-        self.repo.reconcile_claim.return_value=replace(LEASE,observation=OBSERVATION)
-        self.storage.ensure.side_effect=ExecutionError('ARTIFACT_INTEGRITY_MISMATCH')
-        await self.worker.reconcile(BINDING.dispatch_id)
-        self.repo.hold.assert_awaited_once()
-        self.producer.lookup_channel.assert_not_called()
-        self.producer.submit_image.assert_not_called()
-        self.producer.retry_channel.assert_not_called()
+        recovery=replace(LEASE,observation=OBSERVATION)
+        self.repo.reconcile_claim.return_value=recovery
+        self.storage.verify_existing.side_effect=ExecutionError('ARTIFACT_INTEGRITY_MISMATCH')
+        self.assertFalse(await self.worker.reconcile(BINDING.dispatch_id))
+        self.repo.hold.assert_awaited_once_with(recovery,reason='ARTIFACT_INTEGRITY_MISMATCH')
+        self.repo.complete.assert_not_called()
+        self.storage.ensure.assert_not_called()
+        self.assertEqual(self.producer.mock_calls,[])
 
     async def test_uncommitted_terminal_result_must_not_release_capacity(self):
         self.repo.observe.side_effect=ExecutionError('ARTIFACT_INTEGRITY_MISMATCH')
@@ -250,6 +286,22 @@ class R2WriteTests(IsolatedAsyncioTestCase):
         self.requests.clear()
         await self.ensure()
         self.assertEqual([r.method for r in self.requests],['GET'])
+
+    async def test_verify_existing_requires_authenticated_get_and_the_persisted_digest(self):
+        key='/private-test/'+ARTIFACT.object_key(BINDING)
+        self.objects[key]=BODY
+        self.assertEqual(await self.store.verify_existing(BINDING,ARTIFACT,2),receipt())
+        self.assertIn('authorization',self.requests[0].headers)
+        for body,code in ((b'X'*len(BODY),'ARTIFACT_INTEGRITY_MISMATCH'),
+                          (None,'STORAGE_NOT_OBSERVED')):
+            if body is None:
+                del self.objects[key]
+            else:
+                self.objects[key]=body
+            with self.assertRaises(ExecutionError) as caught:
+                await self.store.verify_existing(BINDING,ARTIFACT,2)
+            self.assertEqual(caught.exception.code,code)
+        self.assertEqual([r.method for r in self.requests],['GET','GET','GET'])
 
     async def test_existing_wrong_bytes_are_never_overwritten(self):
         self.objects['/private-test/'+ARTIFACT.object_key(BINDING)]=b'corrupt'
