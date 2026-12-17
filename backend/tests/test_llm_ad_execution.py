@@ -260,6 +260,21 @@ class V6ProducerTests(unittest.IsolatedAsyncioTestCase):
         self.adapter.credentials.assert_not_awaited()
         self.assertEqual(self.requests,[])
 
+    async def test_receipt_io_and_untyped_errors_keep_post_unknown_without_http(self):
+        value=lease('post')
+        self.repository.saved_result=AsyncMock(return_value=result(replace(value,stage='brief',post_image=None)))
+        self.bridge.fetch.return_value=(FINAL,'image/png')
+        for error in (TimeoutError(), OSError(), ExecutionError('POST_IMAGE_NOT_ELIGIBLE')):
+            worker=self.rejected_worker(value)
+            worker.producer.require_receipt=True
+            self.bridge.sns_image.side_effect=error
+            with self.subTest(error=type(error).__name__),self.assertRaises(ExecutionError):
+                await worker.run_once()
+            self.repository.hold_stage.assert_not_awaited()
+            self.repository.stage_uncertain.assert_awaited_once_with(value)
+        self.adapter.credentials.assert_not_awaited()
+        self.assertEqual(self.requests,[])
+
     async def test_raw_or_misbound_rejection_and_post_result_db_error_do_not_release_unknown(self):
         value=lease('image')
         self.repository.saved_result=AsyncMock(return_value=result(replace(value,stage='brief')))

@@ -16,6 +16,12 @@ class CurrentInputChanged(ExecutionError):
         super().__init__('V6_CURRENT_INPUT_CHANGED')
 
 
+class SNSReceiptRejected(ExecutionError):
+    """Pure receipt/bytes validation proved rejection before any Post send."""
+    def __init__(self):
+        super().__init__('POST_IMAGE_NOT_ELIGIBLE')
+
+
 def approved_featured_description(submission):
     """Bind the existing optional description to the trusted Image facts.
 
@@ -168,6 +174,8 @@ def receipt_bound_sns(binding, artifact, body, engine, receipt, *, owner_sha256,
     engine copy's origin; the approved Image handoff must establish those first.
     No shared/global verifier cache can retain another job's receipt.
     """
+    # Package/configuration availability is not proof of an invalid input.
+    _, factory = _image_packages()
     try:
         if (type(binding) is not Binding or type(artifact) is not Artifact
                 or type(body) is not bytes or type(limits) is not ImageLimits
@@ -178,7 +186,6 @@ def receipt_bound_sns(binding, artifact, body, engine, receipt, *, owner_sha256,
         binding.__post_init__()
         artifact.__post_init__()
         json_bytes(engine, 16384)
-        _, factory = _image_packages()
         verify = factory(deepcopy(binding), deepcopy(receipt), owner_sha256=owner_sha256,
             max_width=limits.max_width, max_height=limits.max_height, max_pixels=limits.max_pixels)
         if verify(binding, artifact, body) is not True:
@@ -190,8 +197,12 @@ def receipt_bound_sns(binding, artifact, body, engine, receipt, *, owner_sha256,
                 if verify(actual_binding, actual_artifact, actual_body) is not True:
                     raise ValueError()
                 return True
+            except (ValueError, KeyError, TypeError, AttributeError):
+                raise SNSReceiptRejected() from None
             except Exception:
                 raise ExecutionError('POST_IMAGE_NOT_ELIGIBLE') from None
         return ReceiptBoundSNS(SNSPostImage(deepcopy(binding), deepcopy(artifact), body, deepcopy(engine)), verify_image)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise SNSReceiptRejected() from None
     except Exception:
         raise ExecutionError('POST_IMAGE_NOT_ELIGIBLE') from None

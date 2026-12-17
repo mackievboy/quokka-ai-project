@@ -20,7 +20,7 @@ from app.services.llm_ad_execution_sql import V6ExecutionRepository
 from app.services.llm_ad_producer import V6ImageBridge, assemble_verified_worker, assemble_worker
 from app.services.service_http import ServiceHTTP, ServiceHTTPError
 from app.services.v6z6_package_check import check_image_intake_contracts, check_llm_contracts, main, verify_packages
-from app.services.v6z6_validation import ImageLimits, ReceiptBoundSNS, V6SourceResolver, receipt_bound_sns
+from app.services.v6z6_validation import ImageLimits, ReceiptBoundSNS, SNSReceiptRejected, V6SourceResolver, receipt_bound_sns
 from test_service_adapters import BINDING, context, credential, settings
 from test_llm_ad_execution import lease as stage_lease, result as llm_result
 from test_llm_ad_stages import FakeRules
@@ -382,6 +382,38 @@ class V6PackageAndHTTPTests(unittest.IsolatedAsyncioTestCase):
         repo.hold_stage.assert_awaited_once_with(value, None)
         repo.stage_uncertain.assert_not_awaited()
         self.assertEqual(self.requests, [])
+
+    async def test_receipt_owner_sha_rejection_holds_post_before_credentials_and_http(self):
+        worker, repo, bridge, _, _, value, _, source = self.recovery_worker()
+        binding, _, artifact, receipt = material()
+        value = replace(value, stage='post', post_image=(binding, artifact))
+        repo.claim_stage.return_value = value
+        worker.producer.require_receipt = True
+        bridge.fetch.return_value = source.photo_bytes, 'image/png'
+        async def receive(binding, artifact, body, remaining):
+            return receipt_bound_sns(binding, artifact, body,
+                {'sns_copy':'copy','sns_concept':'concept'}, receipt,
+                owner_sha256='b'*64, limits=LIMITS)
+        bridge.sns_image.side_effect = receive
+        self.assertTrue(await worker.run_once())
+        repo.hold_stage.assert_awaited_once_with(value, None)
+        repo.stage_uncertain.assert_not_awaited()
+        repo.finish_stage.assert_not_awaited()
+        worker.producer.llm.credentials.assert_not_awaited()
+        self.assertEqual(self.requests, [])
+
+    def test_receipt_rejection_is_typed_but_dependency_or_io_failure_is_not(self):
+        binding, source, artifact, receipt = material()
+        args = (binding, artifact, source.photo_bytes,
+                {'sns_copy':'copy','sns_concept':'concept'}, receipt)
+        with self.assertRaises(SNSReceiptRejected):
+            receipt_bound_sns(*args, owner_sha256='b'*64, limits=LIMITS)
+        for failure in (ExecutionError('IMAGE_CONTRACT_REQUIRED'), TimeoutError(), OSError()):
+            with self.subTest(failure=type(failure).__name__), patch(
+                    'app.services.v6z6_validation._image_packages', side_effect=failure):
+                with self.assertRaises(Exception) as error:
+                    receipt_bound_sns(*args, owner_sha256='a'*64, limits=LIMITS)
+                self.assertNotIsInstance(error.exception, SNSReceiptRejected)
 
     async def test_health_is_one_readonly_get_and_does_not_request_model_credentials(self):
         self.assertTrue(await check_llm_contracts(self.http, 1))

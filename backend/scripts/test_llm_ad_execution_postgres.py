@@ -22,7 +22,7 @@ from app.services.execution_producer import PreparedExecution
 from app.services.llm_ad_execution_sql import V6ExecutionRepository
 from app.services.llm_ad_producer import V6ImageBridge,assemble_worker
 from app.services.llm_ad_stages import LLMAdStages,SNSPostImage
-from app.services.v6z6_validation import CurrentInputChanged
+from app.services.v6z6_validation import CurrentInputChanged,SNSReceiptRejected
 from app.services.v6z6_current_input import SQLCurrentInputReader
 from app.services.storage import R2PrivateStore,WriteCredentials
 from app.services.service_http import ServiceHTTP
@@ -288,6 +288,33 @@ async def run(port,password,certificate):
             await repo.hold_stage(image_lease,None)
             await admin.execute("UPDATE ad_execution.attempts SET state='held' WHERE job_id=$1",facts_job)
             print('PASS: approved facts persist in prepared input, registration idempotency, actual mock Brief payload and saved-body provenance',flush=True)
+
+            receipt_job=await job('receipt-rejected');await enqueue(receipt_job)
+            assert await worker.run_once()  # Brief
+            assert await worker.run_once()  # Image
+            assert await worker.run_once()  # SNS storage; Post claimable
+            before_objects=deepcopy(objects)
+            before_requests,before_tokens=len(requests),len(token_calls)
+            async def reject_receipt(*args):raise SNSReceiptRejected()
+            receipt_worker=assemble_worker(repo,adapter,resolve,
+                replace(bridge,sns_image=reject_receipt),storage,require_receipt=True)
+            assert await receipt_worker.run_once()
+            saved=await repo.workflow_status(receipt_job,1)
+            assert saved['state']=='held' and saved['stage']=='post' and saved['lease_token'] is None
+            assert saved['post_response'] is None and json.loads(saved['brief_response'])==BRIEF
+            assert objects==before_objects and (len(requests),len(token_calls))==(before_requests,before_tokens)
+            async with repo.transaction() as c:assert await repo._active(c)==0
+            assert await admin.fetchval('SELECT count(*) FROM ad_execution.llm_stage_results WHERE job_id=$1',receipt_job)==1
+            _,stored=await repo.status(receipt_job)
+            assert any(r['channel']=='sns' and r['state']=='stored' for r in stored)
+            assert (await reader.owner_status(owner.A,owner.STORE,receipt_job))['confirmed_result'] is None
+            next_after_receipt=await job('after-receipt-rejection');await enqueue(next_after_receipt)
+            assert await worker.run_once()
+            assert (await repo.workflow_status(next_after_receipt,1))['stage']=='image'
+            next_image=await repo.claim_stage()
+            assert next_image.binding.job_id==next_after_receipt
+            await repo.hold_stage(next_image,None)
+            print('PASS: typed SNS receipt rejection holds Post without HTTP, preserves Brief/SNS/R2, releases slot and admits next job',flush=True)
 
             lost=await job('lost-post');await enqueue(lost)
             assert await worker.run_once()  # Brief
