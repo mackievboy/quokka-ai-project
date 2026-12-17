@@ -43,6 +43,7 @@ WHERE j.state = 'accepted'
   AND m.revoked_at IS NULL
   AND s.deleted_at IS NULL
   AND h.job_id IS NULL
+  AND ($2::uuid IS NULL OR j.id > $2)
 ORDER BY j.id
 LIMIT $1
 """
@@ -95,18 +96,28 @@ class SQLAdmissionSourceProvider:
         self.executor_repository = executor_repository
         self.source_reader = source_reader
         self.scan_multiplier = scan_multiplier
+        self._scan_after = None
 
     async def claim_accepted_batch(self, worker_id: str, limit: int) -> tuple[AdmissionClaim, ...]:
         positive(limit, 100)
         scan_limit = min(limit * self.scan_multiplier, 100)
         async with self.executor_repository.transaction() as connection:
-            rows = await connection.fetch(UNREGISTERED_ACCEPTED_JOBS_SQL, scan_limit)
+            rows = await connection.fetch(UNREGISTERED_ACCEPTED_JOBS_SQL, scan_limit, self._scan_after)
+            if not rows and self._scan_after is not None:
+                self._scan_after = None
+                rows = await connection.fetch(UNREGISTERED_ACCEPTED_JOBS_SQL, scan_limit, None)
+        if not rows:
+            self._scan_after = None
+            return ()
 
         claims: list[AdmissionClaim] = []
         for row in rows:
             if len(claims) >= limit:
                 break
             job_id = _stdlib_uuid(row['id'])
+            # Advance over every inspected row, including denied/unready jobs.
+            # This cursor is fairness state, never an exclusive lease.
+            self._scan_after = job_id
             store_id = _stdlib_uuid(row['store_id'])
             try:
                 completed = await self.source_reader.resolve_job_source(store_id, job_id)
@@ -116,7 +127,7 @@ class SQLAdmissionSourceProvider:
                 raise
 
             source_asset_id = _stdlib_uuid(completed.source_asset_id)
-            async with self.source_reader.database.transaction() as source_conn:
+            async with self.source_reader.database.transaction(store_id=store_id, job_id=job_id) as source_conn:
                 meta = await source_conn.fetchrow(
                     SOURCE_READINESS_SQL,
                     store_id,

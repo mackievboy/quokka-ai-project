@@ -141,6 +141,7 @@ async def run(port, password, certificate):
             'supabase/migrations/202612110004_image_runtime_candidate.sql',
             'supabase/migrations/202612160001_v6z6_llm_stage_results_candidate.sql',
             'supabase/migrations/202612170002_owner_management_sources_candidate.sql',
+            'supabase/migrations/202612170003_source_reader_job_scope.sql',
         ):
             await admin.execute((root / name).read_text(encoding='utf-8'))
 
