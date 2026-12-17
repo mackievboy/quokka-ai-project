@@ -164,6 +164,14 @@ async def run(port, password, certificate):
             else:
                 raise AssertionError('A started revision accepted another approval')
 
+        async def rotate_approval(item, connection):
+            # Administrative fixture for a single atomic replacement attempt.
+            # Production issuer/revoker permissions and HTTP API remain closed.
+            async with connection.transaction():
+                await lock_publication_account(connection, ACCOUNT)
+                await connection.execute('UPDATE sns_publish.approvals SET revoked_at=clock_timestamp() WHERE id=$1', item.approval_id)
+                return await copy_approval(item, connection=connection)
+
         item = await source()
         retained = await admin.fetchval('SELECT to_jsonb(a)::text FROM sns_publish.approvals a WHERE id=$1', item.approval_id)
         try:
@@ -209,9 +217,9 @@ async def run(port, password, certificate):
         await previous.rejects(repo.save(plan(once)), 'DUPLICATE_PUBLICATION')
         await admin.execute('UPDATE sns_publish.approvals SET revoked_at=clock_timestamp() WHERE id=$1', once.approval_id)
         await blocked_registration(copy_approval(once))
-        await blocked_registration(copy_approval(once, attempt=2))
+        await copy_approval(once, attempt=2)
         assert await admin.fetchval('SELECT count(*) FROM sns_publish.items WHERE account_id=$1 AND job_id=$2 AND included_order IS NOT NULL', ACCOUNT, once.job_id) == 1
-        print('PASS: once-per-source uniqueness preserved; legacy prepared request also blocks replacement/new-attempt approval', flush=True)
+        print('PASS: once-per-source uniqueness preserved; legacy prepared request blocks the same SNS attempt', flush=True)
 
         preparations = PreparationRepository(repo)
         for outcome in ('running', 'retryable', 'permanent', 'unknown', 'prepared'):
@@ -225,15 +233,15 @@ async def run(port, password, certificate):
                 reply = PreparationReply(request.request_id, lease.attempt, lease.token,
                     outcome, prepared, None if prepared else 'INPUT_REJECTED')
                 assert await preparations.finish(lease, reply)
-            # Revocation and a fresh UUID/attempt must never reopen a started revision.
+            # Revocation and a fresh UUID must never reopen the started attempt.
             await admin.execute('UPDATE sns_publish.approvals SET revoked_at=clock_timestamp() WHERE id=$1', item.approval_id)
             snapshot = await admin.fetchval('SELECT to_jsonb(a)::text FROM sns_publish.approvals a WHERE id=$1', item.approval_id)
             await blocked_registration(copy_approval(item))
-            await blocked_registration(copy_approval(item, attempt=2))
+            await copy_approval(item, attempt=2)
             assert await admin.fetchval('SELECT to_jsonb(a)::text FROM sns_publish.approvals a WHERE id=$1', item.approval_id) == snapshot
-            assert await admin.fetchval('SELECT count(*) FROM sns_publish.approvals WHERE account_id=$1 AND job_id=$2', ACCOUNT, item.job_id) == 1
+            assert await admin.fetchval('SELECT count(*) FROM sns_publish.approvals WHERE account_id=$1 AND job_id=$2 AND sns_attempt=1', ACCOUNT, item.job_id) == 1
             assert not await admin.fetchval('SELECT EXISTS(SELECT 1 FROM sns_publish.requests WHERE id=$1)', request.request_id)
-        print('PASS: committed prepare blocks new approval UUID/attempt for running, rejected, retryable, unknown and prepared outcomes', flush=True)
+        print('PASS: every prepare outcome blocks replacement UUID for its SNS attempt; another attempt is a separate scope', flush=True)
 
         # The guard is revision-scoped; a genuinely new revision uses a new identity.
         await copy_approval(item, revision=item.revision+1)
@@ -263,13 +271,14 @@ async def run(port, password, certificate):
         tasks.append(task)
         await asyncio.wait_for(tracked.inserted.wait(), 3)
         registration_pid = await revoker.fetchval('SELECT pg_backend_pid()')
-        registering = asyncio.create_task(copy_approval(item, connection=revoker, attempt=2))
+        registering = asyncio.create_task(rotate_approval(item, revoker))
         tasks.append(registering)
         await waiting(observer, registration_pid)
         tracked.release.set()
         await task
         await blocked_registration(registering)
         assert await admin.fetchval('SELECT count(*) FROM sns_publish.approvals WHERE account_id=$1 AND job_id=$2', ACCOUNT, item.job_id) == 1
+        assert await admin.fetchval('SELECT revoked_at FROM sns_publish.approvals WHERE id=$1', item.approval_id) is None
         print('PASS: prepare-first concurrent approval waits, then rejects from durable history', flush=True)
 
         # If a new approval wins first, the old source cannot begin preparation.
@@ -277,12 +286,12 @@ async def run(port, password, certificate):
         request = spec(item)
         tracked = TrackedRepository(pool)
         async with admin.transaction():
-            await copy_approval(item, attempt=2)
+            await rotate_approval(item, admin)
             task = asyncio.create_task(PreparationRepository(tracked).begin(request))
             tasks.append(task)
             await asyncio.wait_for(tracked.connected.wait(), 3)
             await waiting(observer, tracked.connection_pid)
-        await previous.rejects(task, 'STALE_APPROVAL')
+        await previous.rejects(task, 'APPROVAL_REVOKED')
         assert not await admin.fetchval('SELECT EXISTS(SELECT 1 FROM sns_publish.preparations WHERE request_id=$1)', request.request_id)
         print('PASS: approval-first race rejects stale preparation before any lease or external call', flush=True)
 
@@ -309,7 +318,7 @@ async def run(port, password, certificate):
             await waiting(observer, await asyncio.wait_for(direct_pid, 3))
             assert not await admin.fetchval('SELECT EXISTS(SELECT 1 FROM sns_publish.preparations WHERE request_id=$1)', request.request_id)
         await task
-        await blocked_registration(copy_approval(item, attempt=2))
+        await blocked_registration(copy_approval(item))
         print('PASS: direct restricted SQL INSERT also locks the account and establishes the same cutoff', flush=True)
 
         # Revocation wins before any request/preparation row exists.

@@ -21,12 +21,16 @@ attempt cannot hide the current approval after history is retained.
 ## Reapproval cutoff
 
 A committed preparation start blocks any new approval for the same service
-account, job and revision. The INSERT trigger checks all preparation outcomes,
+account, job, revision and SNS attempt. The INSERT trigger checks all preparation outcomes,
 including input rejection, retryable failure, unknown and successful preparation.
-Changing the approval UUID, approved actor or SNS attempt does not reopen it.
+Changing the approval UUID or approved actor does not reopen that attempt.
+The agreed scope is `(account_id, job_id, revision, sns_attempt)`: another SNS
+attempt is independent for this guard. This is not permission for a caller to
+invent attempts; actual confirmed-source validation and the separate approval
+process are still required. Public approval writes remain disabled.
 Existing materialized request/items history also blocks legacy revisions whose
 preparation-start ledger was not recorded. No history is backfilled or rewritten.
-A rolled-back preparation establishes no cutoff; a different revision remains
+A rolled-back preparation establishes no cutoff; a different revision/attempt remains
 subject to the existing independent approval and confirmed-result checks.
 
 The approval guard uses SECURITY DEFINER only to inspect protected history. It
@@ -73,16 +77,19 @@ It uses synthetic data, administrative fixture writes and real restricted
 publisher/owner logins. The revoker is an administrative test fixture, not the
 future approver implementation. No external HTTP or Meta request is made.
 
-Pending: pre-prepare expiry/reapproval policy and explicit existing-approval recovery rules,
-approver write capabilities, and four owner HTTP API contracts. Neither this
-migration nor this runtime implements these pending decisions.
+Agreed follow-up policy, not implemented here: only the approval issuer may
+revoke; pre-prepare expiry/user revocation must retain a distinct end history
+before reapproval; sending/unknown/published_id_unknown/published cannot be
+revoked; failures do not authorize automatic retry or reapproval. A separate
+recovery API has not been agreed. Approver write capabilities, lifecycle state
+storage and four owner HTTP API contracts still require implementation/review.
 
 ## Local result
 
 Earlier foundation validation passed Python 3.12 Linux Backend 769 tests,
 ComfyUI Mock 7 tests and `pip check`. The extended candidate passed the full
 localhost TLS PostgreSQL script, including all prior SNS regressions, committed
-cutoff outcomes, rollback and both race orders, direct restricted SQL insertion,
+attempt-scoped cutoff outcomes, rollback and both race orders, direct restricted SQL insertion,
 and revoke/claim ordering. The temporary server was stopped. Unit tests were not
 rerun for this SQL/test/document-only extension. Shared database application,
 credentials provisioning, deployment and real Instagram calls were not performed.

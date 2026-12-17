@@ -43,10 +43,10 @@ BEGIN
  IF EXISTS(SELECT 1 FROM sns_publish.preparations p
      WHERE p.account_id=NEW.account_id AND p.input_data @>
        jsonb_build_object('items',jsonb_build_array(jsonb_build_object(
-         'job_id',NEW.job_id::text,'revision',NEW.revision))))
+         'job_id',NEW.job_id::text,'revision',NEW.revision,'sns_attempt',NEW.sns_attempt))))
     OR EXISTS(SELECT 1 FROM sns_publish.items i JOIN sns_publish.requests r ON r.id=i.request_id
        WHERE r.account_id=NEW.account_id AND i.account_id=NEW.account_id
-         AND i.job_id=NEW.job_id AND i.revision=NEW.revision) THEN
+         AND i.job_id=NEW.job_id AND i.revision=NEW.revision AND i.sns_attempt=NEW.sns_attempt) THEN
   RAISE EXCEPTION 'SNS_REAPPROVAL_AFTER_PREPARE' USING ERRCODE='55000';
  END IF;
  RETURN NEW;
