@@ -1,0 +1,3 @@
+-r requirements.txt
+# Existing Image RC2 handoff decoder dependency, isolated from the API image.
+Pillow==11.1.0

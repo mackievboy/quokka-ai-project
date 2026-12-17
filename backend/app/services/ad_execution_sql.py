@@ -12,7 +12,7 @@ from app.security.store_access import CONTEXT_SQL, METADATA_SQL, OwnerError
 from app.services.ad_result_read_sql import read_owner_status
 from app.services.ad_execution import (Artifact, Binding, Budgets, CHANNEL_HOLD_REASONS, EnginePin, ExecutionError, Lease,
     Observation, RevisionBinding, StageLease, StageResult, WorkflowPlan, digest, observation_json,
-    parse_observation, prepare_input, snapshot_hash, STAGE_HOLD_REASONS)
+    parse_observation, prepare_input, snapshot_hash, STAGE_HOLD_REASONS, validate_featured_description)
 
 SELECTS = {
  ('public','ad_jobs'): {'id','store_id','created_by','input_snapshot','state','version'},
@@ -84,6 +84,10 @@ async def audit_executor(connection):
     if any((t['schema_name'],t['table_name'])==runtime_key for t in tables):
         selects[runtime_key]={'job_id','revision','pin_hash','pin'}
         inserts['image_runtime_pins']=selects[runtime_key]
+    llm_key=('ad_execution','llm_stage_results')
+    if any((t['schema_name'],t['table_name'])==llm_key for t in tables):
+        selects[llm_key]={'job_id','revision','stage','operation_id','record','response_body'}
+        inserts['llm_stage_results']=selects[llm_key]
     for c in columns:
         key, name = (c['schema_name'],c['table_name']),c['column_name']
         select = name in selects.get(key,())
@@ -136,6 +140,18 @@ def lease(row):
 
 
 class ExecutionRepository:
+    # Backend-private discriminator in immutable prepared_input, not an AI wire field.
+    llm_format = 'legacy'
+
+    def _format_filter(self, alias='w'):
+        if alias not in ('w','wf') or self.llm_format not in ('legacy','v6z6'):
+            raise ExecutionError('INVALID_EXECUTION_INPUT')
+        return f" AND COALESCE({alias}.prepared_input->>'_backend_llm_format','legacy')='{self.llm_format}'"
+
+    def _attempt_format_filter(self):
+        return (' AND EXISTS(SELECT 1 FROM ad_execution.workflows wf WHERE wf.job_id=a.job_id '
+                'AND wf.revision=a.revision'+self._format_filter('wf')+')')
+
     def __init__(self, pool, *, db_timeout=5):
         if type(db_timeout) not in (int,float) or not 0<db_timeout<=10:
             raise ValueError('A bounded executor DB timeout is required.')
@@ -164,17 +180,30 @@ class ExecutionRepository:
             raise ExecutionError('EXECUTOR_NOT_CONFIGURED')
         return row
 
-    async def enqueue(self, store_id, job_id, source_asset_id, source_sha256, budgets, request_key, *, plan, expected_revision=0):
+    async def enqueue(self, store_id, job_id, source_asset_id, source_sha256, budgets, request_key, *,
+                      plan, expected_revision=0, image_job_id=None, featured_description=None):
         """Trusted backend command after original-asset authorization; no HTTP route."""
         if any(not isinstance(v, UUID) for v in (store_id,job_id,source_asset_id,request_key)) or type(budgets) is not Budgets:
             raise ExecutionError('INVALID_EXECUTION_INPUT')
         if type(expected_revision) is not int or not 0<=expected_revision<2147483647:
             raise ExecutionError('INVALID_EXECUTION_INPUT')
+        if image_job_id is not None and (not isinstance(image_job_id, UUID) or expected_revision != 0):
+            raise ExecutionError('INVALID_EXECUTION_INPUT')
+        if featured_description is not None and self.llm_format != 'v6z6':
+            raise ExecutionError('INVALID_EXECUTION_INPUT')
+        validate_featured_description(featured_description)
         digest(source_sha256)
         if type(plan) is not WorkflowPlan or plan.brief_seconds+plan.image_submit_seconds+plan.post_seconds+budgets.storage_seconds>=budgets.total_seconds:
             raise ExecutionError('INVALID_STAGE_BUDGETS')
-        fingerprint = snapshot_hash(dict(source_asset_id=str(source_asset_id),source_sha256=source_sha256,
-            budgets=asdict(budgets),plan=asdict(plan),expected_revision=expected_revision))
+        request = dict(source_asset_id=str(source_asset_id),source_sha256=source_sha256,
+            budgets=asdict(budgets),plan=asdict(plan),expected_revision=expected_revision)
+        if image_job_id is not None:
+            request['image_job_id'] = str(image_job_id)
+        if self.llm_format != 'legacy':
+            request['llm_format'] = self.llm_format
+        if featured_description is not None:
+            request['featured_description'] = featured_description
+        fingerprint = snapshot_hash(request)
         async with self.transaction() as c:
             control = await self._control(c)
             job = await c.fetchrow('SELECT j.input_snapshot FROM public.ad_jobs j '
@@ -191,7 +220,10 @@ class ExecutionRepository:
             if not await c.fetchval('SELECT approved FROM ad_execution.engines WHERE version=$1 AND package_sha256=$2',
                                    plan.engine.version,plan.engine.package_sha256):
                 raise ExecutionError('ENGINE_NOT_APPROVED')
-            prepared=prepare_input(json.loads(job['input_snapshot']))
+            prepared=prepare_input(json.loads(job['input_snapshot']),
+                                   featured_description=featured_description)
+            if self.llm_format != 'legacy':
+                prepared={'_backend_llm_format':self.llm_format,'request':prepared}
             pending = await c.fetchval("SELECT count(*) FROM ad_execution.attempts WHERE state IN ('queued','running','unknown')")
             if pending+2>control['max_pending']:
                 raise ExecutionError('QUEUE_FULL')
@@ -221,13 +253,15 @@ class ExecutionRepository:
                     "VALUES($1,$2,$3,$4,1,$5,'queued')",job_id,revision,store_id,channel,uuid4())
             await c.execute('INSERT INTO ad_execution.workflows(job_id,revision,store_id,image_job_id,image_parent_job_id,image_revision,'
                 'engine_version,engine_package_sha256,brief_seconds,image_submit_seconds,post_seconds,prepared_input,operation_id) '
-                'VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13)',job_id,revision,store_id,uuid4(),parent,image_revision,
+                'VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13)',job_id,revision,store_id,image_job_id or uuid4(),parent,image_revision,
                 plan.engine.version,plan.engine.package_sha256,plan.brief_seconds,plan.image_submit_seconds,plan.post_seconds,json.dumps(prepared),uuid4())
             return revision
 
     async def _sweep(self, c, trial_binding=None):
         attempt_filter, args = _job_filter(trial_binding, 'a')
         workflow_filter, _ = _job_filter(trial_binding, 'w')
+        attempt_filter += self._attempt_format_filter()
+        workflow_filter += self._format_filter()
         await c.execute("UPDATE ad_execution.attempts a SET state='unknown',lease_token=NULL,updated_at=clock_timestamp() "
             "WHERE a.state='running' AND a.lease_until<=clock_timestamp()" + attempt_filter, *args)
         await c.execute("UPDATE ad_execution.workflows w SET state='unknown',lease_token=NULL,updated_at=clock_timestamp() "
@@ -259,9 +293,16 @@ class ExecutionRepository:
             json.loads(row['prepared_input']),json.loads(row['brief_response']) if row['brief_response'] else None,
             post_image,row['image_parent_job_id'])
 
-    async def claim_stage(self, *, trial_binding=None):
+    async def claim_stage(self, *, trial_binding=None, allowed_stages=None):
         trial_filter, args = _job_filter(trial_binding, 'w')
-        if trial_binding is not None:
+        trial_filter += self._format_filter()
+        if allowed_stages is not None:
+            stages = tuple(allowed_stages)
+            if not stages or any(stage not in ('brief', 'image', 'post') for stage in stages):
+                raise ExecutionError('INVALID_STAGE')
+            quoted = ','.join(f"'{stage}'" for stage in stages)
+            trial_filter += f" AND w.stage IN ({quoted})"
+        elif trial_binding is not None and self.llm_format == 'legacy':
             trial_filter += " AND w.stage IN ('brief','image')"
         async with self.transaction() as c:
             control=await self._control(c)
@@ -294,7 +335,7 @@ class ExecutionRepository:
 
     async def _locked_stage(self,c,value):
         row=await c.fetchrow(WORKFLOW_CONTEXT+' WHERE w.job_id=$1 AND w.revision=$2 AND w.operation_id=$3 AND w.lease_token=$4 '
-            "AND w.state='running' AND w.lease_until>clock_timestamp() FOR UPDATE OF w",value.binding.job_id,value.binding.revision,value.operation_id,value.token)
+            "AND w.state='running' AND w.lease_until>clock_timestamp()"+self._format_filter()+' FOR UPDATE OF w',value.binding.job_id,value.binding.revision,value.operation_id,value.token)
         if row is None or revision_binding(row)!=value.binding or row['stage']!=value.stage:
             raise ExecutionError('STALE_STAGE_LEASE')
         return row
@@ -353,7 +394,7 @@ class ExecutionRepository:
             raise ExecutionError('IMAGE_CANDIDATE_BINDING_REJECTED')
         async with self.transaction() as c:
             await self._control(c); await self._sweep(c, trial_binding)
-            row=await c.fetchrow(WORKFLOW_CONTEXT+" WHERE w.job_id=$1 AND w.revision=$2 AND w.stage='image' AND w.state='unknown' FOR UPDATE OF w",job_id,revision)
+            row=await c.fetchrow(WORKFLOW_CONTEXT+" WHERE w.job_id=$1 AND w.revision=$2 AND w.stage='image' AND w.state='unknown'"+self._format_filter()+' FOR UPDATE OF w',job_id,revision)
             if row is None: raise ExecutionError('STAGE_NOT_RECONCILABLE')
             _check_trial_binding(row, trial_binding)
             await c.execute("UPDATE ad_execution.workflows SET state='running',lease_token=$3,lease_until=clock_timestamp()+image_submit_seconds*interval '1 second' WHERE job_id=$1 AND revision=$2",job_id,revision,uuid4())
@@ -361,6 +402,7 @@ class ExecutionRepository:
 
     async def claim(self, *, trial_binding=None):
         trial_filter, args = _job_filter(trial_binding, 'a')
+        trial_filter += self._attempt_format_filter()
         async with self.transaction() as c:
             control = await self._control(c)
             # Unknown remote work still occupies capacity; expiry is not proof of shutdown.
@@ -392,6 +434,7 @@ class ExecutionRepository:
 
     async def reconcile_claim(self, dispatch_id, *, trial_binding=None):
         trial_filter, args = _job_filter(trial_binding, 'a', start=2)
+        trial_filter += self._attempt_format_filter()
         if trial_binding is not None:
             trial_filter += ' AND a.attempt=1'
         async with self.transaction() as c:
@@ -411,7 +454,7 @@ class ExecutionRepository:
 
     async def _locked(self, c, value, *, current=True):
         row = await c.fetchrow(CONTEXT+' WHERE a.dispatch_id=$1 AND a.lease_token=$2 '
-            "AND a.state='running' AND a.lease_until>clock_timestamp() FOR UPDATE OF a",value.binding.dispatch_id,value.token)
+            "AND a.state='running' AND a.lease_until>clock_timestamp()"+self._format_filter()+' FOR UPDATE OF a',value.binding.dispatch_id,value.token)
         if row is None or binding(row)!=value.binding:
             raise ExecutionError('STALE_LEASE')
         if current and row['current_revision']!=value.binding.revision:

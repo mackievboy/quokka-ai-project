@@ -1,0 +1,14 @@
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    DATABASE_SSL_ROOT_CERT=/app/certs/prod-ca-2021.crt
+
+WORKDIR /app
+COPY requirements.txt requirements-rc2.txt ./
+RUN pip install --no-cache-dir -r requirements-rc2.txt && pip check
+COPY app/ ./app/
+COPY certs/ ./certs/
+
+ENTRYPOINT ["python", "-B", "-m", "app.services.image_trial_runtime", "--factory", "app.services.image_trial_config:create_runtime"]
+CMD ["preflight"]

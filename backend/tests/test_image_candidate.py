@@ -203,7 +203,8 @@ class CandidateTests(unittest.IsolatedAsyncioTestCase):
             patch.object(image_trial_runtime, 'ImageCandidatePins', return_value=self.pins),
         ):
             self.assertEqual(await image_trial_runtime.run_trial(runtime, 'advance'), 'advanced')
-        open_db.assert_awaited_once_with(runtime.database)
+        open_db.assert_awaited_once_with(replace(runtime.database, command_timeout=10))
+        self.assertEqual(runtime.database.command_timeout, 5)
         close_db.assert_awaited_once_with(open_db.return_value, runtime.database.connect_timeout)
         self.assertIsNone(runtime.image_http.client)
         self.assertIsNone(runtime.storage.client)

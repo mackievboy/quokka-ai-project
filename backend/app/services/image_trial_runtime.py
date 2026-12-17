@@ -3,7 +3,7 @@
 import argparse
 import asyncio
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from importlib import import_module
 import json
@@ -12,7 +12,7 @@ from uuid import UUID
 
 from app.core.config import DatabaseSettings
 from app.core.database import close_database, open_database
-from app.services.ad_execution import ExecutionError, RevisionBinding
+from app.services.ad_execution import Budgets, ExecutionError, RevisionBinding, WorkflowPlan
 from app.services.ad_execution_sql import ExecutionRepository
 from app.services.execution_producer import ExecutionProducer, ImageValidation, PreparedExecution
 from app.services.image_candidate import ImageCandidatePins, ImageTrialApproval
@@ -20,7 +20,12 @@ from app.services.image_client import ImageAccess, ImageClient, ImageRoute
 from app.services.llm_stages import LLMContracts, LLMStages
 from app.services.pipeline import ExecutionWorker
 from app.services.service_http import ServiceHTTP
+from app.services.image_ready_check import check_image_ready
+from app.services.image_trial_db_diagnostics import TrialDBDiagnostics, exception_chain, write_diagnostic
 from app.services.storage import R2PrivateStore
+
+DATABASE_TRANSACTION_SECONDS = 10
+DATABASE_COMMAND_SECONDS = 10
 
 
 @dataclass(frozen=True, repr=False)
@@ -38,10 +43,11 @@ class ImageTrialRuntime:
     llm_contracts: LLMContracts
     storage: R2PrivateStore
     frozen_brief: dict | None = None
+    registration: tuple[Budgets, WorkflowPlan, UUID] | None = None
 
 
 async def run_trial(runtime: ImageTrialRuntime, operation: str, *, dispatch_id: UUID | None = None) -> str:
-    if operation not in ("advance", "reconcile-image", "reconcile-channel") or (
+    if operation not in ("register", "preflight", "advance", "reconcile-image", "reconcile-channel") or (
         operation == "reconcile-channel" and not isinstance(dispatch_id, UUID)
     ) or (operation != "reconcile-channel" and dispatch_id is not None):
         raise ExecutionError("INVALID_IMAGE_TRIAL_OPERATION")
@@ -56,13 +62,21 @@ async def run_trial(runtime: ImageTrialRuntime, operation: str, *, dispatch_id: 
 
     approval = runtime.approval
     approval.__post_init__()
-    if operation == "advance" and datetime.now(timezone.utc) < approval.expires_at:
+    if operation in ("register", "preflight", "advance") and datetime.now(timezone.utc) < approval.expires_at:
         approval.verify_brief(runtime.frozen_brief)
+    if operation in ("register", "preflight") and datetime.now(timezone.utc) >= approval.expires_at:
+        raise ExecutionError("IMAGE_TRIAL_APPROVAL_EXPIRED")
 
-    pool = await open_database(runtime.database)
+    candidate = approval.candidate
+    trace = TrialDBDiagnostics("execution", candidate.binding.job_id, candidate.binding.revision,
+                               command_timeout_seconds=DATABASE_COMMAND_SECONDS)
+    database = replace(runtime.database, command_timeout=DATABASE_COMMAND_SECONDS)
+    with trace.span("connect", connect_timeout_seconds=database.connect_timeout,
+                    command_timeout_seconds=database.command_timeout,
+                    transaction_timeout_seconds=DATABASE_TRANSACTION_SECONDS):
+        pool = await open_database(database)
     try:
-        repository = ExecutionRepository(pool)
-        candidate = approval.candidate
+        repository = ExecutionRepository(trace.wrap_pool(pool), db_timeout=DATABASE_TRANSACTION_SECONDS)
         image = ImageClient(
             runtime.image_http, runtime.image_route, runtime.image_credentials, runtime.ready_validator,
             candidates={candidate.binding.image_job_id: candidate},
@@ -74,6 +88,33 @@ async def run_trial(runtime: ImageTrialRuntime, operation: str, *, dispatch_id: 
         worker = ExecutionWorker(repository, producer, runtime.storage)
 
         async with runtime.image_http, runtime.storage:
+            if operation in ("register", "preflight"):
+                binding = candidate.binding
+                source = await producer._load(binding, 10, generate=True)
+                producer._dispatch(binding, source, brief=runtime.frozen_brief)
+                if operation == "preflight":
+                    access = await runtime.image_credentials(binding, "readiness", 10)
+                    if type(access) is not ImageAccess or (access.store_id, access.scope) != (binding.store_id, candidate.scope):
+                        raise ExecutionError("IMAGE_SCOPE_MISMATCH")
+                    await check_image_ready(
+                        runtime.image_http, runtime.image_route, access.credential,
+                        runtime_revision=candidate.runtime_revision, runtime_sha256=candidate.runtime_sha256,
+                        ready_validator=runtime.ready_validator, timeout_seconds=10,
+                    )
+                    return "ready"
+                if runtime.registration is None:
+                    raise ExecutionError("INVALID_IMAGE_TRIAL_RUNTIME")
+                budgets, plan, request_key = runtime.registration
+                if plan.engine != binding.engine or datetime.now(timezone.utc) >= approval.expires_at:
+                    raise ExecutionError("INVALID_IMAGE_TRIAL")
+                revision = await repository.enqueue(
+                    binding.store_id, binding.job_id, binding.source_asset_id, binding.source_sha256,
+                    budgets, request_key, plan=plan, image_job_id=binding.image_job_id,
+                )
+                if revision != binding.revision:
+                    raise ExecutionError("IMAGE_CANDIDATE_BINDING_REJECTED")
+                await ImageCandidatePins(repository).ensure(candidate)
+                return "registered"
             if operation == "advance":
                 advanced = await worker.run_image_trial_once(approval, runtime.frozen_brief)
                 return "advanced" if advanced else "idle"
@@ -83,7 +124,8 @@ async def run_trial(runtime: ImageTrialRuntime, operation: str, *, dispatch_id: 
                 await worker.reconcile_trial_channel(approval, dispatch_id)
             return "reconciled"
     finally:
-        await close_database(pool, runtime.database.connect_timeout)
+        with trace.span("close"):
+            await close_database(pool, database.connect_timeout)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -91,6 +133,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--factory", required=True, metavar="MODULE:FUNCTION",
                         help="trusted deployment function returning ImageTrialRuntime")
     commands = parser.add_subparsers(dest="operation", required=True)
+    commands.add_parser("register", help="register the approved fixed Image ID without generation")
+    commands.add_parser("preflight", help="validate source and one authenticated readyz GET with admission closed")
     commands.add_parser("advance", help="advance one stage for the approved job")
     commands.add_parser("reconcile-image", help="look up the same approved Image job")
     channel = commands.add_parser("reconcile-channel", help="recover one dispatch for the approved job")
@@ -104,7 +148,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         factory = getattr(import_module(module), name)
         status = asyncio.run(run_trial(factory(), args.operation, dispatch_id=getattr(args, "dispatch_id", None)))
-    except Exception:
+    except Exception as error:
+        write_diagnostic({"component": "rc2_db", "event": "operation_error",
+                          "operation": args.operation, "causes": exception_chain(error)})
         print("Image trial failed. Check approved configuration and existing execution state privately.",
               file=sys.stderr)
         return 1

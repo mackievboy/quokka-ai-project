@@ -148,7 +148,8 @@ class ServiceHTTP:
 
     async def request(self, method, path, *, remaining, credential=None, payload=None,
                       statuses=(200,), content_type='application/json', limit=None, decode_json=True,
-                      return_status=False, pin_headers=None, expected_length=None, runtime_headers=None):
+                      return_status=False, pin_headers=None, expected_length=None, runtime_headers=None,
+                      send_runtime_headers=False, expected_etag=None, require_no_store=False):
         """Only adapter-built relative paths; credentials are never owner JWT input."""
         state = 'not_sent'
         token = None
@@ -174,6 +175,13 @@ class ServiceHTTP:
                     raise ServiceHTTPError('INVALID_SERVICE_INPUT')
                 headers.update(pins)
             runtime = {}
+            if type(require_no_store) is not bool:
+                raise ServiceHTTPError('INVALID_SERVICE_INPUT')
+            if type(send_runtime_headers) is not bool or (send_runtime_headers and runtime_headers is None):
+                raise ServiceHTTPError('INVALID_SERVICE_INPUT')
+            if expected_etag is not None and (type(expected_etag) is not str
+                    or re.fullmatch(r'"[0-9a-f]{64}"', expected_etag) is None):
+                raise ServiceHTTPError('INVALID_SERVICE_INPUT')
             if runtime_headers is not None:
                 if (not pins or type(runtime_headers) is not dict
                         or set(runtime_headers) != IMAGE_RUNTIME_HEADERS
@@ -182,8 +190,11 @@ class ServiceHTTP:
                         or type(runtime_headers.get('x-image-runtime-sha256')) is not str
                         or re.fullmatch(r'[0-9a-f]{64}',runtime_headers['x-image-runtime-sha256']) is None):
                     raise ServiceHTTPError('INVALID_SERVICE_INPUT')
-                # Expected response pins only. Do not invent new request headers.
+                # Legacy RC2 uses response pins only. The separately supplied
+                # v6z6 HTTP candidate explicitly requires these two on requests.
                 runtime = dict(runtime_headers)
+                if send_runtime_headers:
+                    headers.update(runtime)
             if credential is not None:
                 if type(credential) is not ServiceCredential:
                     raise ServiceHTTPError('INVALID_SERVICE_CREDENTIAL')
@@ -217,6 +228,10 @@ class ServiceHTTP:
                     if any(response.headers.get_list(key) != [value] for key, value in pins.items()):
                         raise ServiceHTTPError('SERVICE_RESPONSE_INVALID', request_state='response_received')
                     if any(response.headers.get_list(key) != [value] for key,value in runtime.items()):
+                        raise ServiceHTTPError('SERVICE_RESPONSE_INVALID', request_state='response_received')
+                    if expected_etag is not None and response.headers.get_list('etag') != [expected_etag]:
+                        raise ServiceHTTPError('SERVICE_RESPONSE_INVALID', request_state='response_received')
+                    if require_no_store and response.headers.get_list('cache-control') != ['no-store']:
                         raise ServiceHTTPError('SERVICE_RESPONSE_INVALID', request_state='response_received')
                     if (len(response.headers.get_list('content-type')) != 1
                             or len(response.headers.get_list('content-encoding')) > 1

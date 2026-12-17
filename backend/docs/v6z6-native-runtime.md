@@ -1,0 +1,64 @@
+# v6z6 native 단건 실행 후보
+
+`app.services.v6z6_native_config:create_runtime`는 승인된 private profile 한 개에서
+고정된 Backend job/revision/Image ID를 읽는다. import만으로 연결하거나 작업을 등록하지
+않는다. 프로필 및 참조 JSON·토큰·DSN 파일은 실행 UID가 소유하는 일반 파일, 권한
+`0600`, 절대 경로여야 한다. 인증 값은 Git·명령행·로그에 넣지 않는다.
+
+## Profile 입력
+
+필수 최상위 필드(추가 필드 거절):
+
+- `actor_id`, `binding_file`, `snapshot_file`, `submission_file`, `photo_asset_file`,
+  `approval_file`: 승인된 원본과 고정 작업 ID. `submission_file`에는 Image HTTP의
+  `binding/snapshot/prepared/job/photo_base64`가 들어간다. 점주 입력값은 여기서
+  공급받으며 코드에는 매장명·가격·장소·날짜·시간을 넣지 않는다.
+- `executor_dsn_file`, `executor_ca_file`: 기존 제한 executor login. 기존
+  `V6ExecutionRepository`의 역할·권한 감사가 적용된다.
+- `current_dsn_file`, `current_ca_file`, `current_read_login`: **별도로 승인된**
+  현재 매장·메뉴·영업 세션 읽기 login. 시작 시 RLS 및 필요한 SELECT·쓰기 권한
+  부재를 감사한다. 기존 owner/executor 권한이 부족하면 실패하며 이 코드가 권한을
+  생성하거나 확대하지 않는다.
+- `intake_manifest_file`, `intake_sha256`: 공식 wheel 모듈과 바이트를 대조한다.
+- `llm`: `origin`, `ca_file`, `token_file`, `token_expires_at`.
+- `image`: 위 4개 필드에 `scope`, `http_sha256`, `worker_sha256` 추가.
+- `r2`: `endpoint`, `bucket`, `credentials_dir`. 객체별 파일 이름은 기존
+  RC2 방식인 `sha256(object_key).json`; 각 파일의 `object_key`·임시 자격증명·
+  `expires_at`는 읽을 때 검증된다.
+- `limits`: `max_width`, `max_height`, `max_pixels`.
+- `registration`: 기본값 `null`. 등록을 승인할 때만 `budgets`, `plan`,
+  `request_key`가 있는 private 객체와 명령의 `--allow-register`를 함께 사용한다.
+
+`approval_file`은 기존 RC2 private 승인 필드 `store_id`, `image_job_id`,
+`scope`, `runtime_sha256`, `photo_sha256`, `owner_sha256`,
+`allow_purchased_credits`, `expires_at`을 고정 binding과 대조한다. 저장 Brief를
+사용할 때는 `brief_body_sha256` 또는 `brief_sha256`이 **실제 Brief 원문 바이트**의
+SHA-256과 일치해야 한다. 승인 파일의 실제
+발급·갱신 절차와 새로운 시험 권한은 담당자 확인 전 적용하지 않는다.
+
+## 실행 순서
+
+아래의 `--factory` 값과 `QUOKKA_V6Z6_NATIVE_PROFILE`은 모든 단계에서 동일하다.
+Docker 실행 시 마운트는 별도 승인된 읽기 전용 경로만 사용하고, 프로필 파일 소유
+UID와 컨테이너 UID를 일치시킨다.
+
+```text
+python -B scripts/run_v6z6_native_once.py --factory app.services.v6z6_native_config:create_runtime preflight
+python -B scripts/run_v6z6_native_once.py --factory app.services.v6z6_native_config:create_runtime --allow-register register
+python -B scripts/run_v6z6_native_once.py --factory app.services.v6z6_native_config:create_runtime advance
+python -B scripts/run_v6z6_native_once.py --factory app.services.v6z6_native_config:create_runtime reconcile-image
+python -B scripts/run_v6z6_native_once.py --factory app.services.v6z6_native_config:create_runtime reconcile-channel <기존-dispatch-UUID>
+```
+
+`preflight`는 현재 입력·승인·공식 패키지·LLM health와 Image `readyz`의
+`new_generation_admission=false`를 확인하며 POST를 보내지 않는다. `register`는
+별도 명령과 private 승인 설정이 있을 때만 기존 고정 Image ID를 등록한다. 시험
+전에 승인·DB 마감·Image 접수 상태를 다시 확인해야 한다. `advance` 한 번은
+`run_once()` 한 번, 즉 **한 단계 또는 한 dispatch**만 진행하며 전체 파이프라인
+완료를 뜻하지 않는다. 응답 불명 Image 단계는 동일 ID `reconcile-image`, 채널
+저장 불명은 기존 dispatch ID `reconcile-channel`을 사용한다. LLM 응답 불명을
+자동 재호출하지 않는다.
+
+현재 profile·현재값 조회 role·인증·R2 임시 자격증명·최종 승인 입력이 공급되지
+않으면 실행은 실패로 닫힌다. 이 문서는 공유 DB migration, 새 권한 부여, 실제
+모델 호출 또는 배포 승인을 뜻하지 않는다.
