@@ -10,5 +10,6 @@ __pycache__/
 .ruff_cache/
 tests/
 docs/
-scripts/
+scripts/*
+!scripts/run_v6z6_native_once.py
 *.log

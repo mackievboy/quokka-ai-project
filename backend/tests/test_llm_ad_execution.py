@@ -3,20 +3,23 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime,timedelta,timezone
 import hashlib
+import json
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock
-from uuid import uuid4
+from unittest.mock import AsyncMock,patch
+from uuid import UUID,uuid4
 
 import httpx
+from asyncpg.pgproto.pgproto import UUID as DatabaseUUID
 
-from app.services.ad_execution import Artifact,ExecutionError,StageLease,StageResult,prepare_input
+from app.services.ad_execution import Artifact,ExecutionError,StageInputRejected,StageLease,StageResult,prepare_input
+from app.services.ad_execution_sql import ExecutionRepository
 from app.services.llm_ad_execution_sql import V6ExecutionRepository
 from app.services.llm_ad_producer import V6ImageBridge,V6ExecutionProducer,assemble_worker
 from app.services.llm_ad_results import V6StageResult,encode_result,decode_result
 from app.services.llm_ad_stages import LLMAdStages,LLMAdResult,SNSPostImage
 from app.services.llm_issue_policy import classify_issues
-from app.services.service_http import ServiceHTTP,json_bytes
+from app.services.service_http import ServiceHTTP,ServiceHTTPError,json_bytes
 from test_llm_ad_stages import BRIEF,POST,FakeRules
 from test_service_adapters import BINDING,FINAL,SNAPSHOT,context,settings,credential
 
@@ -34,6 +37,28 @@ def result(value,response=None,*,passed=True):
         hashlib.sha256(json_bytes(value.prepared_input,32768,sort_keys=True)).hexdigest(),
         'e'*64,json_bytes(response,65536),classify_issues(value.stage,response,required_checks_passed=passed),
         value.post_image[0] if value.post_image else None,value.post_image[1].sha256 if value.post_image else None)
+
+
+class V6LeaseBoundaryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_post_source_preserves_database_ids_as_exact_stdlib_uuids(self):
+        value = lease('post')
+        identifiers = ('store_id','job_id','source_asset_id','image_job_id','dispatch_id')
+        database_binding = replace(value.post_image[0], **{
+            name: DatabaseUUID(str(getattr(value.post_image[0],name))) for name in identifiers})
+        self.assertTrue(all(type(getattr(database_binding,name)) is DatabaseUUID
+                            for name in identifiers))
+        database_value = replace(value,
+            prepared_input={'_backend_llm_format':'v6z6','request':value.prepared_input},
+            post_image=(database_binding,value.post_image[1]))
+        with patch.object(ExecutionRepository,'_stage_lease',AsyncMock(return_value=database_value)):
+            actual = await V6ExecutionRepository(AsyncMock())._stage_lease(None,{})
+        self.assertEqual(actual.prepared_input,value.prepared_input)
+        self.assertEqual(actual.post_image,value.post_image)
+        self.assertIs(actual.post_image[1],value.post_image[1])
+        self.assertTrue(all(type(getattr(actual.post_image[0],name)) is UUID
+                            for name in identifiers))
+        self.assertTrue(all(type(getattr(database_binding,name)) is DatabaseUUID
+                            for name in identifiers))
 
 
 class V6ResultTests(unittest.TestCase):
@@ -131,12 +156,61 @@ class V6ProducerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ExecutionError):await self.producer.brief(lease(),1)
         self.assertEqual(self.requests,[])
 
+    async def test_approved_facts_reach_brief_and_remain_bound_to_saved_provenance(self):
+        source = context()
+        facts = source.submission['job']['facts']
+        prepared = prepare_input(SNAPSHOT, featured_description=facts)
+        source.submission['prepared'] = deepcopy(prepared)
+        self.resolve.return_value = source
+        value = replace(lease(), prepared_input=prepared)
+        commit = await self.producer.brief(value, 1)
+        sent = json.loads(self.requests[0].content)
+        self.assertEqual(sent['today']['featured']['description'], facts)
+        self.assertNotIn('facts', sent)
+        response, record = encode_result(value, commit)
+        restored = decode_result(value, 'brief', response, record, body=commit.result.body)
+        self.assertEqual(restored.prepared_sha256,
+                         hashlib.sha256(json_bytes(prepared,32768,sort_keys=True)).hexdigest())
+        self.assertEqual(restored.request_sha256, restored.prepared_sha256)
+
+    async def test_changed_or_dropped_facts_description_blocks_before_credentials(self):
+        source = context()
+        facts = source.submission['job']['facts']
+        prepared = prepare_input(SNAPSHOT, featured_description=facts)
+        source.submission['prepared'] = deepcopy(prepared)
+        value = replace(lease(), prepared_input=prepared)
+        self.resolve.return_value = source
+        for change in ('facts', 'description', 'drop'):
+            altered = deepcopy(source)
+            if change == 'facts':
+                altered.submission['job']['facts'] = 'Different approved facts'
+            elif change == 'description':
+                altered.submission['prepared']['today']['featured']['description'] = 'Invented'
+            else:
+                del altered.submission['prepared']['today']['featured']['description']
+            self.resolve.return_value = altered
+            with self.subTest(change=change), self.assertRaises(ExecutionError):
+                await self.producer.brief(value, 1)
+        self.adapter.credentials.assert_not_awaited()
+        self.assertEqual(self.requests, [])
+
     async def test_image_bridge_receives_full_saved_brief_without_legacy_conversion(self):
         value=lease('image'); saved=result(replace(value,stage='brief'))
         self.repository.saved_result=AsyncMock(return_value=saved)
         self.bridge.submit.return_value=StageResult(value.binding,'image',value.operation_id,{'accepted':True})
         await self.producer.submit_image(value,1)
         self.bridge.submit.assert_awaited_once_with(value,saved,1)
+        self.assertEqual(self.requests,[])
+
+    async def test_same_image_lookup_uses_read_authority_without_new_generation_permission(self):
+        value=lease('image'); saved=result(replace(value,stage='brief'))
+        self.resolve.return_value=replace(context(),can_generate=False)
+        self.repository.saved_result=AsyncMock(return_value=saved)
+        await self.producer.lookup_image(value,1)
+        self.resolve.assert_awaited_once_with(value.binding,purpose='read',remaining=1)
+        self.repository.saved_result.assert_awaited_once_with(value,'brief')
+        self.bridge.lookup.assert_awaited_once_with(value,saved,1)
+        self.bridge.submit.assert_not_awaited()
         self.assertEqual(self.requests,[])
 
     async def test_post_rehydrates_brief_uses_verified_engine_and_preserves_meta(self):
@@ -167,3 +241,61 @@ class V6ProducerTests(unittest.IsolatedAsyncioTestCase):
         self.repository.stage_uncertain.assert_awaited_once_with(value)
         self.repository.finish_stage.assert_not_awaited()
         self.assertEqual([r.url.path for r in self.requests],['/post'])
+
+    def rejected_worker(self, value):
+        self.repository.claim_stage=AsyncMock(return_value=value)
+        self.repository.authorize_stage=AsyncMock(return_value=True)
+        self.repository.hold_stage=AsyncMock()
+        self.repository.stage_uncertain=AsyncMock()
+        self.repository.finish_stage=AsyncMock()
+        return assemble_worker(self.repository,self.adapter,self.resolve,self.bridge,AsyncMock())
+
+    async def test_local_llm_input_rejection_holds_without_credentials_or_http(self):
+        value=lease()
+        self.adapter.contracts=replace(self.adapter.contracts,validate_request=lambda *args:False)
+        worker=self.rejected_worker(value)
+        self.assertTrue(await worker.run_once())
+        self.repository.hold_stage.assert_awaited_once_with(value,None)
+        self.repository.stage_uncertain.assert_not_awaited()
+        self.adapter.credentials.assert_not_awaited()
+        self.assertEqual(self.requests,[])
+
+    async def test_receipt_io_and_untyped_errors_keep_post_unknown_without_http(self):
+        value=lease('post')
+        self.repository.saved_result=AsyncMock(return_value=result(replace(value,stage='brief',post_image=None)))
+        self.bridge.fetch.return_value=(FINAL,'image/png')
+        for error in (TimeoutError(), OSError(), ExecutionError('POST_IMAGE_NOT_ELIGIBLE')):
+            worker=self.rejected_worker(value)
+            worker.producer.require_receipt=True
+            self.bridge.sns_image.side_effect=error
+            with self.subTest(error=type(error).__name__),self.assertRaises(ExecutionError):
+                await worker.run_once()
+            self.repository.hold_stage.assert_not_awaited()
+            self.repository.stage_uncertain.assert_awaited_once_with(value)
+        self.adapter.credentials.assert_not_awaited()
+        self.assertEqual(self.requests,[])
+
+    async def test_raw_or_misbound_rejection_and_post_result_db_error_do_not_release_unknown(self):
+        value=lease('image')
+        self.repository.saved_result=AsyncMock(return_value=result(replace(value,stage='brief')))
+        for error in (ExecutionError('LLM_INPUT_REJECTED'),ExecutionError('STAGE_INPUT_REJECTED'),
+                      StageInputRejected(replace(value,token=uuid4()))):
+            worker=self.rejected_worker(value)
+            self.bridge.submit.side_effect=error
+            with self.subTest(error=type(error).__name__),self.assertRaises(ExecutionError):
+                await worker.run_once()
+            self.repository.hold_stage.assert_not_awaited()
+            self.repository.stage_uncertain.assert_awaited_once_with(value)
+        value=lease()
+        worker=self.rejected_worker(value)
+        self.repository.finish_stage.side_effect=StageInputRejected(value)
+        with self.assertRaises(ExecutionError):await worker.run_once()
+        self.repository.hold_stage.assert_not_awaited()
+        self.repository.stage_uncertain.assert_awaited_once_with(value)
+        self.assertEqual([r.url.path for r in self.requests],['/brief'])
+        worker=self.rejected_worker(value)
+        with patch.object(self.adapter,'call',AsyncMock(side_effect=ServiceHTTPError(
+                'LLM_INPUT_REJECTED',request_state='unknown'))):
+            with self.assertRaises(ExecutionError):await worker.run_once()
+        self.repository.hold_stage.assert_not_awaited()
+        self.repository.stage_uncertain.assert_awaited_once_with(value)

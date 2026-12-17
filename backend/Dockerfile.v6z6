@@ -1,0 +1,15 @@
+# syntax=docker/dockerfile:1
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /app
+COPY requirements.txt requirements-v6z6.txt requirements-llm-v6z6.txt requirements-image-v6z6.txt ./
+RUN pip install --no-cache-dir -r requirements-v6z6.txt
+RUN --mount=type=bind,source=vendor,target=/wheels,readonly \
+    pip install --no-index --find-links=/wheels --require-hashes --no-deps \
+        -r requirements-llm-v6z6.txt -r requirements-image-v6z6.txt && pip check
+COPY app/ ./app/
+COPY certs/ ./certs/
+
+# Package preparation image only. No default worker/factory/DB/model activation.
+CMD ["python", "-B", "-m", "app.services.v6z6_package_check"]
