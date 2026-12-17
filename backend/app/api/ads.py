@@ -17,11 +17,11 @@ STORE_PARAMETER={'name':'store_id','in':'path','required':True,'schema':{'type':
 JOB_PARAMETER={'name':'job_id','in':'path','required':True,'schema':{'type':'string','format':'uuid'}}
 
 
-def create_owner_router(runtime):
+def create_owner_router(runtime,*,management=False):
     router=APIRouter(route_class=OwnerRoute,tags=['owner-ad-jobs'],responses=RESPONSES)
     router.include_router(create_owner_stores_router(runtime))
-    router.include_router(create_owner_menus_router(runtime))
-    router.include_router(create_owner_sessions_router(runtime))
+    router.include_router(create_owner_menus_router(runtime,management=management))
+    router.include_router(create_owner_sessions_router(runtime,management=management))
     @router.get(PATH,response_model=JobPage,openapi_extra={'parameters':PARAMETERS})
     async def history(request: Request,_bearer=Depends(HTTPBearer(auto_error=False))):
         async with authorized(request,runtime) as (current,actor):

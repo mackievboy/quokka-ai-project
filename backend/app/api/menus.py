@@ -10,8 +10,10 @@ from app.schemas.owner_selection import OwnerMenuPage
 from app.security.store_access import OwnerError
 
 
-def selection_parameters(request):
-    values = query(request, {'limit', 'after'})
+def selection_parameters(request,*,allow_view=False):
+    values = query(request, {'limit', 'after','view'} if allow_view else {'limit','after'})
+    if 'view' in values and values['view'] not in ('selection','management'):
+        raise OwnerError('INVALID_QUERY',('view',))
     limit = integer(values.get('limit'), 'limit', default=20)
     try:
         after = UUID(canonical_id(values['after'])) if 'after' in values else None
@@ -27,14 +29,21 @@ PARAMETERS = [
 ]
 
 
-def create_owner_menus_router(runtime):
-    router = APIRouter(route_class=OwnerRoute, tags=['owner-selection'])
+def create_owner_menus_router(runtime,*,management=False):
+    from fastapi.responses import JSONResponse
+    from app.api.owner_management import ManagementRoute
+    from app.schemas.owner_management import ManagedMenu, ManagedMenuPage,project
+    router = APIRouter(route_class=ManagementRoute if management else OwnerRoute, tags=['owner-selection'])
+    parameters=PARAMETERS+([{'name':'view','in':'query','schema':{'type':'string','enum':['selection','management'],'default':'selection'}}] if management else [])
 
-    @router.get('/owner/stores/{store_id}/menus', response_model=OwnerMenuPage,
-                openapi_extra={'parameters': PARAMETERS})
+    @router.get('/owner/stores/{store_id}/menus', response_model=OwnerMenuPage|ManagedMenuPage if management else OwnerMenuPage,
+                openapi_extra={'parameters': parameters})
     async def menus(request: Request, _bearer=Depends(HTTPBearer(auto_error=False))):
         async with authorized(request, runtime) as (current, actor):
-            limit, after = selection_parameters(request)
+            limit, after = selection_parameters(request,allow_view=management)
+            if management and request.query_params.get('view')=='management':
+                items,next_after=await current.repository.list_managed(actor,path_id(request,'store_id'),'menu',limit=limit,after=after)
+                return JSONResponse(content={'items':[project(ManagedMenu,item) for item in items],'next_after':next_after})
             items, next_after = await current.repository.list_menus(
                 actor, path_id(request, 'store_id'), limit=limit, after=after)
             return OwnerMenuPage(items=items, next_after=next_after)

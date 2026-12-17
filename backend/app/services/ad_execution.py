@@ -104,7 +104,7 @@ def validate_featured_description(value):
         raise ExecutionError('AD_INPUT_REJECTED', ('today.featured.description',))
 
 
-def prepare_input(snapshot, *, featured_description=None):
+def prepare_input(snapshot, *, featured_description=None, store_intro=None):
     """Lossless #66 selected-menu projection; local fail-fast candidate preflight.
 
     The selected menu set is explicitly the advertising catalog in this candidate.
@@ -147,11 +147,15 @@ def prepare_input(snapshot, *, featured_description=None):
         validate_featured_description(featured_description)
         if featured is not None:
             featured['description']=featured_description
+    if store_intro is not None:
+        text(store_intro,50,'store.intro')
     if fields:
         raise ExecutionError('AD_INPUT_REJECTED',fields)
-    return dict(store=dict(name=s.store.name,category=s.store.category_name,menus=menus),
+    prepared=dict(store=dict(name=s.store.name,category=s.store.category_name,menus=menus),
         today=dict(featured=featured,place=s.session.place_name,start_at=s.session.start_at.isoformat(),
                    end_at=s.session.end_at.isoformat(),mood=s.mood,promotion=s.promotion))
+    if store_intro is not None: prepared['store']['intro']=store_intro
+    return prepared
 
 
 @dataclass(frozen=True, repr=False)

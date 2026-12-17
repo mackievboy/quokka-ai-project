@@ -3,6 +3,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime,timezone
 import json
+import hashlib
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock,patch
@@ -162,6 +163,25 @@ class OwnerAPITests(unittest.IsolatedAsyncioTestCase):
 
 
 class AdmissionSchemaTests(unittest.TestCase):
+    def test_source_extension_preserves_legacy_hash_and_binds_different_photos(self):
+        legacy={**VALUES,'mood':None,'promotion':None}
+        expected=hashlib.sha256(json.dumps(legacy,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+        self.assertEqual(JobCreate(**VALUES).fingerprint(),expected)
+        self.assertEqual(JobCreate(**VALUES,source_asset_id=None).fingerprint(),expected)
+        first=JobCreate(**VALUES,source_asset_id=str(uuid4()))
+        second=JobCreate(**VALUES,source_asset_id=str(uuid4()))
+        self.assertNotEqual(first.fingerprint(),expected)
+        self.assertNotEqual(first.fingerprint(),second.fingerprint())
+        for value in ('../photo',True,'00000000-0000-4000-8000-00000000000A'):
+            with self.subTest(value=value),self.assertRaises(ValidationError):
+                JobCreate(**VALUES,source_asset_id=value)
+
+    def test_agreed_mood_and_promotion_bounds_reject_without_truncation(self):
+        self.assertEqual(JobCreate(**VALUES,mood='a'*20,promotion='b'*100).promotion,'b'*100)
+        for change in ({'mood':'a'*21},{'promotion':'b'*101}):
+            with self.subTest(change=change),self.assertRaises(ValidationError):
+                JobCreate(**VALUES,**change)
+
     def test_normalization_is_idempotent_without_truncating(self):
         first=JobCreate(**VALUES,promotion=' e\u0301 ')
         second=JobCreate(**VALUES,promotion='é')
