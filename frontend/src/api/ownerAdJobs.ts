@@ -38,7 +38,16 @@ export interface OwnerAdJobInputSnapshot {
   mood: string | null
   promotion: string | null
 }
-export interface OwnerAdJob { id: string; storeId: string; state: OwnerAdJobState; version: number; inputSnapshot: OwnerAdJobInputSnapshot; createdAt: string; updatedAt: string }
+export interface OwnerAdJob {
+  id: string
+  storeId: string
+  sourceAssetId?: string | null
+  state: OwnerAdJobState
+  version: number
+  inputSnapshot: OwnerAdJobInputSnapshot
+  createdAt: string
+  updatedAt: string
+}
 export interface OwnerAdJobPage { items: OwnerAdJob[]; nextAfter: string | null }
 export interface OwnerAdJobAdmission { item: OwnerAdJob; replayed: boolean; status: 200 | 202 }
 export interface OwnerAdJobEvent { version: number; previousState: OwnerAdJobState | null; state: OwnerAdJobState; happenedAt: string }
@@ -48,10 +57,16 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
 const KEY = /^[A-Za-z0-9._:-]{16,128}$/u
 const UTC_ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]00:00)$/u
 const MAX_MENU_PRICE = 100_000_000
+export const OWNER_AD_CREATE_LIMITS = { mood: 20, promotion: 100 } as const
+const JOB_REQUIRED_KEYS = ['id', 'store_id', 'state', 'version', 'input_snapshot', 'created_at', 'updated_at'] as const
+const JOB_OPTIONAL_KEYS = new Set(['source_asset_id'])
 const STATES = ['accepted', 'processing', 'needs_reconciliation', 'failed'] as const
 function fail(message = '점주 광고 API 응답 형식이 올바르지 않습니다.'): never { throw new ApiClientError(message, 'invalid-response') }
 function record(value: unknown): value is Record<string, unknown> { return Boolean(value) && typeof value === 'object' && !Array.isArray(value) }
 function keys(value: Record<string, unknown>, expected: readonly string[]) { return Object.keys(value).length === expected.length && expected.every((key) => key in value) }
+function keysWithOptional(value: Record<string, unknown>, required: readonly string[], optional: ReadonlySet<string>) {
+  return required.every((key) => key in value) && Object.keys(value).every((key) => required.includes(key) || optional.has(key))
+}
 function uuid(value: unknown) { if (typeof value !== 'string' || !UUID.test(value)) fail(); return value }
 function text(value: unknown, max: number) { if (typeof value !== 'string' || !value || value !== value.trim() || value.length > max || /[\u0000-\u001F\u007F]/u.test(value)) fail(); return value }
 function time(value: unknown) { if (typeof value !== 'string' || value.length > 64 || !/(?:Z|[+-]\d{2}:\d{2})$/u.test(value) || !Number.isFinite(Date.parse(value))) fail(); return value }
@@ -65,10 +80,16 @@ export function normalizeOwnerAdJobInput(input: OwnerAdJobCreateInput) {
   const normalize = (value: string | null, max: number) => {
     if (value === null) return null
     const normalized = value.normalize('NFC').trim()
-    if (normalized.length > max || /[\u0000-\u001F\u007F]/u.test(normalized)) throw new TypeError('job text')
+    if (Array.from(normalized).length > max || normalized.length > max || /[\u0000-\u001F\u007F]/u.test(normalized)) throw new TypeError('job text')
     return normalized || null
   }
-  return { menu_ids, featured_menu_id: input.featuredMenuId, session_id: input.sessionId, mood: normalize(input.mood, 100), promotion: normalize(input.promotion, 1000) }
+  return {
+    menu_ids,
+    featured_menu_id: input.featuredMenuId,
+    session_id: input.sessionId,
+    mood: normalize(input.mood, OWNER_AD_CREATE_LIMITS.mood),
+    promotion: normalize(input.promotion, OWNER_AD_CREATE_LIMITS.promotion),
+  }
 }
 
 function nullableText(value: unknown, max: number) { return value === null ? null : text(value, max) }
@@ -92,11 +113,15 @@ function parseInputSnapshot(value: unknown) {
 }
 
 function parseJob(value: unknown): OwnerAdJob {
-  if (!record(value) || !keys(value, ['id', 'store_id', 'state', 'version', 'input_snapshot', 'created_at', 'updated_at']) || !record(value.input_snapshot)) fail()
+  if (!record(value) || !keysWithOptional(value, JOB_REQUIRED_KEYS, JOB_OPTIONAL_KEYS) || !record(value.input_snapshot)) fail()
   if (!Number.isInteger(value.version) || (value.version as number) < 0) fail()
   const storeId = uuid(value.store_id); const inputSnapshot = parseInputSnapshot(value.input_snapshot)
   if (inputSnapshot.store.id !== storeId) fail()
-  return { id: uuid(value.id), storeId, state: state(value.state), version: value.version as number, inputSnapshot, createdAt: time(value.created_at), updatedAt: time(value.updated_at) }
+  const parsed: OwnerAdJob = { id: uuid(value.id), storeId, state: state(value.state), version: value.version as number, inputSnapshot, createdAt: time(value.created_at), updatedAt: time(value.updated_at) }
+  if ('source_asset_id' in value) {
+    parsed.sourceAssetId = value.source_asset_id === null ? null : uuid(value.source_asset_id)
+  }
+  return parsed
 }
 
 export function parseOwnerStorePage(value: unknown): OwnerStorePage {

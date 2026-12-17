@@ -4,12 +4,15 @@ const { ApiClientError } = require('../src/api/client.ts')
 const { OWNER_API_TIMEOUT_MS, readAuthenticatedApiBaseUrl, requestAuthenticatedJson } = require('../src/api/authenticatedClient.ts')
 const { normalizeBusinessVerificationInput, parseBusinessVerificationResponse, validateBusiness } = require('../src/api/businessVerification.ts')
 const {
+  OWNER_AD_CREATE_LIMITS,
   createOwnerAdJobSubmissionAttempt,
   getOwnerAdJob,
   listOwnerAdJobEvents,
   listOwnerStores,
   normalizeOwnerAdJobInput,
   parseOwnerAdJobAdmission,
+  parseOwnerAdJobPage,
+  parseOwnerAdJobResponse,
   submitOwnerAdJob,
 } = require('../src/api/ownerAdJobs.ts')
 
@@ -18,6 +21,7 @@ const ids = {
   menu: '20000000-0000-4000-8000-000000000001',
   session: '30000000-0000-4000-8000-000000000001',
   job: '40000000-0000-4000-8000-000000000001',
+  asset: '50000000-0000-4000-8000-0000000000ab',
 }
 const input = { menuIds: [ids.menu], featuredMenuId: ids.menu, sessionId: ids.session, mood: null, promotion: '' }
 const snapshot = {
@@ -33,6 +37,40 @@ async function main() {
   assert.deepEqual(normalizeBusinessVerificationInput({ businessNumber: '123-45-67890', openingDate: '2026.12.10', representativeName: ' 김트루 ' }), { business_number: '1234567890', opening_date: '20261210', representative_name: '김트루' })
   assert.deepEqual(parseBusinessVerificationResponse({ item: { matched: false, business_state: null } }), { matched: false, businessState: null })
   assert.deepEqual(parseBusinessVerificationResponse({ item: { matched: true, business_state: 'active' } }), { matched: true, businessState: 'active' })
+  const validVerificationRef = 'vref_0123456789abcdef0123456789abcdef'
+  assert.deepEqual(
+    parseBusinessVerificationResponse({
+      item: {
+        matched: true,
+        business_state: 'active',
+        verification_ref: validVerificationRef,
+        expires_at: '2026-12-17T09:15:00Z',
+      },
+    }),
+    {
+      matched: true,
+      businessState: 'active',
+      verificationRef: validVerificationRef,
+      expiresAt: '2026-12-17T09:15:00Z',
+    },
+  )
+  assert.deepEqual(
+    parseBusinessVerificationResponse({
+      item: { matched: false, business_state: null, verification_ref: null, expires_at: null },
+    }),
+    { matched: false, businessState: null, verificationRef: null, expiresAt: null },
+  )
+  assert.deepEqual(
+    parseBusinessVerificationResponse({
+      item: { matched: true, business_state: 'active', verification_ref: validVerificationRef },
+    }),
+    { matched: true, businessState: 'active', verificationRef: validVerificationRef },
+  )
+  assert.throws(() => parseBusinessVerificationResponse({ item: { matched: true, business_state: 'active', verification_ref: 'short-ref' } }), /응답 형식/)
+  assert.throws(() => parseBusinessVerificationResponse({ item: { matched: true, business_state: 'active', verification_ref: `${validVerificationRef} bad` } }), /응답 형식/)
+  assert.throws(() => parseBusinessVerificationResponse({ item: { matched: true, business_state: 'active', verification_ref: 12345 } }), /응답 형식/)
+  assert.throws(() => parseBusinessVerificationResponse({ item: { matched: true, business_state: 'active', expires_at: '2026-12-17T09:15:00' } }), /응답 형식/)
+  assert.throws(() => parseBusinessVerificationResponse({ item: { matched: true, business_state: 'active', extra_field: true } }), /응답 형식/)
   assert.throws(() => parseBusinessVerificationResponse({ item: { matched: true, business_state: 'unknown' } }), /응답 형식/)
   let verificationRequest
   const verified = await validateBusiness({ businessNumber: '1234567890', openingDate: '20261210', representativeName: '김트루' }, 'token', async (path, options) => {
@@ -43,7 +81,44 @@ async function main() {
   assert.equal(verificationRequest.path, '/verification/business/validate')
   assert.deepEqual(JSON.parse(verificationRequest.options.body), { business_number: '1234567890', opening_date: '20261210', representative_name: '김트루' })
 
+  assert.equal(OWNER_AD_CREATE_LIMITS.mood, 20)
+  assert.equal(OWNER_AD_CREATE_LIMITS.promotion, 100)
   assert.deepEqual(normalizeOwnerAdJobInput(input), { menu_ids: [ids.menu], featured_menu_id: ids.menu, session_id: ids.session, mood: null, promotion: null })
+  const maxMood = '가'.repeat(20)
+  const maxPromotion = '나'.repeat(100)
+  assert.deepEqual(
+    normalizeOwnerAdJobInput({ ...input, mood: ` ${maxMood} `, promotion: ` ${maxPromotion} ` }),
+    { menu_ids: [ids.menu], featured_menu_id: ids.menu, session_id: ids.session, mood: maxMood, promotion: maxPromotion },
+  )
+  assert.throws(() => normalizeOwnerAdJobInput({ ...input, mood: '가'.repeat(21) }), TypeError)
+  assert.throws(() => normalizeOwnerAdJobInput({ ...input, promotion: '나'.repeat(101) }), TypeError)
+
+  const legacyLongSnapshot = { ...snapshot, mood: '다'.repeat(80), promotion: '라'.repeat(500) }
+  const parsedLegacyJob = parseOwnerAdJobResponse({ item: { ...job, input_snapshot: legacyLongSnapshot } })
+  assert.equal(parsedLegacyJob.inputSnapshot.mood, '다'.repeat(80))
+  assert.equal(parsedLegacyJob.inputSnapshot.promotion, '라'.repeat(500))
+  assert.equal(parsedLegacyJob.sourceAssetId, undefined)
+
+  const parsedWithAsset = parseOwnerAdJobResponse({ item: { ...job, source_asset_id: ids.asset } })
+  assert.equal(parsedWithAsset.sourceAssetId, ids.asset)
+  const parsedWithNullAsset = parseOwnerAdJobAdmission({ item: { ...job, source_asset_id: null }, replayed: false }, 202)
+  assert.equal(parsedWithNullAsset.item.sourceAssetId, null)
+  const parsedPage = parseOwnerAdJobPage({
+    items: [
+      { ...job, source_asset_id: ids.asset, input_snapshot: legacyLongSnapshot },
+      { ...job, id: '40000000-0000-4000-8000-000000000002', source_asset_id: null },
+      { ...job, id: '40000000-0000-4000-8000-000000000003' },
+    ],
+    next_after: null,
+  })
+  assert.equal(parsedPage.items[0].sourceAssetId, ids.asset)
+  assert.equal(parsedPage.items[0].inputSnapshot.mood, '다'.repeat(80))
+  assert.equal(parsedPage.items[1].sourceAssetId, null)
+  assert.equal(parsedPage.items[2].sourceAssetId, undefined)
+  assert.throws(() => parseOwnerAdJobResponse({ item: { ...job, source_asset_id: ids.asset.toUpperCase() } }), /응답 형식/)
+  assert.throws(() => parseOwnerAdJobResponse({ item: { ...job, source_asset_id: 'not-a-uuid' } }), /응답 형식/)
+  assert.throws(() => parseOwnerAdJobResponse({ item: { ...job, source_asset_id: 123 } }), /응답 형식/)
+  assert.throws(() => parseOwnerAdJobResponse({ item: { ...job, unexpected_key: 'bad' } }), /응답 형식/)
   const stores = await listOwnerStores('token', { limit: 1, after: ids.store }, async (path) => {
     assert.equal(new URL(`https://test${path}`).searchParams.get('after'), ids.store)
     return { status: 200, data: { items: [{ id: ids.store, name: '트루 푸드트럭', category_code: 'snack' }], next_after: null } }

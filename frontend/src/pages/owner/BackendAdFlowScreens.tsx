@@ -590,8 +590,8 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
 
     <AppCard style={styles.form}>
       <Text style={styles.heading}>광고 문구 옵션</Text>
-      <FormField label="광고 분위기 (mood)" optional value={mood} onChangeText={setMood} maxLength={100} helper="v6z6 생성 기준 20자 이내를 권장합니다." />
-      <FormField label="프로모션 (promotion)" optional value={promotion} onChangeText={setPromotion} maxLength={1000} />
+      <FormField label="광고 분위기 (mood)" optional value={mood} onChangeText={setMood} maxLength={20} helper={`${Array.from(mood.trim()).length}/20자 · 실제 LLM 실행 규격 20자 이내`} />
+      <FormField label="프로모션 (promotion)" optional value={promotion} onChangeText={setPromotion} maxLength={100} helper={`${Array.from(promotion.trim()).length}/100자 · 실제 LLM 실행 규격 100자 이내`} />
       {error ? <Text accessibilityLiveRegion="polite" style={styles.error}>{error}</Text> : null}
     </AppCard>
 
@@ -609,8 +609,8 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
         <FormField label="메뉴 식별자 (여러 개는 쉼표로 구분)" value={menuIds} onChangeText={setMenuIds} autoCapitalize="none" />
         <FormField label="대표 메뉴 식별자" value={featuredMenuId} onChangeText={setFeaturedMenuId} autoCapitalize="none" />
         <FormField label="영업 회차 식별자" value={sessionId} onChangeText={setSessionId} autoCapitalize="none" />
-        <FormField label="광고 분위기" optional value={mood} onChangeText={setMood} />
-        <FormField label="프로모션" optional value={promotion} onChangeText={setPromotion} />
+        <FormField label="광고 분위기" optional value={mood} onChangeText={setMood} maxLength={20} helper={`${Array.from(mood.trim()).length}/20자`} />
+        <FormField label="프로모션" optional value={promotion} onChangeText={setPromotion} maxLength={100} helper={`${Array.from(promotion.trim()).length}/100자`} />
         {error ? <Text accessibilityLiveRegion="polite" style={styles.error}>{error}</Text> : null}
       </AppCard>
       <AppButton label="직접 입력으로 접수 내용 확인" disabled={!hasOwnerAccess || !selectedStore} onPress={() => proceedWith(menuIds, featuredMenuId, sessionId)} />
