@@ -1075,6 +1075,13 @@ class InstagramClient:
                 writing_meta_headers = getattr(info.get("request"), "method", None) == method_bytes
             elif action == "send_request_headers.complete" and writing_meta_headers:
                 self.prepare_meta_attempted = True
+            elif action == "receive_response_headers.complete" and writing_meta_headers:
+                # Capture headers before httpx2 reads the body, which may fail.
+                self.prepare_meta_attempted = True
+                headers = info["return_value"][-1]
+                for name, value in headers:
+                    if name.lower() == b"x-fb-request-id" and value:
+                        self.prepare_meta_request_id = value.decode("latin-1")
 
         return trace
 

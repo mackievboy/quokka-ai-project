@@ -42,6 +42,11 @@ def _validate_png_chunks(source: bytes) -> None:
         expected_crc, = unpack_from(">I", view, crc_offset)
         if crc32(view[offset + 4:crc_offset]) != expected_crc:
             break
+        if chunk_type == b"IHDR" and offset == len(signature) and length == 13:
+            depth, color_type = unpack_from("BB", view, offset + 16)
+            # Pillow reduces 16-bit alpha to 8 bits before getextrema can inspect it.
+            if depth == 16 and color_type in (4, 6):
+                raise JpegConversionError("SOURCE_ALPHA_UNSUPPORTED")
         if chunk_type == b"IEND":
             if length == 0 and next_offset == len(view):
                 return
@@ -93,7 +98,9 @@ def convert_sns_png(source: bytes, *, expected_png_sha256: str) -> PublicationJp
                     rgb.save(output, "JPEG", quality=92, subsampling=0)
     except Image.DecompressionBombError:
         raise JpegConversionError("SOURCE_TOO_LARGE") from None
-    except (OSError, SyntaxError):
+    except JpegConversionError:
+        raise
+    except (OSError, SyntaxError, ValueError):
         raise JpegConversionError("SOURCE_PNG_INVALID") from None
 
     body = output.getvalue()

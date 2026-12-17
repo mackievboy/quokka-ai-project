@@ -1331,3 +1331,61 @@ def test_prepare_concurrent_meta_calls_keep_response_evidence_separate():
     assert (first["container_id"], first["meta_request_id"], first["meta_attempted"]) == ("400", "meta-400", True)
     assert (second["container_id"], second["meta_request_id"], second["meta_attempted"]) == ("500", "meta-500", True)
     assert first["prepare_request_id"] != second["prepare_request_id"]
+
+@pytest.mark.parametrize("chunk_type", [b"zTXt", b"iCCP"], ids=["text", "icc"])
+def test_convert_jpeg_rejects_expanded_metadata_with_422(chunk_type):
+    from struct import pack
+    from zlib import compress, crc32
+    from PIL import PngImagePlugin
+
+    png = _make_image_bytes((80, 100))
+    payload = b"test\x00\x00" + compress(b"x" * (PngImagePlugin.MAX_TEXT_CHUNK + 1))
+    chunk = pack(">I", len(payload)) + chunk_type + payload + pack(">I", crc32(chunk_type + payload))
+    png = png[:33] + chunk + png[33:]
+    response = http.post("/instagram/convert-jpeg", json={
+        "png_base64": base64.b64encode(png).decode("ascii"),
+        "expected_png_sha256": sha256(png).hexdigest(),
+    }, headers=AUTH)
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "SOURCE_PNG_INVALID"
+
+
+@pytest.mark.parametrize("color_type,channels", [(4, 2), (6, 4)])
+def test_convert_jpeg_rejects_16bit_alpha_before_downconversion(color_type, channels):
+    from struct import pack
+    from zlib import compress, crc32
+
+    def chunk(kind, payload):
+        return pack(">I", len(payload)) + kind + payload + pack(">I", crc32(kind + payload))
+
+    pixel = b"\xff\xff" * (channels - 1) + b"\xff\xfe"
+    rows = (b"\x00" + pixel * 80) * 100
+    png = (b"\x89PNG\r\n\x1a\n"
+           + chunk(b"IHDR", pack(">IIBBBBB", 80, 100, 16, color_type, 0, 0, 0))
+           + chunk(b"IDAT", compress(rows)) + chunk(b"IEND", b""))
+    response = http.post("/instagram/convert-jpeg", json={
+        "png_base64": base64.b64encode(png).decode("ascii"),
+        "expected_png_sha256": sha256(png).hexdigest(),
+    }, headers=AUTH)
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "SOURCE_ALPHA_UNSUPPORTED"
+
+
+@pytest.mark.parametrize("protocol", ["http11", "http2"])
+def test_prepare_keeps_header_request_id_when_body_is_lost(protocol):
+    from types import SimpleNamespace
+
+    def lose_body():
+        trace = meta.requests[-1].extensions["trace"]
+        trace(f"{protocol}.send_request_headers.started", {"request": SimpleNamespace(method=b"POST")})
+        headers = [(b"X-FB-Request-ID", b"received-before-body-loss")]
+        result = (b"HTTP/1.1", 200, b"OK", headers) if protocol == "http11" else (200, headers)
+        trace(f"{protocol}.receive_response_headers.complete", {"return_value": result})
+        raise httpx2.ReadError("body lost")
+
+    meta = use_preparer(_ClosingFakeMeta(lose_body))
+    body = assert_prepare_error(post_prepare(prepare_body()), 424, "META_UNAVAILABLE")
+    assert body["meta_request_id"] == "received-before-body-loss"
+    assert body["meta_attempted"] is True
+    assert body["container_id"] is None
+    assert len(meta.requests) == 1
