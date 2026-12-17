@@ -1,8 +1,9 @@
 """Read current selected store/menu/session values using an approved read pool.
 
 This reader grants nothing. The supplied login must already have the minimal
-SELECT permissions and RLS visibility; missing access fails closed. Mood and
-promotion are immutable ad-job inputs and remain bound to that job's snapshot.
+SELECT permissions and RLS visibility; missing access fails closed. Mood,
+promotion and an explicitly supplied approved description remain frozen inputs.
+The description is not represented as a newly queried menu column.
 """
 import asyncio
 from copy import deepcopy
@@ -14,14 +15,15 @@ from app.services.v6z6_validation import CurrentInputChanged
 
 
 class SQLCurrentInputReader:
-    def __init__(self, pool, binding, snapshot):
+    def __init__(self, pool, binding, snapshot, *, featured_description=None):
         if (not callable(getattr(pool, 'acquire', None)) or type(binding) is not RevisionBinding
                 or type(snapshot) is not dict or type(snapshot.get('store')) is not dict
                 or snapshot['store'].get('id') != str(binding.store_id)):
             raise ExecutionError('V6_CURRENT_READER_UNAVAILABLE')
         binding.__post_init__()
-        prepare_input(snapshot)
+        prepare_input(snapshot, featured_description=featured_description)
         self.pool, self.binding, self.snapshot = pool, binding, deepcopy(snapshot)
+        self.featured_description = featured_description
 
     async def __call__(self, binding, *, purpose, remaining):
         if binding != self.binding or purpose != 'generate':
@@ -61,7 +63,8 @@ class SQLCurrentInputReader:
                         for key in ('start_at','end_at','region_code','place_name','latitude','longitude'):
                             value = row[key]
                             session[key] = value.isoformat() if key in ('start_at','end_at') else value
-                        return prepare_input(snapshot)
+                        return prepare_input(snapshot,
+                                             featured_description=self.featured_description)
         except asyncio.CancelledError:
             raise
         except CurrentInputChanged:

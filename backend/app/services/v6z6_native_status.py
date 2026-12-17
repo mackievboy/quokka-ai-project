@@ -131,9 +131,15 @@ class NativeStatusGuard:
                 if state['status'] == 'rendered':
                     rendered.add(channel)
                     copy = content['channels'][channel]
-                    keys = ('copy', 'concept') if channel == 'sns' else ('copy', 'concept', 'alt', 'design')
+                    keys = ('copy', 'concept') if channel == 'sns' else ('copy', 'concept', 'alt')
                     if (type(copy) is not dict or copy.get('copy_scope') != 'original_engine_label'
                             or any(type(copy.get(key)) is not str or not copy[key].strip() for key in keys)):
+                        raise ValueError()
+                    # The native Landing label carries structured design JSON.
+                    # Preserve that producer-owned object; do not coerce it into
+                    # copy text or duplicate the Image design schema here.
+                    if channel == 'landing' and (type(copy.get('design')) is not dict
+                                                or not copy['design']):
                         raise ValueError()
             if not rendered or (status == 'rendered' and rendered != {'sns', 'landing'}):
                 raise ValueError()

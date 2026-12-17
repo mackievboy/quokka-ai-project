@@ -96,6 +96,33 @@ class NativeConfigTests(unittest.IsolatedAsyncioTestCase):
             {**self.request,'prepared': {'store': {}, 'today': {}}})
         with self.assertRaises(ExecutionError): NativeRuntime(save(self.root,'bad-profile.json',altered))
 
+    async def test_description_comes_from_approved_facts_and_reaches_registration(self):
+        facts = self.request['job']['facts']
+        self.request['prepared'] = prepare_input(self.request['snapshot'],
+                                                featured_description=facts)
+        save(self.root, 'submission.json', self.request)
+        runtime = NativeRuntime(self.path)
+        self.assertEqual(runtime.featured_description, facts)
+        runtime.worker = object()
+        runtime.profile['registration'] = dict(
+            budgets=dict(total_seconds=900,generation_seconds=300,
+                         storage_seconds=120,max_attempts=1),
+            plan=dict(brief_seconds=90,image_submit_seconds=60,post_seconds=200),
+            request_key=str(uuid4()))
+        runtime.preflight_brief = AsyncMock(return_value='ready_brief')
+        runtime.repository = type('Repository',(),{
+            'enqueue':AsyncMock(return_value=1),
+            'workflow_status':AsyncMock(return_value={'synthetic':'row'})})()
+        with patch('app.services.v6z6_native_config.revision_binding',return_value=runtime.binding):
+            self.assertEqual(await runtime.operate('register-brief',allow_register=True),
+                             'registered_brief')
+        self.assertEqual(runtime.repository.enqueue.await_args.kwargs['featured_description'],
+                         facts)
+        self.request['job']['facts'] = 'Changed after preparing the input'
+        save(self.root, 'submission.json', self.request)
+        with self.assertRaises(ExecutionError):
+            NativeRuntime(self.path)
+
     async def test_business_values_are_derived_not_a_fixed_demo_fixture(self):
         prepared = prepare_input(self.request['snapshot'])
         prepared['today']['featured']['price'] = 7250

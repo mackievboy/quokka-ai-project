@@ -12,7 +12,7 @@ from app.security.store_access import CONTEXT_SQL, METADATA_SQL, OwnerError
 from app.services.ad_result_read_sql import read_owner_status
 from app.services.ad_execution import (Artifact, Binding, Budgets, CHANNEL_HOLD_REASONS, EnginePin, ExecutionError, Lease,
     Observation, RevisionBinding, StageLease, StageResult, WorkflowPlan, digest, observation_json,
-    parse_observation, prepare_input, snapshot_hash, STAGE_HOLD_REASONS)
+    parse_observation, prepare_input, snapshot_hash, STAGE_HOLD_REASONS, validate_featured_description)
 
 SELECTS = {
  ('public','ad_jobs'): {'id','store_id','created_by','input_snapshot','state','version'},
@@ -181,7 +181,7 @@ class ExecutionRepository:
         return row
 
     async def enqueue(self, store_id, job_id, source_asset_id, source_sha256, budgets, request_key, *,
-                      plan, expected_revision=0, image_job_id=None):
+                      plan, expected_revision=0, image_job_id=None, featured_description=None):
         """Trusted backend command after original-asset authorization; no HTTP route."""
         if any(not isinstance(v, UUID) for v in (store_id,job_id,source_asset_id,request_key)) or type(budgets) is not Budgets:
             raise ExecutionError('INVALID_EXECUTION_INPUT')
@@ -189,6 +189,9 @@ class ExecutionRepository:
             raise ExecutionError('INVALID_EXECUTION_INPUT')
         if image_job_id is not None and (not isinstance(image_job_id, UUID) or expected_revision != 0):
             raise ExecutionError('INVALID_EXECUTION_INPUT')
+        if featured_description is not None and self.llm_format != 'v6z6':
+            raise ExecutionError('INVALID_EXECUTION_INPUT')
+        validate_featured_description(featured_description)
         digest(source_sha256)
         if type(plan) is not WorkflowPlan or plan.brief_seconds+plan.image_submit_seconds+plan.post_seconds+budgets.storage_seconds>=budgets.total_seconds:
             raise ExecutionError('INVALID_STAGE_BUDGETS')
@@ -198,6 +201,8 @@ class ExecutionRepository:
             request['image_job_id'] = str(image_job_id)
         if self.llm_format != 'legacy':
             request['llm_format'] = self.llm_format
+        if featured_description is not None:
+            request['featured_description'] = featured_description
         fingerprint = snapshot_hash(request)
         async with self.transaction() as c:
             control = await self._control(c)
@@ -215,7 +220,8 @@ class ExecutionRepository:
             if not await c.fetchval('SELECT approved FROM ad_execution.engines WHERE version=$1 AND package_sha256=$2',
                                    plan.engine.version,plan.engine.package_sha256):
                 raise ExecutionError('ENGINE_NOT_APPROVED')
-            prepared=prepare_input(json.loads(job['input_snapshot']))
+            prepared=prepare_input(json.loads(job['input_snapshot']),
+                                   featured_description=featured_description)
             if self.llm_format != 'legacy':
                 prepared={'_backend_llm_format':self.llm_format,'request':prepared}
             pending = await c.fetchval("SELECT count(*) FROM ad_execution.attempts WHERE state IN ('queued','running','unknown')")

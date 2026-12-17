@@ -12,7 +12,7 @@ from app.services.ad_execution import ExecutionError, prepare_input
 from app.services.image_candidate import image_json_sha256
 from app.services.image_client import ImageAccess
 from app.services.llm_client import _json
-from app.services.service_http import ServiceHTTP
+from app.services.service_http import ServiceHTTP, json_bytes
 from app.services.v6z6_image_http import NativeHTTPRoute, PROFILE, RUNTIME
 from app.services.v6z6_native_bridge import NativeImageBridge, checked_business
 from app.services.v6z6_native_status import NativeStatusGuard
@@ -148,6 +148,45 @@ class NativeBridgeTests(unittest.IsolatedAsyncioTestCase):
                 await self.bridge.sns_image(self.binding, self.artifact, self.source_value.photo_bytes, 2)
         self.credentials.assert_not_awaited()
 
+    def rendered_landing_status(self):
+        value = deepcopy(self.status)
+        value['status'] = value['receipt']['image_status'] = value['content']['status'] = 'rendered'
+        value['receipt']['channels']['landing'] = {'status': 'rendered', 'attempt': 1}
+        value['receipt']['assets']['landing.png'] = {
+            **deepcopy(value['receipt']['assets']['final.png']), 'channel': 'landing'}
+        value['receipt']['assets']['landing-result.json'] = dict(
+            channel='landing', attempt=1, content_type='application/json',
+            byte_length=12, sha256=hashlib.sha256(b'synthetic landing').hexdigest())
+        value['content']['channels']['landing'] = dict(
+            copy_scope='original_engine_label', copy='synthetic landing copy',
+            concept='synthetic concept', alt='synthetic food',
+            design=dict(source='independent_native', role='hero',
+                        dynamic_business='frontend', size=[2, 3]))
+        return value
+
+    async def test_completed_landing_design_object_allows_get_only_recovery(self):
+        self.status = self.rendered_landing_status()
+        original = deepcopy(self.status)
+        value = replace(lease('image'), binding=self.route.binding)
+        result = await self.bridge.lookup(value, self.brief, 2)
+        self.assertEqual(result.response, {'accepted': True})
+        self.assertEqual(self.status, original)
+        self.assertTrue(self.calls)
+        self.assertTrue(all(request.method == 'GET' for request in self.calls))
+
+    async def test_completed_landing_rejects_nonobject_design_and_changed_copy_provenance(self):
+        guard = NativeStatusGuard(self.route, self.request, self.brief.body, {'sns':1,'landing':1})
+        for design in (None, '', 'unstructured design', [], {}, 1):
+            value = self.rendered_landing_status()
+            value['content']['channels']['landing']['design'] = design
+            with self.subTest(design=type(design).__name__), self.assertRaises(ExecutionError):
+                guard.validate(self.route.binding, value)
+        for field, changed in (('copy_scope', 'unverified'), ('copy', ''), ('alt', {})):
+            value = self.rendered_landing_status()
+            value['content']['channels']['landing'][field] = changed
+            with self.subTest(field=field), self.assertRaises(ExecutionError):
+                guard.validate(self.route.binding, value)
+
     async def test_submit_uses_one_post_and_retry_never_posts(self):
         value = replace(lease('image'), binding=self.route.binding)
         self.assertEqual((await self.bridge.submit(value, self.brief, 2)).response, {'accepted': True})
@@ -156,6 +195,32 @@ class NativeBridgeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ExecutionError):
             await self.bridge.retry_channel(replace(self.binding, attempt=2), 2)
         self.assertEqual(sum(request.method == 'POST' for request in self.calls), 1)
+
+    async def test_description_stays_in_image_envelope_and_changed_facts_block_http(self):
+        facts = self.request['job']['facts']
+        prepared = prepare_input(self.request['snapshot'], featured_description=facts)
+        self.request['prepared'] = deepcopy(prepared)
+        self.source.return_value = replace(self.source_value, submission=deepcopy(self.request))
+        self.current.return_value = deepcopy(prepared)
+        digest = hashlib.sha256(json_bytes(prepared,32768,sort_keys=True)).hexdigest()
+        brief = replace(self.brief,prepared_sha256=digest,request_sha256=digest)
+        self.saved_brief.return_value = brief
+        self.status = dict(status='accepted',image_job_id=str(self.binding.image_job_id),
+                           image_revision=1,retry_safe=False)
+        value = replace(lease('image'),binding=self.route.binding,prepared_input=prepared)
+        await self.bridge.submit(value,brief,2)
+        sent = next(call for call in self.calls if call.method == 'POST')
+        body = _json(sent.content)
+        self.assertEqual(body['request']['prepared']['today']['featured']['description'],facts)
+        self.assertEqual(base64.b64decode(body['brief_body_base64']),brief.body)
+
+        self.calls.clear()
+        changed = deepcopy(self.request)
+        changed['job']['facts'] = 'Changed source facts'
+        self.source.return_value = replace(self.source_value,submission=changed)
+        with self.assertRaises(ExecutionError):
+            await self.bridge.submit(value,brief,2)
+        self.assertEqual(self.calls,[])
 
     async def test_submit_requires_approved_saved_brief_match_before_image_http(self):
         value = replace(lease('image'), binding=self.route.binding)

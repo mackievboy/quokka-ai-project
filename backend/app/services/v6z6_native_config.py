@@ -36,7 +36,9 @@ from app.services.v6z6_image_http import NativeHTTPRoute, RUNTIME
 from app.services.v6z6_native_factory import assemble_native_worker
 from app.services.v6z6_native_bridge import checked_business
 from app.services.v6z6_package_check import check_image_intake_contracts, check_llm_contracts
-from app.services.v6z6_validation import ImageLimits, V6SourceResolver
+from app.services.v6z6_validation import (
+    ImageLimits, V6SourceResolver, approved_featured_description, prepare_v6_input,
+)
 
 
 PROFILE_FIELDS = {'actor_id', 'binding_file', 'snapshot_file', 'submission_file',
@@ -191,9 +193,10 @@ class NativeRuntime:
         if snapshot_hash(self.snapshot) != self.binding.snapshot_sha256:
             raise ExecutionError('V6_NATIVE_SOURCE_REQUIRED')
         self.request = _private_object(profile['submission_file'], 16 * 1024 * 1024)
+        self.featured_description = approved_featured_description(self.request)
         if (self.request.get('binding') != self.route.input_binding
                 or self.request.get('snapshot') != self.snapshot
-                or self.request.get('prepared') != prepare_input(self.snapshot)):
+                or self.request.get('prepared') != prepare_v6_input(self.snapshot, self.request)):
             raise ExecutionError('V6_NATIVE_SOURCE_REQUIRED')
         self.photo_asset = _private_object(profile['photo_asset_file'])
         photo = base64.b64decode(self.request['photo_base64'], validate=True)
@@ -246,7 +249,9 @@ class NativeRuntime:
             stack.push_async_callback(close_database, current_pool, self.current_settings.connect_timeout)
             await audit_current_reader(current_pool, self.profile['current_read_login'])
             self.repository = V6ExecutionRepository(executor, db_timeout=10, target_binding=self.binding)
-            self.current = SQLCurrentInputReader(current_pool, self.binding, self.snapshot)
+            self.current = SQLCurrentInputReader(
+                current_pool, self.binding, self.snapshot,
+                featured_description=self.featured_description)
             self.llm = await stack.enter_async_context(_service(self.profile['llm'], timeout=240))
             self.image = await stack.enter_async_context(_service(self.profile['image'], timeout=30))
 
@@ -411,7 +416,8 @@ class NativeRuntime:
             raise ExecutionError('V6_REGISTER_NOT_APPROVED')
         revision = await self.repository.enqueue(self.binding.store_id, self.binding.job_id,
             self.binding.source_asset_id, self.binding.source_sha256, budgets,
-            UUID(registration['request_key']), plan=plan, image_job_id=self.binding.image_job_id)
+            UUID(registration['request_key']), plan=plan, image_job_id=self.binding.image_job_id,
+            featured_description=self.featured_description)
         if revision != self.binding.revision:
             raise ExecutionError('V6_REGISTER_BINDING_REJECTED')
         row = await self.repository.workflow_status(self.binding.job_id, revision)
