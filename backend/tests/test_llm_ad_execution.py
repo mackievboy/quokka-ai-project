@@ -7,11 +7,13 @@ import json
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock,patch
-from uuid import uuid4
+from uuid import UUID,uuid4
 
 import httpx
+from asyncpg.pgproto.pgproto import UUID as DatabaseUUID
 
 from app.services.ad_execution import Artifact,ExecutionError,StageInputRejected,StageLease,StageResult,prepare_input
+from app.services.ad_execution_sql import ExecutionRepository
 from app.services.llm_ad_execution_sql import V6ExecutionRepository
 from app.services.llm_ad_producer import V6ImageBridge,V6ExecutionProducer,assemble_worker
 from app.services.llm_ad_results import V6StageResult,encode_result,decode_result
@@ -35,6 +37,28 @@ def result(value,response=None,*,passed=True):
         hashlib.sha256(json_bytes(value.prepared_input,32768,sort_keys=True)).hexdigest(),
         'e'*64,json_bytes(response,65536),classify_issues(value.stage,response,required_checks_passed=passed),
         value.post_image[0] if value.post_image else None,value.post_image[1].sha256 if value.post_image else None)
+
+
+class V6LeaseBoundaryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_post_source_preserves_database_ids_as_exact_stdlib_uuids(self):
+        value = lease('post')
+        identifiers = ('store_id','job_id','source_asset_id','image_job_id','dispatch_id')
+        database_binding = replace(value.post_image[0], **{
+            name: DatabaseUUID(str(getattr(value.post_image[0],name))) for name in identifiers})
+        self.assertTrue(all(type(getattr(database_binding,name)) is DatabaseUUID
+                            for name in identifiers))
+        database_value = replace(value,
+            prepared_input={'_backend_llm_format':'v6z6','request':value.prepared_input},
+            post_image=(database_binding,value.post_image[1]))
+        with patch.object(ExecutionRepository,'_stage_lease',AsyncMock(return_value=database_value)):
+            actual = await V6ExecutionRepository(AsyncMock())._stage_lease(None,{})
+        self.assertEqual(actual.prepared_input,value.prepared_input)
+        self.assertEqual(actual.post_image,value.post_image)
+        self.assertIs(actual.post_image[1],value.post_image[1])
+        self.assertTrue(all(type(getattr(actual.post_image[0],name)) is UUID
+                            for name in identifiers))
+        self.assertTrue(all(type(getattr(database_binding,name)) is DatabaseUUID
+                            for name in identifiers))
 
 
 class V6ResultTests(unittest.TestCase):

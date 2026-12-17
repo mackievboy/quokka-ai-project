@@ -1,7 +1,7 @@
 """Opt-in v6z6 repository. Legacy response validation remains unchanged."""
 from dataclasses import replace
 import json
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from app.services.ad_execution import ExecutionError, RevisionBinding, StageResult
 from app.services.ad_execution_sql import ExecutionRepository
@@ -60,7 +60,18 @@ class V6ExecutionRepository(ExecutionRepository):
         prepared = value.prepared_input
         if set(prepared) != {'_backend_llm_format','request'} or prepared['_backend_llm_format'] != 'v6z6':
             raise ExecutionError('INVALID_V6_WORKFLOW')
-        return replace(value, prepared_input=prepared['request'])
+        post_image = value.post_image
+        if post_image is not None:
+            source, artifact = post_image
+            # asyncpg UUID values compare equal to stdlib UUIDs, but the
+            # producer's strict SNS verifier requires the exact stdlib type.
+            # Normalize only this v6z6 DB-to-producer boundary, preserving IDs.
+            identifiers = ('store_id', 'job_id', 'source_asset_id',
+                           'image_job_id', 'dispatch_id')
+            source = replace(source, **{
+                name: UUID(str(getattr(source, name))) for name in identifiers})
+            post_image = (source, artifact)
+        return replace(value, prepared_input=prepared['request'], post_image=post_image)
 
     async def saved_result(self, value, stage='brief'):
         if stage not in ('brief','post'):

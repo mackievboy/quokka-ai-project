@@ -148,6 +148,45 @@ class NativeBridgeTests(unittest.IsolatedAsyncioTestCase):
                 await self.bridge.sns_image(self.binding, self.artifact, self.source_value.photo_bytes, 2)
         self.credentials.assert_not_awaited()
 
+    def rendered_landing_status(self):
+        value = deepcopy(self.status)
+        value['status'] = value['receipt']['image_status'] = value['content']['status'] = 'rendered'
+        value['receipt']['channels']['landing'] = {'status': 'rendered', 'attempt': 1}
+        value['receipt']['assets']['landing.png'] = {
+            **deepcopy(value['receipt']['assets']['final.png']), 'channel': 'landing'}
+        value['receipt']['assets']['landing-result.json'] = dict(
+            channel='landing', attempt=1, content_type='application/json',
+            byte_length=12, sha256=hashlib.sha256(b'synthetic landing').hexdigest())
+        value['content']['channels']['landing'] = dict(
+            copy_scope='original_engine_label', copy='synthetic landing copy',
+            concept='synthetic concept', alt='synthetic food',
+            design=dict(source='independent_native', role='hero',
+                        dynamic_business='frontend', size=[2, 3]))
+        return value
+
+    async def test_completed_landing_design_object_allows_get_only_recovery(self):
+        self.status = self.rendered_landing_status()
+        original = deepcopy(self.status)
+        value = replace(lease('image'), binding=self.route.binding)
+        result = await self.bridge.lookup(value, self.brief, 2)
+        self.assertEqual(result.response, {'accepted': True})
+        self.assertEqual(self.status, original)
+        self.assertTrue(self.calls)
+        self.assertTrue(all(request.method == 'GET' for request in self.calls))
+
+    async def test_completed_landing_rejects_nonobject_design_and_changed_copy_provenance(self):
+        guard = NativeStatusGuard(self.route, self.request, self.brief.body, {'sns':1,'landing':1})
+        for design in (None, '', 'unstructured design', [], {}, 1):
+            value = self.rendered_landing_status()
+            value['content']['channels']['landing']['design'] = design
+            with self.subTest(design=type(design).__name__), self.assertRaises(ExecutionError):
+                guard.validate(self.route.binding, value)
+        for field, changed in (('copy_scope', 'unverified'), ('copy', ''), ('alt', {})):
+            value = self.rendered_landing_status()
+            value['content']['channels']['landing'][field] = changed
+            with self.subTest(field=field), self.assertRaises(ExecutionError):
+                guard.validate(self.route.binding, value)
+
     async def test_submit_uses_one_post_and_retry_never_posts(self):
         value = replace(lease('image'), binding=self.route.binding)
         self.assertEqual((await self.bridge.submit(value, self.brief, 2)).response, {'accepted': True})
