@@ -3,6 +3,13 @@
 Local candidate based on PR #114. No HTTP API, JPEG conversion, approval issuer,
 live publisher, shared migration application or deployment is activated.
 
+The separate [lifecycle candidate](sns-approval-lifecycle.md) follows this
+foundation with scoped internal lookup/revocation/expiry functions and real
+restricted-approver regression coverage. The closed-role and expired-NULL
+descriptions below refer to migration 005 alone. Migration 006 does not add
+HTTP routes or issuance rights, and neither candidate has been applied to a
+shared database.
+
 ## Candidate migration
 
 `202612170005_sns_approval_foundation.sql` follows the four SNS migrations
