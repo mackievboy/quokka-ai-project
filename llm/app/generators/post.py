@@ -17,8 +17,11 @@ post_judge_system.txt(심사, judge_s16 + 함께 올릴 글 사실 심사 = judg
 생성 입력에는 기획서(v6z6)의 먹는 법(중심 매력 다음 줄)과 사장님 이야기(## 사장님 이야기)가 들어간다.
 편집·심사는 같은 기획서와 사장님 이야기를 본다. 고르는 계산은 실험(run_judge_s10.new_pick)과 같다.
 """
+import logging
 import random
+import re
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from string import Template
 from typing import cast
@@ -213,23 +216,41 @@ class PostResult:
     calls: list[tuple[str, GenerationResult]] = field(default_factory=list)  # (단계, 호출 결과)
 
 
+@contextmanager
+def _post_step(stage: str):
+    try:
+        yield
+    except AdGenerationError as error:
+        # 예외 원문·출력·인증 정보는 남기지 않는다. 공급자 헤더도 형식을 제한한다.
+        request_id = error.request_id or ""
+        logging.getLogger(__name__).warning(
+            "post_failed stage=%s kind=%s reason=%s request_id=%s",
+            stage, error.kind, error.reason,
+            request_id if re.fullmatch(r"req_[a-zA-Z0-9_-]{1,100}", request_id) else "-",
+        )
+        raise
+
+
 def generate_post(request: PostRequest, client: StructuredClient, *, rng: random.Random | None = None) -> PostResult:
     """생성 → 찾은 곳 → 편집(다섯 글 한 번에) → 심사 → 고르기. 어느 호출이든 실패하면 AdGenerationError를 그대로 낸다."""
     rng = rng or random.Random()
     calls: list[tuple[str, GenerationResult]] = []
 
     prompts = render_post_prompts(request)
-    generated = generate_structured(prompts, client)
-    calls.append(("generate", generated))
-    draft = cast(PostDraft, generated.content)
-    if not draft.candidates:
-        raise AdGenerationError("invalid_output", "게시글 후보가 없습니다")
+    with _post_step("generate"):
+        generated = generate_structured(prompts, client)
+        calls.append(("generate", generated))
+        draft = cast(PostDraft, generated.content)
+        if not draft.candidates:
+            raise AdGenerationError("invalid_output", "게시글 후보가 없습니다",
+                                    reason="no_candidates", request_id=generated.request_id)
     hashtags = draft.hashtags
 
     # 편집: 다섯 글을 한 번에. 결과에 없거나 빈 글은 고치기 전 글을 쓴다
     brief_section = _brief_section(prompts.user)
     jobs = edit_jobs(request, draft)
-    edit_result = generate_structured(render_edit_prompts(brief_section, jobs), client)
+    with _post_step("edit"):
+        edit_result = generate_structured(render_edit_prompts(brief_section, jobs), client)
     calls.append(("edit", edit_result))
     returned = {item.id: item.caption for item in cast(PostEditBatch, edit_result.content).edits}
     texts: dict[str, str] = {}
@@ -247,22 +268,23 @@ def generate_post(request: PostRequest, client: StructuredClient, *, rng: random
     order = candidate_ids[:]
     rng.shuffle(order)
     labels = dict(zip(JUDGE_LABELS, order))
-    judged = generate_structured(
-        render_judge_prompts(
-            brief_section,
-            {label: texts[cid] for label, cid in labels.items()},
-            {eid: texts[eid] for eid in JUDGE_EXTRAS},
-        ),
-        client,
-    )
-    calls.append(("judge", judged))
-    judgement = cast(PostJudgement, judged.content)
-    # 후보마다 심사 결과가 정확히 한 번인 것만 쓴다. 같은 후보가 두 번 이상 오면 어느 판정을 믿을지 알 수 없어
-    # 그 후보를 고르기에서 뺀다(통과 줄만 남아 사실 탈락이 사라지지 않게, #80 Backend 리뷰). 모르는 이름도 뺀다.
-    counts = Counter(score.id for score in judgement.scores)
-    scores = [score for score in judgement.scores if score.id in labels and counts[score.id] == 1]
-    if not scores:
-        raise AdGenerationError("invalid_output", "심사 결과에 후보마다 한 번씩인 판정이 없습니다")
+    with _post_step("judge"):
+        judged = generate_structured(
+            render_judge_prompts(
+                brief_section,
+                {label: texts[cid] for label, cid in labels.items()},
+                {eid: texts[eid] for eid in JUDGE_EXTRAS},
+            ),
+            client,
+        )
+        calls.append(("judge", judged))
+        judgement = cast(PostJudgement, judged.content)
+        # 중복 판정이나 모르는 이름은 선택에서 제외한다 (#80 Backend 리뷰).
+        counts = Counter(score.id for score in judgement.scores)
+        scores = [score for score in judgement.scores if score.id in labels and counts[score.id] == 1]
+        if not scores:
+            raise AdGenerationError("invalid_output", "심사 결과에 후보마다 한 번씩인 판정이 없습니다",
+                                    reason="no_unique_scores", request_id=judged.request_id)
     best = pick_score(scores)
     chosen = labels[best.id]
     final = texts[chosen]

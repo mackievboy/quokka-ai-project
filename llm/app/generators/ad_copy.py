@@ -146,9 +146,11 @@ class AdGenerationError(Exception):
     섞일 수 있고, logger.exception() 같은 기록에 traceback째 남기 때문이다 (PR #13 Backend 리뷰).
     """
 
-    def __init__(self, kind: str, message: str) -> None:
+    def __init__(self, kind: str, message: str, *, reason: str = "-", request_id: str | None = None) -> None:
         super().__init__(message)
         self.kind = kind
+        self.reason = reason
+        self.request_id = request_id
 
 
 @dataclass(frozen=True)
@@ -159,6 +161,7 @@ class ClientReply:
     model: str
     input_tokens: int
     output_tokens: int
+    request_id: str | None = None
 
 
 class AdClient(Protocol):
@@ -176,6 +179,7 @@ class GenerationResult:
     elapsed_seconds: float
     input_tokens: int
     output_tokens: int
+    request_id: str | None = None
 
 
 # OpenAI 호출 설정 (2026-11-27 결정)
@@ -256,28 +260,36 @@ def _create(client: openai.OpenAI, **request: object) -> ClientReply:
         # OpenAI 쪽에 응답을 저장하지 않는다 (사장님 입력이 담겨 있음).
         response = client.responses.create(**request, store=False)
     # APITimeoutError는 APIConnectionError의 하위 종류라 먼저 잡는다.
-    # 원래 오류는 붙이지 않는다(from None). HTTP 상태 코드만 남긴다.
+    # 원래 오류는 붙이지 않는다(from None). 진단에는 고정 분류와 요청 ID만 사용한다.
     except openai.APITimeoutError:
-        raise AdGenerationError("api_error", "OpenAI 응답 시간 초과") from None
+        raise AdGenerationError("api_error", "OpenAI 응답 시간 초과", reason="timeout") from None
     except openai.APIConnectionError:
-        raise AdGenerationError("api_error", "OpenAI 연결 실패") from None
+        raise AdGenerationError("api_error", "OpenAI 연결 실패", reason="connection") from None
     except openai.APIStatusError as error:
-        raise AdGenerationError("api_error", f"OpenAI 오류 응답 (HTTP {error.status_code})") from None
+        raise AdGenerationError(
+            "api_error", f"OpenAI 오류 응답 (HTTP {error.status_code})",
+            reason=f"http_{error.status_code}", request_id=error.request_id,
+        ) from None
 
     # HTTP 200이어도 응답 안의 status·error로 실패를 알릴 수 있다. "completed"만 성공으로 받는다.
     if response.status == "incomplete":
         details = response.incomplete_details
         reason = _safe_code(details.reason if details else None)
-        raise AdGenerationError("incomplete", f"출력이 중간에 끊겼습니다 (이유: {reason})")
+        raise AdGenerationError(
+            "incomplete", f"출력이 중간에 끊겼습니다 (이유: {reason})",
+            reason=reason if reason in ("max_output_tokens", "content_filter") else "unknown",
+            request_id=response._request_id,
+        )
     if response.status != "completed" or response.error is not None:
         # OpenAI 쪽 실패라 출력 스키마 오류(invalid_output)와 섞지 않는다. 오류 원문은 넣지 않는다.
         code = _safe_code(response.error.code if response.error else None)
         raise AdGenerationError(
-            "api_error", f"OpenAI 생성 실패 (상태: {_safe_code(response.status)}, 코드: {code})"
+            "api_error", f"OpenAI 생성 실패 (상태: {_safe_code(response.status)}, 코드: {code})",
+            reason="provider_failed", request_id=response._request_id,
         )
     for item in response.output:
         if item.type == "message" and any(part.type == "refusal" for part in item.content):
-            raise AdGenerationError("refusal", "모델이 생성을 거절했습니다")
+            raise AdGenerationError("refusal", "모델이 생성을 거절했습니다", request_id=response._request_id)
 
     usage = response.usage
     return ClientReply(
@@ -285,6 +297,7 @@ def _create(client: openai.OpenAI, **request: object) -> ClientReply:
         model=response.model,
         input_tokens=usage.input_tokens if usage else 0,
         output_tokens=usage.output_tokens if usage else 0,
+        request_id=response._request_id,
     )
 
 
@@ -385,7 +398,8 @@ def generate_structured(prompts: StructuredPrompts, client: StructuredClient) ->
         known = _field_names(prompts.output)
         locations = sorted({_safe_location(err["loc"], known) for err in error.errors()})
         raise AdGenerationError(
-            "invalid_output", f"출력이 {prompts.output.__name__} 모양과 맞지 않습니다: {', '.join(locations)}"
+            "invalid_output", f"출력이 {prompts.output.__name__} 모양과 맞지 않습니다: {', '.join(locations)}",
+            reason="schema", request_id=reply.request_id,
         ) from None
 
     return GenerationResult(
@@ -394,4 +408,5 @@ def generate_structured(prompts: StructuredPrompts, client: StructuredClient) ->
         elapsed_seconds=round(elapsed, 2),
         input_tokens=reply.input_tokens,
         output_tokens=reply.output_tokens,
+        request_id=reply.request_id,
     )
