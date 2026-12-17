@@ -4,6 +4,7 @@ import inspect
 from uuid import UUID
 
 from app.services.sns_preparation import PreparationEvidence, PreparationLease, PreparationReply
+from app.services.sns_prepare_trace import prepare_trace
 from app.services.sns_publication import (
     ExcludedImage, PreparedPublication, PublicationError, aware, canonical, require,
 )
@@ -82,7 +83,8 @@ class SNSPrepareResponseDecoder:
             # Unknown JSON fields are deliberately neither retained nor used.
             # Do not apply this forward-compatibility rule to enums or required values.
             reply = PreparationReply(lease.spec.request_id, lease.attempt, lease.token,
-                                     'prepared', plan, evidence=evidence).bounded(lease)
+                                     'prepared', plan, evidence=evidence,
+                                     trace=prepare_trace(lease,payload,200,response)).bounded(lease)
             reply.check(lease)
             canonical(reply.data())
             verdict = self.clock_policy(lease, evidence)

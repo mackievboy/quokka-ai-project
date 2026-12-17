@@ -10,6 +10,7 @@ import json
 from uuid import UUID,uuid4
 
 from app.services.sns_locking import lock_publication_account
+from app.services.sns_prepare_trace import PrepareHTTPFailure, PrepareTrace
 from app.services.sns_publication import (PreparedPublication,PublicationItem,PublicationError,
     canonical,fingerprint,identifier,digest,aware,require)
 
@@ -108,6 +109,7 @@ class PreparationReply:
     plan: PreparedPublication | None = None
     error_code: str | None = None
     evidence: PreparationEvidence | None = None
+    trace: PrepareTrace | None = None
 
     def bounded(self,lease):
         """Freeze the effective Backend deadline before hashing/approval checks."""
@@ -133,12 +135,21 @@ class PreparationReply:
         if self.evidence is not None:
             require(type(self.evidence) is PreparationEvidence)
             result['evidence']=self.evidence.data()
+        if self.trace is not None:
+            require(type(self.trace) is PrepareTrace)
+            result['trace']=self.trace.data()
         return result
 
     def check(self,lease):
         self.data()
         require((self.request_id,self.attempt,self.token)==
                 (lease.spec.request_id,lease.attempt,lease.token),'PREPARATION_REPLY_MISMATCH')
+        if self.trace is not None:
+            require(self.trace.request_id==self.request_id
+                    and self.trace.prepare_call_id!=lease.token
+                    and self.trace.outcome=='PREPARED' and self.outcome=='prepared'
+                    and self.plan is not None and self.trace.container_id==self.plan.container_id,
+                    'PREPARATION_REPLY_MISMATCH')
         if self.evidence is not None:
             require(self.evidence.prepare_call_id!=lease.token
                     and aware(self.evidence.deadline_at)==aware(lease.deadline_at),
@@ -240,6 +251,11 @@ class PreparationRepository:
                     'WHERE request_id=$1 AND attempt=$2 AND token=$3 AND input_hash=$4',
                     lease.spec.request_id, lease.attempt, lease.token, lease.spec.sha256)
                 require(call_id == reply.evidence.prepare_call_id, 'PREPARATION_REPLY_MISMATCH')
+            if reply.trace is not None:
+                call_id = await c.fetchval('SELECT prepare_call_id FROM sns_publish.preparation_calls '
+                    'WHERE request_id=$1 AND attempt=$2 AND token=$3 AND input_hash=$4',
+                    lease.spec.request_id, lease.attempt, lease.token, lease.spec.sha256)
+                require(call_id == reply.trace.prepare_call_id, 'PREPARATION_REPLY_MISMATCH')
             # Append even a late, correctly bound response. Never overwrite a newer
             # attempt or a previously unknown outcome and never publish from it.
             await c.execute('INSERT INTO sns_publish.preparation_observations(id,request_id,attempt,token,payload_hash,payload) '
@@ -257,6 +273,44 @@ class PreparationRepository:
                 return False
             await c.execute("UPDATE sns_publish.preparations SET state='finished',outcome=$3,result_hash=$4 WHERE request_id=$1 AND attempt=$2",
                 lease.spec.request_id,lease.attempt,reply.outcome,result_hash)
+            return True
+
+    async def record_failure(self,lease,trace):
+        """Persist validated failure evidence without authorizing retry/materialization.
+
+        A definitive precheck failure is terminal permanent. All Meta-related or
+        unbound unexpected failures remain unknown, with tri-state send evidence.
+        Late evidence is append-only and cannot change an already finished row.
+        """
+        require(type(trace) is PrepareTrace and trace.http_status!=200,
+                'INVALID_PREPARATION_TRACE')
+        detail=trace.data()
+        require(trace.request_id==lease.spec.request_id and trace.prepare_call_id!=lease.token,
+                'PREPARATION_REPLY_MISMATCH')
+        body=dict(kind='prepare_http_failure',request_id=str(lease.spec.request_id),
+                  attempt=lease.attempt,token=str(lease.token),trace=detail)
+        result_hash=fingerprint(body)
+        async with self.publications.transaction() as c:
+            row=await c.fetchrow('SELECT * FROM sns_publish.preparations '
+                'WHERE request_id=$1 AND attempt=$2 FOR UPDATE',lease.spec.request_id,lease.attempt)
+            require(row is not None and row['token']==lease.token and row['input_hash']==lease.spec.sha256
+                    and row['account_id']==lease.spec.account_id, 'PREPARATION_REPLY_MISMATCH')
+            call_id=await c.fetchval('SELECT prepare_call_id FROM sns_publish.preparation_calls '
+                'WHERE request_id=$1 AND attempt=$2 AND token=$3 AND input_hash=$4',
+                lease.spec.request_id,lease.attempt,lease.token,lease.spec.sha256)
+            require(call_id==trace.prepare_call_id,'PREPARATION_REPLY_MISMATCH')
+            await c.execute('INSERT INTO sns_publish.preparation_observations(id,request_id,attempt,token,payload_hash,payload) '
+                'VALUES($1,$2,$3,$4,$5,$6::jsonb) ON CONFLICT(token,payload_hash) DO NOTHING',
+                uuid4(),lease.spec.request_id,lease.attempt,lease.token,result_hash,canonical(body).decode())
+            latest=await c.fetchval('SELECT max(attempt) FROM sns_publish.preparations WHERE request_id=$1',lease.spec.request_id)
+            now=await c.fetchval('SELECT clock_timestamp()')
+            if row['state']!='running' or latest!=lease.attempt:
+                return False
+            permanent=(trace.outcome=='PRECHECK_FAILED' and trace.meta_attempted is False
+                       and now<row['timeout_at'])
+            await c.execute('UPDATE sns_publish.preparations SET state=$3,outcome=$4,result_hash=$5 '
+                'WHERE request_id=$1 AND attempt=$2',lease.spec.request_id,lease.attempt,
+                'finished' if permanent else 'unknown','permanent' if permanent else 'unknown',result_hash)
             return True
 
     async def uncertain(self,lease):
@@ -331,6 +385,15 @@ class PreparationService:
         except asyncio.CancelledError:
             await self._uncertain(lease)
             raise
+        except PrepareHTTPFailure as failure:
+            try:
+                await self.repository.record_failure(lease,failure.trace)
+            except asyncio.CancelledError:
+                await self._uncertain(lease)
+                raise
+            except Exception:
+                await self._uncertain(lease)
+            raise PublicationError('PREPARATION_RESULT_UNCONFIRMED') from None
         except Exception:
             await self._uncertain(lease)
             raise PublicationError('PREPARATION_RESULT_UNCONFIRMED') from None
