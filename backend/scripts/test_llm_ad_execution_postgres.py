@@ -257,6 +257,38 @@ async def run(port,password,certificate):
             async with repo.transaction() as c:assert await repo._active(c)==0
             print('PASS: completed current-price read rejects before generation, holds the same revision and releases only its local workflow slot',flush=True)
 
+            facts_job=await job('approved-facts-description')
+            facts_text='Round food on a griddle. Visible surface and edges.'
+            facts_source,facts_image,facts_key=uuid4(),uuid4(),uuid4()
+            facts_kwargs=dict(plan=plan,image_job_id=facts_image,featured_description=facts_text)
+            assert await repo.enqueue(owner.STORE,facts_job,facts_source,photo_sha,
+                                      budgets,facts_key,**facts_kwargs)==1
+            assert await repo.enqueue(owner.STORE,facts_job,facts_source,photo_sha,
+                                      budgets,facts_key,**facts_kwargs)==1
+            await execution.rejects(repo.enqueue(owner.STORE,facts_job,facts_source,photo_sha,
+                budgets,facts_key,**(facts_kwargs|dict(featured_description='Changed facts'))),
+                'IDEMPOTENCY_CONFLICT')
+            row=await repo.workflow_status(facts_job,1)
+            facts_binding=revision_binding(row)
+            facts_lease=await repo.claim_stage(trial_binding=facts_binding)
+            assert facts_lease.prepared_input['today']['featured']['description']==facts_text
+            async def facts_resolve(binding,*,purpose,remaining):
+                source=await resolve(binding,purpose=purpose,remaining=remaining)
+                return replace(source,submission=dict(
+                    prepared=facts_lease.prepared_input,job=dict(facts=facts_text)))
+            facts_worker=assemble_worker(repo,adapter,facts_resolve,bridge,storage)
+            commit=await facts_worker.producer.brief(facts_lease,10)
+            assert requests[-1][1]['today']['featured']['description']==facts_text
+            await repo.finish_stage(facts_lease,commit)
+            image_lease=await repo.claim_stage(trial_binding=facts_binding)
+            saved=await repo.saved_result(image_lease,'brief')
+            assert saved.prepared_sha256==commit.result.prepared_sha256
+            assert saved.request_sha256==commit.result.request_sha256
+            assert saved.body==commit.result.body
+            await repo.hold_stage(image_lease,None)
+            await admin.execute("UPDATE ad_execution.attempts SET state='held' WHERE job_id=$1",facts_job)
+            print('PASS: approved facts persist in prepared input, registration idempotency, actual mock Brief payload and saved-body provenance',flush=True)
+
             lost=await job('lost-post');await enqueue(lost)
             assert await worker.run_once()  # Brief
             assert await worker.run_once()  # Image

@@ -3,6 +3,7 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime,timedelta,timezone
 import hashlib
+import json
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock,patch
@@ -130,6 +131,44 @@ class V6ProducerTests(unittest.IsolatedAsyncioTestCase):
         self.resolve.return_value=source
         with self.assertRaises(ExecutionError):await self.producer.brief(lease(),1)
         self.assertEqual(self.requests,[])
+
+    async def test_approved_facts_reach_brief_and_remain_bound_to_saved_provenance(self):
+        source = context()
+        facts = source.submission['job']['facts']
+        prepared = prepare_input(SNAPSHOT, featured_description=facts)
+        source.submission['prepared'] = deepcopy(prepared)
+        self.resolve.return_value = source
+        value = replace(lease(), prepared_input=prepared)
+        commit = await self.producer.brief(value, 1)
+        sent = json.loads(self.requests[0].content)
+        self.assertEqual(sent['today']['featured']['description'], facts)
+        self.assertNotIn('facts', sent)
+        response, record = encode_result(value, commit)
+        restored = decode_result(value, 'brief', response, record, body=commit.result.body)
+        self.assertEqual(restored.prepared_sha256,
+                         hashlib.sha256(json_bytes(prepared,32768,sort_keys=True)).hexdigest())
+        self.assertEqual(restored.request_sha256, restored.prepared_sha256)
+
+    async def test_changed_or_dropped_facts_description_blocks_before_credentials(self):
+        source = context()
+        facts = source.submission['job']['facts']
+        prepared = prepare_input(SNAPSHOT, featured_description=facts)
+        source.submission['prepared'] = deepcopy(prepared)
+        value = replace(lease(), prepared_input=prepared)
+        self.resolve.return_value = source
+        for change in ('facts', 'description', 'drop'):
+            altered = deepcopy(source)
+            if change == 'facts':
+                altered.submission['job']['facts'] = 'Different approved facts'
+            elif change == 'description':
+                altered.submission['prepared']['today']['featured']['description'] = 'Invented'
+            else:
+                del altered.submission['prepared']['today']['featured']['description']
+            self.resolve.return_value = altered
+            with self.subTest(change=change), self.assertRaises(ExecutionError):
+                await self.producer.brief(value, 1)
+        self.adapter.credentials.assert_not_awaited()
+        self.assertEqual(self.requests, [])
 
     async def test_image_bridge_receives_full_saved_brief_without_legacy_conversion(self):
         value=lease('image'); saved=result(replace(value,stage='brief'))

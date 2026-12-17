@@ -9,13 +9,13 @@ from dataclasses import dataclass
 import hashlib
 
 from app.services.ad_execution import (Artifact, Binding, ExecutionError, RevisionBinding,
-                                       StageLease, StageResult, prepare_input, snapshot_hash)
+                                       StageLease, StageResult, snapshot_hash)
 from app.services.execution_producer import PreparedExecution
 from app.services.llm_ad_stages import LLMAdResult
 from app.services.service_http import ServiceHTTP, budget, json_bytes
 from app.services.v6z6_image_http import NativeHTTPRoute, V6ImageHTTP
 from app.services.v6z6_native_status import NativeStatusGuard
-from app.services.v6z6_validation import ImageLimits, _image_packages, receipt_bound_sns
+from app.services.v6z6_validation import ImageLimits, _image_packages, receipt_bound_sns, prepare_v6_input
 
 
 def checked_business(request, current, projected):
@@ -81,7 +81,8 @@ class NativeImageBridge:
                     or request['binding'] != self.route.input_binding
                     or snapshot_hash(request['snapshot']) != binding.snapshot_sha256
                     or json_bytes(request['prepared'], 32768, sort_keys=True)
-                        != json_bytes(prepare_input(resolved.record['input_snapshot']), 32768, sort_keys=True)
+                        != json_bytes(prepare_v6_input(resolved.record['input_snapshot'], request),
+                                      32768, sort_keys=True)
                     or type(resolved.expected_attempts) is not dict
                     or resolved.expected_attempts != {'sns': 1, 'landing': 1}):
                 raise ExecutionError('V6_NATIVE_SOURCE_REQUIRED')

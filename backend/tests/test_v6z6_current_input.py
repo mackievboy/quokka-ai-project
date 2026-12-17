@@ -87,3 +87,18 @@ class CurrentInputTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ExecutionError) as error:
             await self.reader(self.binding, purpose='generate', remaining=2)
         self.assertEqual(error.exception.code, 'V6_CURRENT_READER_UNAVAILABLE')
+
+    async def test_frozen_description_keeps_current_price_and_session_checks(self):
+        facts = 'Round food on a griddle. Visible surface and edges.'
+        reader = SQLCurrentInputReader(self.pool, self.binding, self.snapshot,
+                                       featured_description=facts)
+        actual = await reader(self.binding, purpose='generate', remaining=2)
+        self.assertEqual(actual, prepare_input(self.snapshot, featured_description=facts))
+        self.pool.changed = ('price', 999999)
+        changed = await reader(self.binding, purpose='generate', remaining=2)
+        self.assertEqual(changed['today']['featured']['description'], facts)
+        self.assertNotEqual(changed['today']['featured']['price'],
+                            actual['today']['featured']['price'])
+        self.pool.changed = ('status', 'cancelled')
+        with self.assertRaises(CurrentInputChanged):
+            await reader(self.binding, purpose='generate', remaining=2)
