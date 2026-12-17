@@ -28,6 +28,8 @@
 | `POST /brief` | 광고 기획서 만들기 | 1번 | 필요 |
 | `POST /post` | 게시글 만들기 (생성 → 편집 → 심사) | 3번 | 필요 |
 | `GET /instagram/limit` | 남은 게시 한도 | Meta 1번 | 필요 |
+| `POST /instagram/preview` | 단일 이미지 게시용 최종 문구 미리보기 (연동 후보) | 없음 | 필요 |
+| `POST /instagram/convert-jpeg` | 확정 SNS PNG 해시 검증 및 게시용 JPEG 변환 (연동 후보) | 없음 | 필요 |
 | `POST /instagram/prepare` | 게시 준비 (컨테이너 만들기) | Meta 여러 번 | 필요 |
 | `POST /instagram/publish` | 준비한 컨테이너 게시 | Meta 1~2번 | 필요 |
 | `POST /instagram/reconcile` | 컨테이너 상태 한 번 읽기 | Meta 1번 | 필요 |
@@ -152,3 +154,10 @@ python -m venv .venv
 | [`docs/instagram-publish-proposal.md`](docs/instagram-publish-proposal.md) | 인스타 게시 협의안 (#74) |
 | [#84](https://github.com/mackievboy/quokka-ai-project/pull/84), [#91](https://github.com/mackievboy/quokka-ai-project/pull/91) | Backend LLM 어댑터, 검증 패키지 협의안 |
 | [#85](https://github.com/mackievboy/quokka-ai-project/issues/85) | LLM 개발 서버 배포 |
+
+
+### Instagram 문구 미리보기 연동 후보
+
+`POST /instagram/preview`는 Backend 서비스 토큰으로만 호출한다. 본문은 `{"store": ...}`이며 `store`는 기존 준비 요청의 `stores[0]`과 같은 형식이다. 단일 이미지 게시의 매장명·장소·시간·확정 문구·해시태그로 `{"caption": "..."}`를 반환한다. 이미지 URL과 게시 승인은 입력으로 받지 않는다. Meta 클라이언트를 만들거나 컨테이너를 생성하지 않는다.
+
+Backend는 승인 화면에 보여준 문구와 JPEG를 게시 승인에 연결하고, 승인 후 `/instagram/prepare`가 반환한 최종 문구가 승인 내용과 같은지 비교한다. 미리보기만으로는 게시할 수 없다. 공유 계약과 Backend 화면·저장 연결은 후속 협의 대상이다.

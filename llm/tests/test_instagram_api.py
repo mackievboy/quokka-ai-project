@@ -3,11 +3,15 @@
 진짜 InstagramClient에 가짜 Meta(httpx2.MockTransport)와 가짜 감시 타이머를 끼운다. 실제 Meta는 부르지 않는다.
 """
 
+import base64
 import copy
+from hashlib import sha256
+from io import BytesIO
 import logging
 from datetime import datetime, timedelta, timezone
 
 import httpx2
+from PIL import Image
 import pytest
 from fastapi.testclient import TestClient
 
@@ -15,6 +19,7 @@ from app.main import app
 from app.publishing import api
 from app.publishing import instagram as api_instagram
 from app.publishing.api import SERVICE_TOKEN_ENV, get_instagram_client_factory
+from app.publishing.checks import check_image
 from tests.test_instagram import (
     TOKEN,
     USER,
@@ -271,6 +276,12 @@ def test_오류_code의_HTTP_상태_번호() -> None:
         "IMAGES_REJECTED": 422,
         "IMAGE_FETCH_FAILED": 422,
         "IMAGE_CONTAINER_FAILED": 422,
+        "SOURCE_HASH_MISMATCH": 422,
+        "SOURCE_PNG_INVALID": 422,
+        "SOURCE_TOO_LARGE": 422,
+        "SOURCE_ALPHA_UNSUPPORTED": 422,
+        "PUBLISH_IMAGE_UNSUPPORTED": 422,
+        "JPEG_NOT_ELIGIBLE": 422,
         "META_REJECTED": 424,
         "META_UNAVAILABLE": 424,
         "PUBLISH_REJECTED": 424,
@@ -336,6 +347,218 @@ def publish_requests(meta: FakeMeta) -> list:
 
 def ids_of(body: dict) -> tuple:
     return body["request_id"], body["prepare_call_id"]
+
+
+def test_caption_preview_matches_single_image_prepare_without_contacting_meta(monkeypatch):
+    for key in ("IG_USER_ID", "IG_API_HOST", "IG_ACCESS_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+
+    def blocked_factory():
+        pytest.fail("Caption preview must not resolve the Meta client dependency")
+
+    app.dependency_overrides[get_instagram_client_factory] = blocked_factory
+    item = {**store(0), "name": "쿼카 닭강정", "post": "바삭한 닭강정"}
+    preview = http.post("/instagram/preview", json={"store": item}, headers=AUTH)
+    assert preview.status_code == 200
+    assert preview.headers["cache-control"] == "no-store"
+    caption = preview.json()["caption"]
+    assert set(preview.json()) == {"caption"}
+    assert "바삭한 닭강정" in caption and "쿼카 닭강정" in caption
+
+    meta = use_preparer(_ClosingFakeMeta(ok_id("400"), status("FINISHED")))
+    prepared = post_prepare(prepare_body(1, stores=[item]))
+    assert prepared.status_code == 200
+    assert prepared.json()["caption"] == caption
+    assert publish_requests(meta) == []
+
+
+def test_caption_preview_checks_service_auth_before_reading_body():
+    response = http.post("/instagram/preview", content=b"{not json",
+                         headers={"Content-Type": "application/json"})
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "UNAUTHORIZED"
+
+
+@pytest.mark.parametrize("item_changes, extra, status_code, error_code, fields", [
+    ({"end_at": "2026-12-16T16:00:00+09:00"}, {}, 400, "INVALID_REQUEST", ["store.end_at"]),
+    ({"post": "닭" * 2201}, {}, 422, "CAPTION_INVALID", []),
+    ({}, {"images": ["https://example.invalid/private.jpg"]}, 400, "INVALID_REQUEST", ["images"]),
+])
+def test_caption_preview_rejects_invalid_input_without_meta(item_changes, extra, status_code, error_code, fields):
+    response = http.post("/instagram/preview", json={"store": {**store(0), **item_changes}, **extra}, headers=AUTH)
+    assert response.status_code == status_code
+    assert response.json()["error"]["code"] == error_code
+    assert response.json()["error"]["fields"] == fields
+    assert "example.invalid" not in response.text
+
+
+def _make_image_bytes(size: tuple[int, int] = (108, 135), *, mode: str = "RGB", color: object = "orange", image_format: str = "PNG") -> bytes:
+    with Image.new(mode, size, color) as image:
+        output = BytesIO()
+        image.save(output, image_format)
+        return output.getvalue()
+
+
+def test_convert_jpeg_converts_webp_derived_png_and_preserves_dimensions(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in ("IG_USER_ID", "IG_API_HOST", "IG_ACCESS_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+
+    def blocked_factory():
+        pytest.fail("JPEG conversion must not resolve the Meta client dependency")
+
+    app.dependency_overrides[get_instagram_client_factory] = blocked_factory
+    webp_bytes = _make_image_bytes((108, 135), image_format="WEBP")
+    with Image.open(BytesIO(webp_bytes), formats=("WEBP",)) as webp_image:
+        png_buffer = BytesIO()
+        webp_image.convert("RGB").save(png_buffer, "PNG")
+    png_bytes = png_buffer.getvalue()
+    png_sha256 = sha256(png_bytes).hexdigest()
+
+    response = http.post(
+        "/instagram/convert-jpeg",
+        json={
+            "png_base64": base64.b64encode(png_bytes).decode("ascii"),
+            "expected_png_sha256": png_sha256,
+        },
+        headers=AUTH,
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    body = response.json()
+    assert set(body) == {"jpeg_base64", "jpeg_sha256", "width", "height", "byte_length", "source_png_sha256"}
+    jpeg_bytes = base64.b64decode(body["jpeg_base64"], validate=True)
+    assert body["source_png_sha256"] == png_sha256
+    assert body["jpeg_sha256"] == sha256(jpeg_bytes).hexdigest()
+    assert body["byte_length"] == len(jpeg_bytes)
+    assert (body["width"], body["height"]) == (108, 135)
+    assert check_image(jpeg_bytes) == []
+    with Image.open(BytesIO(jpeg_bytes), formats=("JPEG",)) as jpeg_image:
+        assert (jpeg_image.format, jpeg_image.size) == ("JPEG", (108, 135))
+
+
+def test_convert_jpeg_checks_service_auth_before_reading_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    response = http.post("/instagram/convert-jpeg", content=b"{not json", headers={"Content-Type": "application/json"})
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "UNAUTHORIZED"
+
+    monkeypatch.delenv(SERVICE_TOKEN_ENV)
+    unavailable = http.post("/instagram/convert-jpeg", content=b"{not json", headers=AUTH)
+    assert unavailable.status_code == 503
+    assert unavailable.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+
+
+def test_convert_jpeg_rejects_hash_mismatch_with_422() -> None:
+    png_bytes = _make_image_bytes((80, 100))
+    wrong_sha = "0" * 64
+    assert sha256(png_bytes).hexdigest() != wrong_sha
+    response = http.post(
+        "/instagram/convert-jpeg",
+        json={
+            "png_base64": base64.b64encode(png_bytes).decode("ascii"),
+            "expected_png_sha256": wrong_sha,
+        },
+        headers=AUTH,
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "SOURCE_HASH_MISMATCH"
+    assert response.json()["error"]["fields"] == []
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        pytest.param(lambda png: png[:-12], id="missing-iend"),
+        pytest.param(lambda png: png[:-1] + bytes([png[-1] ^ 1]), id="bad-iend-crc"),
+        pytest.param(lambda png: png[:-13] + bytes([png[-13] ^ 1]) + png[-12:], id="bad-idat-crc"),
+        pytest.param(lambda png: png + b"extra", id="data-after-iend"),
+    ],
+)
+def test_convert_jpeg_rejects_damaged_png_with_422(damage) -> None:
+    png_bytes = damage(_make_image_bytes((80, 100)))
+    response = http.post(
+        "/instagram/convert-jpeg",
+        json={
+            "png_base64": base64.b64encode(png_bytes).decode("ascii"),
+            "expected_png_sha256": sha256(png_bytes).hexdigest(),
+        },
+        headers=AUTH,
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "SOURCE_PNG_INVALID"
+
+
+def test_convert_jpeg_rejects_webp_and_transparent_png_with_422() -> None:
+    webp_bytes = _make_image_bytes((80, 100), image_format="WEBP")
+    webp_response = http.post(
+        "/instagram/convert-jpeg",
+        json={
+            "png_base64": base64.b64encode(webp_bytes).decode("ascii"),
+            "expected_png_sha256": sha256(webp_bytes).hexdigest(),
+        },
+        headers=AUTH,
+    )
+    assert webp_response.status_code == 422
+    assert webp_response.json()["error"]["code"] == "SOURCE_PNG_INVALID"
+
+    rgba_bytes = _make_image_bytes((80, 100), mode="RGBA", color=(0, 0, 0, 128), image_format="PNG")
+    rgba_response = http.post(
+        "/instagram/convert-jpeg",
+        json={
+            "png_base64": base64.b64encode(rgba_bytes).decode("ascii"),
+            "expected_png_sha256": sha256(rgba_bytes).hexdigest(),
+        },
+        headers=AUTH,
+    )
+    assert rgba_response.status_code == 422
+    assert rgba_response.json()["error"]["code"] == "SOURCE_ALPHA_UNSUPPORTED"
+
+
+@pytest.mark.parametrize(
+    ("body", "fields"),
+    [
+        ({"png_base64": "not-base64!", "expected_png_sha256": "a" * 64}, ["png_base64"]),
+        ({"png_base64": "AAAA\n", "expected_png_sha256": "a" * 64}, ["png_base64"]),
+        ({"png_base64": "AAAA", "expected_png_sha256": "A" * 64}, ["expected_png_sha256"]),
+        ({"png_base64": "AAAA", "expected_png_sha256": "a" * 64, "extra_secret": "x"}, []),
+    ],
+)
+def test_convert_jpeg_rejects_malformed_request_with_400(body: dict, fields: list[str]) -> None:
+    response = http.post("/instagram/convert-jpeg", json=body, headers=AUTH)
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "INVALID_REQUEST"
+    assert response.json()["error"]["fields"] == fields
+    assert "extra_secret" not in response.text
+
+
+@pytest.mark.parametrize(
+    ("source_size", "expected_size"),
+    [
+        ((80, 100), (80, 100)),
+        ((100, 100), (100, 100)),
+        ((191, 100), (191, 100)),
+        ((79, 100), None),
+        ((192, 100), None),
+    ],
+)
+def test_convert_jpeg_ratio_boundaries(source_size: tuple[int, int], expected_size: tuple[int, int] | None) -> None:
+    png_bytes = _make_image_bytes(source_size)
+    response = http.post(
+        "/instagram/convert-jpeg",
+        json={
+            "png_base64": base64.b64encode(png_bytes).decode("ascii"),
+            "expected_png_sha256": sha256(png_bytes).hexdigest(),
+        },
+        headers=AUTH,
+    )
+    if expected_size is None:
+        assert response.status_code == 422
+        assert response.json()["error"]["code"] == "PUBLISH_IMAGE_UNSUPPORTED"
+        return
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["width"], body["height"]) == expected_size
+    jpeg_bytes = base64.b64decode(body["jpeg_base64"], validate=True)
+    assert check_image(jpeg_bytes) == []
 
 
 def test_사진_1장_준비_성공() -> None:
@@ -546,7 +769,12 @@ def test_요청_형식_오류는_400이고_식별자를_돌려주지_않는다(b
     result = response.json()
     assert result["error"]["code"] == "INVALID_REQUEST"
     assert result["error"]["fields"] == fields
-    assert set(result) == {"error"}
+    assert result["outcome"] == "PRECHECK_FAILED"
+    assert result["meta_attempted"] is False
+    assert result["prepare_request_id"]
+    assert result["meta_request_id"] is None and result["container_id"] is None
+    assert result["error_code"] == "INVALID_REQUEST"
+    assert "request_id" not in result and "prepare_call_id" not in result
     assert meta.made == []
     assert "secret-signed" not in response.text
 
@@ -593,7 +821,14 @@ def test_인증은_본문을_읽기_전에_한다() -> None:
         "/instagram/prepare", content=b"{not json", headers={"Content-Type": "application/json"}
     )
     assert response.status_code == 401
-    assert set(response.json()) == {"error"}
+    body = response.json()
+    assert body["error"]["code"] == "UNAUTHORIZED"
+    assert body["outcome"] == "PRECHECK_FAILED"
+    assert body["meta_attempted"] is False
+    assert body["prepare_request_id"]
+    assert body["meta_request_id"] is None and body["container_id"] is None
+    assert body["error_code"] == "UNAUTHORIZED"
+    assert "request_id" not in body and "prepare_call_id" not in body
 
 
 def test_깨진_JSON은_400_INVALID_REQUEST() -> None:
@@ -926,3 +1161,173 @@ def test_fields에는_스키마에_있는_칸_이름만_쓴다() -> None:
     assert api._field_path(("body", "region", "str")) == "region"  # 내부 타입 표시는 쓰지 않는다
     assert api._field_path(("body", "모르는키")) == ""
     assert api._field_path(("body", 0)) == ""
+
+
+def test_prepare_contract_precheck_and_stable_key():
+    meta = use_preparer(_ClosingFakeMeta())
+    headers = {**AUTH, "Idempotency-Key": "contract-precheck-key"}
+    payload = prepare_body(1, deadline_at=(START + timedelta(seconds=60)).isoformat())
+    first = post_prepare(payload, headers).json()
+    second = post_prepare(payload, headers).json()
+    assert first["prepare_request_id"] == second["prepare_request_id"]
+    assert first["outcome"] == "PRECHECK_FAILED"
+    assert first["meta_attempted"] is False
+    assert first["meta_request_id"] is None and first["container_id"] is None
+    assert first["error_code"] == "DEADLINE_TOO_CLOSE"
+    assert not meta.requests
+
+
+def test_prepare_contract_unknown_preserves_final_id():
+    created = httpx2.Response(200, json={"id": "400"}, headers={"x-fb-request-id": "created-id"})
+    meta = use_preparer(_ClosingFakeMeta(created, httpx2.ReadError("lost")))
+    body = assert_prepare_error(post_prepare(prepare_body()), 424, "META_UNAVAILABLE")
+    assert body["outcome"] == "META_UNKNOWN"
+    assert body["meta_attempted"] is True
+    assert body["container_id"] == "400"
+    assert body["meta_request_id"] == "created-id"
+    assert len(meta.requests) == 2
+    assert publish_requests(meta) == []
+
+
+def test_prepare_contract_explicit_rejection():
+    use_preparer(_ClosingFakeMeta(meta_error(400, 190, 463)))
+    body = assert_prepare_error(post_prepare(prepare_body()), 424, "META_REJECTED")
+    assert body["outcome"] == "META_REJECTED"
+    assert body["meta_attempted"] is True
+    assert body["container_id"] is None
+
+
+def test_prepare_contract_success_request_header():
+    use_preparer(_ClosingFakeMeta(httpx2.Response(200, json={"id": "400"}, headers={"x-fb-request-id": "actual-id"}), status("FINISHED")))
+    response = post_prepare(prepare_body())
+    assert response.status_code == 200
+    body = response.json()
+    assert body["outcome"] == "PREPARED"
+    assert body["meta_attempted"] is True
+    assert body["meta_request_id"] == "actual-id"
+    assert body["container_id"] == "400"
+
+
+# ---- Stage 2: Backend fail-closed contract regressions ----
+
+@pytest.mark.parametrize("failure", [httpx2.ReadTimeout("timeout"), httpx2.ReadError("lost")])
+def test_prepare_unknown_does_not_retry_creation(failure):
+    meta = use_preparer(_ClosingFakeMeta(failure))
+    body = assert_prepare_error(post_prepare(prepare_body()), 424, "META_UNAVAILABLE")
+    assert body["outcome"] == "META_UNKNOWN"
+    assert body["container_id"] is None
+    assert len(meta.requests) == 1
+    assert publish_requests(meta) == []
+
+
+@pytest.mark.parametrize(
+    ("method", "phase", "expected"),
+    [
+        pytest.param(b"CONNECT", "complete", None, id="proxy-only"),
+        pytest.param(b"POST", "failed", None, id="write-failed"),
+        pytest.param(b"POST", "complete", True, id="headers-written"),
+    ],
+)
+def test_prepare_tracks_completed_meta_header_write(method, phase, expected):
+    from types import SimpleNamespace
+
+    def lose_response():
+        trace = meta.requests[0].extensions.get("trace")
+        if trace:
+            trace("http11.send_request_headers.started", {"request": SimpleNamespace(method=method)})
+            trace(f"http11.send_request_headers.{phase}", {})
+        return httpx2.ReadError("response lost")
+
+    meta = use_preparer(_ClosingFakeMeta(lose_response))
+    body = assert_prepare_error(post_prepare(prepare_body()), 424, "META_UNAVAILABLE")
+    assert body["outcome"] == "META_UNKNOWN"
+    assert body["meta_attempted"] is expected
+    assert body["meta_request_id"] is None
+    assert body["container_id"] is None
+    assert len(meta.requests) == 1
+
+
+def test_prepare_partial_carousel_unknown_never_returns_child_as_final():
+    meta = use_preparer(_ClosingFakeMeta(ok_id("101"), httpx2.ReadError("lost")))
+    body = assert_prepare_error(post_prepare(prepare_body(2)), 424, "META_UNAVAILABLE")
+    assert body["outcome"] == "META_UNKNOWN"
+    assert body["container_id"] is None
+    assert len(meta.requests) == 2
+    assert publish_requests(meta) == []
+
+
+def test_prepare_distinct_keys_do_not_leak_meta_evidence():
+    meta = use_preparer(_ClosingFakeMeta(
+        httpx2.Response(200, json={"id": "400"}, headers={"x-fb-request-id": "first-only"}),
+        status("FINISHED"),
+    ))
+    first = post_prepare(prepare_body(), {**AUTH, "Idempotency-Key": "first"}).json()
+    second = post_prepare(prepare_body(deadline_at=(START + timedelta(seconds=60)).isoformat()),
+                          {**AUTH, "Idempotency-Key": "second"}).json()
+    assert first["outcome"] == "PREPARED"
+    assert second["outcome"] == "PRECHECK_FAILED"
+    assert first["prepare_request_id"] != second["prepare_request_id"]
+    assert second["meta_attempted"] is False
+    assert second["meta_request_id"] is None
+    assert second["container_id"] is None
+    assert len(meta.requests) == 2
+
+
+def test_prepare_concurrent_prechecks_keep_request_context_separate():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    meta = use_preparer(_ClosingFakeMeta())
+    gate = Barrier(2, timeout=10)
+    payload = prepare_body(deadline_at=(START + timedelta(seconds=60)).isoformat())
+
+    def call(key):
+        gate.wait()
+        response = post_prepare(payload, {**AUTH, "Idempotency-Key": key})
+        assert response.status_code == 409
+        return response.json()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = list(pool.map(call, ("parallel-a", "parallel-b")))
+    for result in (first, second):
+        assert result["outcome"] == "PRECHECK_FAILED"
+        assert result["meta_attempted"] is False
+        assert result["container_id"] is None
+    assert first["prepare_request_id"] != second["prepare_request_id"]
+    assert not meta.requests
+
+
+def test_prepare_concurrent_meta_calls_keep_response_evidence_separate():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    gate = Barrier(2, timeout=10)
+
+    def create(container_id):
+        gate.wait()
+        return httpx2.Response(
+            200, json={"id": container_id}, headers={"x-fb-request-id": f"meta-{container_id}"}
+        )
+
+    metas = iter((
+        _ClosingFakeMeta(lambda: create("400"), status("FINISHED")),
+        _ClosingFakeMeta(lambda: create("500"), httpx2.ReadError("response lost")),
+    ))
+
+    def factory():
+        meta = next(metas)
+        return meta.client(now=lambda: START + timedelta(seconds=meta.now))
+
+    app.dependency_overrides[get_instagram_client_factory] = lambda: factory
+
+    def call(key):
+        return post_prepare(prepare_body(), {**AUTH, "Idempotency-Key": key})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = sorted(pool.map(call, ("first", "second")), key=lambda r: r.status_code)
+    success, failure = responses
+    assert (success.status_code, failure.status_code) == (200, 424)
+    first, second = success.json(), failure.json()
+    assert (first["container_id"], first["meta_request_id"], first["meta_attempted"]) == ("400", "meta-400", True)
+    assert (second["container_id"], second["meta_request_id"], second["meta_attempted"]) == ("500", "meta-500", True)
+    assert first["prepare_request_id"] != second["prepare_request_id"]
