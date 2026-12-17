@@ -99,11 +99,18 @@ class WorkflowPlan:
             positive(seconds,86400)
 
 
-def prepare_input(snapshot):
+def validate_featured_description(value):
+    if value is not None and (type(value) is not str or not value.strip() or len(value)>100):
+        raise ExecutionError('AD_INPUT_REJECTED', ('today.featured.description',))
+
+
+def prepare_input(snapshot, *, featured_description=None):
     """Lossless #66 selected-menu projection; local fail-fast candidate preflight.
 
     The selected menu set is explicitly the advertising catalog in this candidate.
     No strings are truncated and no missing place/price/description is invented.
+    An explicitly supplied description is immutable approved source text, not a
+    field inferred from the menu name or added to the public snapshot contract.
     Codepoint bounds are conservative; the service adapter must also apply #54's
     grapheme/emoji schema before HTTP. No LLM validator is copied/imported here.
     """
@@ -136,6 +143,10 @@ def prepare_input(snapshot):
             featured=dict(item)
     if featured is None:
         fields.append('today.featured')
+    if featured_description is not None:
+        validate_featured_description(featured_description)
+        if featured is not None:
+            featured['description']=featured_description
     if fields:
         raise ExecutionError('AD_INPUT_REJECTED',fields)
     return dict(store=dict(name=s.store.name,category=s.store.category_name,menus=menus),

@@ -2,13 +2,13 @@
 from dataclasses import dataclass, replace
 import hashlib
 
-from app.services.ad_execution import ExecutionError, StageInputRejected, StageLease, StageResult, prepare_input, snapshot_hash
+from app.services.ad_execution import ExecutionError, StageInputRejected, StageLease, StageResult, snapshot_hash
 from app.services.execution_producer import PreparedExecution
 from app.services.llm_ad_execution_sql import V6ExecutionRepository
 from app.services.llm_ad_results import V6StageResult
 from app.services.llm_ad_stages import LLMAdStages, SNSPostImage
 from app.services.pipeline import ExecutionWorker
-from app.services.v6z6_validation import CurrentInputChanged, ReceiptBoundSNS
+from app.services.v6z6_validation import CurrentInputChanged, ReceiptBoundSNS, SNSReceiptRejected, prepare_v6_input
 
 
 @dataclass(frozen=True, repr=False)
@@ -71,7 +71,7 @@ class V6ExecutionProducer:
             if (record['id'] != str(value.binding.job_id) or record['store_id'] != str(value.binding.store_id)
                     or snapshot_hash(snapshot) != value.binding.snapshot_sha256
                     or snapshot['store']['id'] != str(value.binding.store_id)
-                    or prepare_input(snapshot) != value.prepared_input
+                    or prepare_v6_input(snapshot, source.submission) != value.prepared_input
                     or photo['id'] != str(value.binding.source_asset_id)
                     or photo['store_id'] != str(value.binding.store_id)
                     or photo['sha256'] != value.binding.source_sha256
@@ -119,7 +119,12 @@ class V6ExecutionProducer:
     async def post(self, value, body, remaining):
         brief = await self._brief(value,remaining)
         binding,artifact = value.post_image
-        received = await self.image.sns_image(binding,artifact,body,remaining)
+        try:
+            received = await self.image.sns_image(binding,artifact,body,remaining)
+        except SNSReceiptRejected:
+            # Only this typed local validation result proves that no Post was
+            # sent. Transport/generic failures still retain unknown ownership.
+            raise StageInputRejected(value) from None
         llm = self.llm
         if type(received) is ReceiptBoundSNS:
             received.__post_init__()

@@ -16,6 +16,45 @@ class CurrentInputChanged(ExecutionError):
         super().__init__('V6_CURRENT_INPUT_CHANGED')
 
 
+class SNSReceiptRejected(ExecutionError):
+    """Pure receipt/bytes validation proved rejection before any Post send."""
+    def __init__(self):
+        super().__init__('POST_IMAGE_NOT_ELIGIBLE')
+
+
+def approved_featured_description(submission):
+    """Bind the existing optional description to the trusted Image facts.
+
+    Older prepared inputs without description keep their original bytes. When
+    opted in, the full text must match the approved source; it is never shortened,
+    normalized or reconstructed from a generated Brief.
+    """
+    if submission is None:
+        return None
+    try:
+        if type(submission) is not dict:
+            raise ValueError()
+        prepared = submission.get('prepared')
+        if prepared is None:
+            return None
+        featured = prepared['today']['featured']
+        if type(featured) is not dict:
+            raise ValueError()
+        if 'description' not in featured:
+            return None
+        facts = submission['job']['facts']
+        if type(facts) is not str or featured['description'] != facts:
+            raise ValueError()
+        return facts
+    except (KeyError, TypeError, ValueError):
+        raise ExecutionError('SOURCE_BINDING_REJECTED') from None
+
+
+def prepare_v6_input(snapshot, submission=None):
+    return prepare_input(snapshot,
+                         featured_description=approved_featured_description(submission))
+
+
 @dataclass(frozen=True, repr=False)
 class ReceiptBoundSNS:
     """A request-owned Post image and producer verifier created after receipt."""
@@ -98,7 +137,7 @@ class V6SourceResolver:
                         or type(photo['height']) is not int or not 0 < photo['height'] <= self.limits.max_height
                         or photo['width'] * photo['height'] > self.limits.max_pixels):
                     raise ValueError()
-                frozen = prepare_input(snapshot)
+                frozen = prepare_v6_input(snapshot, source.submission)
                 if purpose == 'generate':
                     current = await self.current_input(binding, purpose=purpose,
                         remaining=max(0, end-asyncio.get_running_loop().time()))
@@ -135,6 +174,8 @@ def receipt_bound_sns(binding, artifact, body, engine, receipt, *, owner_sha256,
     engine copy's origin; the approved Image handoff must establish those first.
     No shared/global verifier cache can retain another job's receipt.
     """
+    # Package/configuration availability is not proof of an invalid input.
+    _, factory = _image_packages()
     try:
         if (type(binding) is not Binding or type(artifact) is not Artifact
                 or type(body) is not bytes or type(limits) is not ImageLimits
@@ -145,7 +186,6 @@ def receipt_bound_sns(binding, artifact, body, engine, receipt, *, owner_sha256,
         binding.__post_init__()
         artifact.__post_init__()
         json_bytes(engine, 16384)
-        _, factory = _image_packages()
         verify = factory(deepcopy(binding), deepcopy(receipt), owner_sha256=owner_sha256,
             max_width=limits.max_width, max_height=limits.max_height, max_pixels=limits.max_pixels)
         if verify(binding, artifact, body) is not True:
@@ -157,8 +197,12 @@ def receipt_bound_sns(binding, artifact, body, engine, receipt, *, owner_sha256,
                 if verify(actual_binding, actual_artifact, actual_body) is not True:
                     raise ValueError()
                 return True
+            except (ValueError, KeyError, TypeError, AttributeError):
+                raise SNSReceiptRejected() from None
             except Exception:
                 raise ExecutionError('POST_IMAGE_NOT_ELIGIBLE') from None
         return ReceiptBoundSNS(SNSPostImage(deepcopy(binding), deepcopy(artifact), body, deepcopy(engine)), verify_image)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise SNSReceiptRejected() from None
     except Exception:
         raise ExecutionError('POST_IMAGE_NOT_ELIGIBLE') from None

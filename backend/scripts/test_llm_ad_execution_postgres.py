@@ -22,7 +22,8 @@ from app.services.execution_producer import PreparedExecution
 from app.services.llm_ad_execution_sql import V6ExecutionRepository
 from app.services.llm_ad_producer import V6ImageBridge,assemble_worker
 from app.services.llm_ad_stages import LLMAdStages,SNSPostImage
-from app.services.v6z6_validation import CurrentInputChanged
+from app.services.v6z6_validation import CurrentInputChanged,SNSReceiptRejected
+from app.services.v6z6_current_input import SQLCurrentInputReader
 from app.services.storage import R2PrivateStore,WriteCredentials
 from app.services.service_http import ServiceHTTP
 from test_llm_ad_stages import BRIEF,POST,FakeRules
@@ -234,6 +235,13 @@ async def run(port,password,certificate):
             menu_id=UUID(menu['id'])
             original_price=await admin.fetchval('SELECT price FROM public.menus WHERE id=$1',menu_id)
             await admin.execute('UPDATE public.menus SET price=$2 WHERE id=$1',menu_id,(original_price or 0)+1)
+            # An isolated admin pool exercises the real SQL shape. Production
+            # still requires a separately approved, restricted read login.
+            local_read_pool=await pool('postgres')
+            current_reader=SQLCurrentInputReader(local_read_pool,
+                revision_binding(await repo.workflow_status(price_job,1)),snapshot)
+            observed=await current_reader(current_reader.binding,purpose='generate',remaining=3)
+            assert observed['today']['featured']['price']!=(menu['price'])
             async def current_source(binding,*,purpose,remaining):
                 source=await resolve(binding,purpose=purpose,remaining=remaining)
                 actual=await admin.fetchval('SELECT price FROM public.menus WHERE id=$1 AND store_id=$2',menu_id,binding.store_id)
@@ -248,6 +256,65 @@ async def run(port,password,certificate):
             assert (len(requests),len(token_calls),len(image_calls))==(previous_requests,previous_tokens,previous_images)
             async with repo.transaction() as c:assert await repo._active(c)==0
             print('PASS: completed current-price read rejects before generation, holds the same revision and releases only its local workflow slot',flush=True)
+
+            facts_job=await job('approved-facts-description')
+            facts_text='Round food on a griddle. Visible surface and edges.'
+            facts_source,facts_image,facts_key=uuid4(),uuid4(),uuid4()
+            facts_kwargs=dict(plan=plan,image_job_id=facts_image,featured_description=facts_text)
+            assert await repo.enqueue(owner.STORE,facts_job,facts_source,photo_sha,
+                                      budgets,facts_key,**facts_kwargs)==1
+            assert await repo.enqueue(owner.STORE,facts_job,facts_source,photo_sha,
+                                      budgets,facts_key,**facts_kwargs)==1
+            await execution.rejects(repo.enqueue(owner.STORE,facts_job,facts_source,photo_sha,
+                budgets,facts_key,**(facts_kwargs|dict(featured_description='Changed facts'))),
+                'IDEMPOTENCY_CONFLICT')
+            row=await repo.workflow_status(facts_job,1)
+            facts_binding=revision_binding(row)
+            facts_lease=await repo.claim_stage(trial_binding=facts_binding)
+            assert facts_lease.prepared_input['today']['featured']['description']==facts_text
+            async def facts_resolve(binding,*,purpose,remaining):
+                source=await resolve(binding,purpose=purpose,remaining=remaining)
+                return replace(source,submission=dict(
+                    prepared=facts_lease.prepared_input,job=dict(facts=facts_text)))
+            facts_worker=assemble_worker(repo,adapter,facts_resolve,bridge,storage)
+            commit=await facts_worker.producer.brief(facts_lease,10)
+            assert requests[-1][1]['today']['featured']['description']==facts_text
+            await repo.finish_stage(facts_lease,commit)
+            image_lease=await repo.claim_stage(trial_binding=facts_binding)
+            saved=await repo.saved_result(image_lease,'brief')
+            assert saved.prepared_sha256==commit.result.prepared_sha256
+            assert saved.request_sha256==commit.result.request_sha256
+            assert saved.body==commit.result.body
+            await repo.hold_stage(image_lease,None)
+            await admin.execute("UPDATE ad_execution.attempts SET state='held' WHERE job_id=$1",facts_job)
+            print('PASS: approved facts persist in prepared input, registration idempotency, actual mock Brief payload and saved-body provenance',flush=True)
+
+            receipt_job=await job('receipt-rejected');await enqueue(receipt_job)
+            assert await worker.run_once()  # Brief
+            assert await worker.run_once()  # Image
+            assert await worker.run_once()  # SNS storage; Post claimable
+            before_objects=deepcopy(objects)
+            before_requests,before_tokens=len(requests),len(token_calls)
+            async def reject_receipt(*args):raise SNSReceiptRejected()
+            receipt_worker=assemble_worker(repo,adapter,resolve,
+                replace(bridge,sns_image=reject_receipt),storage,require_receipt=True)
+            assert await receipt_worker.run_once()
+            saved=await repo.workflow_status(receipt_job,1)
+            assert saved['state']=='held' and saved['stage']=='post' and saved['lease_token'] is None
+            assert saved['post_response'] is None and json.loads(saved['brief_response'])==BRIEF
+            assert objects==before_objects and (len(requests),len(token_calls))==(before_requests,before_tokens)
+            async with repo.transaction() as c:assert await repo._active(c)==0
+            assert await admin.fetchval('SELECT count(*) FROM ad_execution.llm_stage_results WHERE job_id=$1',receipt_job)==1
+            _,stored=await repo.status(receipt_job)
+            assert any(r['channel']=='sns' and r['state']=='stored' for r in stored)
+            assert (await reader.owner_status(owner.A,owner.STORE,receipt_job))['confirmed_result'] is None
+            next_after_receipt=await job('after-receipt-rejection');await enqueue(next_after_receipt)
+            assert await worker.run_once()
+            assert (await repo.workflow_status(next_after_receipt,1))['stage']=='image'
+            next_image=await repo.claim_stage()
+            assert next_image.binding.job_id==next_after_receipt
+            await repo.hold_stage(next_image,None)
+            print('PASS: typed SNS receipt rejection holds Post without HTTP, preserves Brief/SNS/R2, releases slot and admits next job',flush=True)
 
             lost=await job('lost-post');await enqueue(lost)
             assert await worker.run_once()  # Brief
