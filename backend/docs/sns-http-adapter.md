@@ -1,5 +1,9 @@
 # SNS HTTP 후보 어댑터
 
+후속 #121 추적 필드 소비는 [prepare 추적 안내](sns-prepare-trace.md)를 따른다.
+새 필드가 없는 기존 응답·해시 형식은 유지하며, 검증된 실패 추적만 기존 비공개 원장에
+추가한다. null은 false가 아니며 새 재시도·승인·게시 권한을 만들지 않는다.
+
 `app/services/sns_http.py`는 PR #76의 HTTP API를 소비하는 Backend 전용 후보다.
 기존 #73의 `PublicationService`에 publisher로 주입한다. import나 앱 시작 시
 연결되지 않으며 실제 Meta 게시·공유 환경 변경을 수행하지 않는다.

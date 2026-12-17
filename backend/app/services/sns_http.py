@@ -9,6 +9,7 @@ import httpx
 
 from app.services.llm_client import _NoCookies, _json
 from app.services.r2_reader import _private_request, _protect_http_logs
+from app.services.sns_prepare_trace import PrepareHTTPFailure, prepare_trace
 from app.services.sns_publication import (
     PUBLISH_CONFIGURATION_ERROR, PublicationError, PublishReceipt, RemotePublication, canonical, require,
 )
@@ -125,7 +126,7 @@ class SNSHTTPAdapter:
         self.ssl_context = ssl_context
         self.reserve_prepare_call = reserve_prepare_call
 
-    async def _call(self, path, payload=None, *, timeout=180, publish_claim=None):
+    async def _call(self, path, payload=None, *, timeout=180, publish_claim=None, prepare_lease=None):
         marker = _private_request.set(True)
         try:
             async with asyncio.timeout(timeout):
@@ -141,6 +142,11 @@ class SNSHTTPAdapter:
                                      'Accept': 'application/json', 'Accept-Encoding': 'identity'}) as response:
                         if response.status_code == 200:
                             return await sns_json_response(response, self.limit_bytes)
+                        if prepare_lease is not None and response.status_code in (400,401,409,422,424,500,503):
+                            error_body = await sns_json_response(response, self.limit_bytes)
+                            trace = prepare_trace(prepare_lease,payload,response.status_code,error_body)
+                            require(trace is not None,'SNS_HTTP_RESULT_UNKNOWN')
+                            raise PrepareHTTPFailure(trace)
                         require(publish_claim is not None and response.status_code in (400, 401, 409, 424, 503),
                                 'SNS_HTTP_RESULT_UNKNOWN')
                         error_body = await sns_json_response(response, self.limit_bytes)
@@ -212,7 +218,7 @@ class SNSHTTPAdapter:
                     'PREPARATION_REPLY_MISMATCH')
             require(await self.validate_request(lease, payload) is True,
                     'INVALID_PUBLICATION')
-            value = await self._call('/instagram/prepare', payload, timeout=1020)
+            value = await self._call('/instagram/prepare', payload, timeout=1020, prepare_lease=lease)
             require(value.get('request_id') == payload['request_id']
                     and value.get('prepare_call_id') == str(call_id),
                     'PREPARATION_REPLY_MISMATCH')
