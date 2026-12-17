@@ -1,0 +1,5 @@
+-r requirements.txt
+# Approved producer validator dependencies; isolated from API/RC2 installations.
+pydantic==2.14.4
+regex==2024.11.6
+Pillow==11.1.0
