@@ -150,27 +150,9 @@ class AutoInstagram:
         published=[]
         while waiting:
             limit=await self.owner._adapter().limit()
-            mode,count=publication_mode(limit['used'],limit['total'],len(waiting))
-            if mode=='wait':break
-            if mode=='single':
-                selected=[waiting.pop(0)];region=None
-            else:
-                regional=[];seen_stores=set()
-                for row,source in waiting:
-                    if (row['carousel_allowed'] and source.get('region_code')
-                            and source.get('region_name') and source.get('short_post')
-                            and (source['region_code'],row['store_id']) not in seen_stores):
-                        regional.append((source['region_code'],str(row['id'])))
-                        seen_stores.add((source['region_code'],row['store_id']))
-                _,groups=due_regions(now,regional)
-                if not groups:break
-                code,ids=groups[0]
-                chosen=set(ids)
-                selected=[entry for entry in waiting if str(entry[0]['id']) in chosen]
-                waiting=[entry for entry in waiting if str(entry[0]['id']) not in chosen]
-                region=selected[0][1]['region_name']
-                require(all(source['region_name']==region and source['region_code']==code
-                    for _,source in selected),'INPUT_CHANGED')
+            mode,_=publication_mode(limit['used'],limit['total'],len(waiting))
+            if mode!='single':break  # Regional carousel activation follows its API compatibility check.
+            selected=[waiting.pop(0)];region=None
             try:
                 result=await self._post(selected,region=region,window=window)
                 published.append(result)

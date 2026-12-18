@@ -41,7 +41,7 @@ class BatchPolicyTests(unittest.TestCase):
 
 
 class AutoPublishingCycleTests(unittest.IsolatedAsyncioTestCase):
-    async def test_single_to_region_carousel_at_eighty_percent(self):
+    async def test_single_stops_at_eighty_percent_until_carousel_is_activated(self):
         calls=[]
         async def verify(*_):return None
         class Adapter:
@@ -62,7 +62,7 @@ class AutoPublishingCycleTests(unittest.IsolatedAsyncioTestCase):
         publisher._waiting=waiting
         publisher._post=post
         await publisher.run_once(datetime(2026,12,18,9,7,tzinfo=timezone.utc))
-        self.assertEqual(calls,[(1,None),(2,'서울')])
+        self.assertEqual(calls,[(1,None)])
 
     async def test_after_threshold_different_regions_do_not_post(self):
         async def verify(*_):return None
