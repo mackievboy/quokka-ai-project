@@ -48,6 +48,11 @@ ORDER BY j.id
 LIMIT $1
 """
 
+SCOPED_ACCEPTED_JOBS_SQL = UNREGISTERED_ACCEPTED_JOBS_SQL.replace(
+    'ORDER BY j.id',
+    'AND j.store_id = $3 AND ($4::uuid IS NULL OR j.id = $4)\nORDER BY j.id',
+)
+
 SOURCE_READINESS_SQL = """
 SELECT a.id, a.store_id, a.object_key, a.content_type, a.byte_length,
        a.sha256, a.stored_at, a.revoked_at, a.state
@@ -85,6 +90,8 @@ class SQLAdmissionSourceProvider:
         source_reader: JobSourceReader,
         *,
         scan_multiplier: int = 5,
+        store_id: UUID | None = None,
+        job_id: UUID | None = None,
     ):
         if type(executor_repository) is not V6ExecutionRepository:
             raise ValueError('V6ExecutionRepository is required.')
@@ -93,19 +100,30 @@ class SQLAdmissionSourceProvider:
         if executor_repository.pool is source_reader.database.pool:
             raise ValueError('Executor and source-reader pools must remain strictly separate.')
         positive(scan_multiplier, 20)
+        if ((store_id is not None and not isinstance(store_id, UUID))
+                or (job_id is not None and not isinstance(job_id, UUID))
+                or (job_id is not None and store_id is None)):
+            raise ValueError('Admission scope requires a store and optional job UUID.')
         self.executor_repository = executor_repository
         self.source_reader = source_reader
         self.scan_multiplier = scan_multiplier
         self._scan_after = None
+        self.store_id, self.job_id = store_id, job_id
+
+    async def _fetch_candidates(self, connection, limit, after):
+        if self.store_id is not None:
+            return await connection.fetch(
+                SCOPED_ACCEPTED_JOBS_SQL, limit, after, self.store_id, self.job_id)
+        return await connection.fetch(UNREGISTERED_ACCEPTED_JOBS_SQL, limit, after)
 
     async def claim_accepted_batch(self, worker_id: str, limit: int) -> tuple[AdmissionClaim, ...]:
         positive(limit, 100)
         scan_limit = min(limit * self.scan_multiplier, 100)
         async with self.executor_repository.transaction() as connection:
-            rows = await connection.fetch(UNREGISTERED_ACCEPTED_JOBS_SQL, scan_limit, self._scan_after)
+            rows = await self._fetch_candidates(connection, scan_limit, self._scan_after)
             if not rows and self._scan_after is not None:
                 self._scan_after = None
-                rows = await connection.fetch(UNREGISTERED_ACCEPTED_JOBS_SQL, scan_limit, None)
+                rows = await self._fetch_candidates(connection, scan_limit, None)
         if not rows:
             self._scan_after = None
             return ()
@@ -119,6 +137,9 @@ class SQLAdmissionSourceProvider:
             # This cursor is fairness state, never an exclusive lease.
             self._scan_after = job_id
             store_id = _stdlib_uuid(row['store_id'])
+            if ((self.store_id is not None and store_id != self.store_id)
+                    or (self.job_id is not None and job_id != self.job_id)):
+                raise ExecutionError('ADMISSION_SCOPE_MISMATCH')
             try:
                 completed = await self.source_reader.resolve_job_source(store_id, job_id)
             except OwnerError as error:

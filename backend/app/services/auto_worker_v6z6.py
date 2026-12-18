@@ -371,6 +371,13 @@ class V6PermittedBoundWorkerFactory:
         current_reader = self.current_input_factory(binding, permit)
         saved_brief = self.saved_brief_factory(binding, permit)
 
+        async def permitted_credentials(target, purpose, remaining):
+            access = await self.image_credentials(target, purpose, remaining)
+            if (target != binding or not permit.is_authorized(
+                    datetime.now(timezone.utc), require_submission=purpose == 'submit')):
+                raise ExecutionError('BINDING_PERMIT_REQUIRED')
+            return access
+
         if self.worker_assembler is not None:
             worker = await self.worker_assembler(
                 scoped_repo, route, permit, source_reader, current_reader, saved_brief
@@ -382,7 +389,7 @@ class V6PermittedBoundWorkerFactory:
                 self.llm_credentials,
                 self.image_http,
                 route,
-                self.image_credentials,
+                permitted_credentials,
                 source_reader,
                 current_reader,
                 self.business_projection,
@@ -475,9 +482,15 @@ class ScopedNativeWorker:
         self.native.approval()
         await self.verify_source(binding)
         now = datetime.now(timezone.utc)
-        if not permit.is_authorized(now) or not await self.gate.allow_execution(now):
+        if not permit.is_authorized(now, require_submission=False) or not await self.gate.allow_execution(now):
             raise ExecutionError('BINDING_PERMIT_REQUIRED')
-        yield BoundExecutionUnit(binding, self.native.worker, binding, permit.binding)
+        previous = self.native._image_operation_guard
+        self.native._image_operation_guard = lambda purpose: permit.is_authorized(
+            datetime.now(timezone.utc), require_submission=purpose == 'submit')
+        try:
+            yield BoundExecutionUnit(binding, self.native.worker, binding, permit.binding)
+        finally:
+            self.native._image_operation_guard = previous
 
 
 _AUTO_PROFILE_FIELDS = {
