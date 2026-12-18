@@ -3,6 +3,7 @@ import type { NavigatorScreenParams } from '@react-navigation/native'
 export type CustomerTabParamList = {
   CustomerHome: undefined
   CustomerMap: undefined
+  CustomerSearchTab: undefined
   CustomerFavorites: undefined
   CustomerProfile: undefined
 }
@@ -19,13 +20,13 @@ export type RootStackParamList = {
   Splash: undefined
   Onboarding: undefined
   CustomerTabs: NavigatorScreenParams<CustomerTabParamList> | undefined
-  CustomerSearch: { initialCategory?: string } | undefined
+  CustomerSearch: { initialCategory?: string; initialQuery?: string } | undefined
   PublicReadPreview: undefined
   TruckDetail: { truckId: string }
   CustomerInfo: { page: 'notifications' | 'notification-settings' | 'guide' | 'support' | 'app-info' | 'privacy' | 'terms' }
   AccountSettings: undefined
   PublicLanding: { truckId?: string; adId?: string; invalid?: boolean } | undefined
-  OwnerLogin: { intent?: 'profile' | 'owner-application' } | undefined
+  OwnerLogin: { intent?: 'profile' | 'owner-application' | 'rc2-review' } | undefined
   OwnerRegistration: undefined
   OwnerApplicationStatus: undefined
   OwnerTabs: NavigatorScreenParams<OwnerTabParamList> | undefined
@@ -33,11 +34,27 @@ export type RootStackParamList = {
   OwnerAdCreator: undefined
   OwnerAdReview: { draft: import('../hooks/useAppState').AdvertisementDraft }
   OwnerAdGenerating: { draft: import('../hooks/useAppState').AdvertisementDraft; attempt?: number }
-  OwnerAdResult: { draft: import('../hooks/useAppState').AdvertisementDraft; failed?: boolean }
+  BackendAdReview: { backendSelection: BackendAdSelection }
+  BackendAdJob: { backendSelection: BackendAdSelection }
+  OwnerAdResult: { draft: import('../hooks/useAppState').AdvertisementDraft; failed?: boolean; existingAdId?: string }
+  OwnerArchiveReview: undefined
+  OwnerRc2ResultReview: undefined
   OwnerAdDetail: { adId: string }
   OwnerProfileSettings: undefined
   UIStateGallery: undefined
+  TrukuGallery: undefined
+  TrukuHomeConcept: undefined
+  ChristmasAssetGallery: undefined
   AdminDashboard: undefined
   AdminApplications: undefined
   AdminApplicationDetail: { applicationId: string }
+  AdminAdReviews: undefined
+  AdminAdReviewDetail: { reviewId: string }
+}
+
+export interface BackendAdSelection {
+  storeId: string
+  storeName: string
+  input: import('../api/ownerAdJobs').OwnerAdJobCreateInput
+  key: string
 }

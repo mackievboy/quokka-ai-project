@@ -28,7 +28,7 @@ export function SectionTitle({ action, onAction, subtitle, title }: SectionTitle
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: spacing.md },
   copy: { flex: 1 },
-  title: { color: colors.brown, fontSize: 18, fontWeight: '900' },
+  title: { color: colors.brown, fontSize: 20, fontWeight: '900', letterSpacing: -0.55 },
   subtitle: { color: colors.brownSoft, fontSize: 12, marginTop: 3 },
   action: { color: colors.orange, fontSize: 13, fontWeight: '800' },
 })

@@ -11,11 +11,11 @@ export function Brand({ compact, inverse }: BrandProps) {
   return (
     <View style={styles.row}>
       <View style={[styles.mark, inverse && styles.inverseMark]}>
-        <Image source={require('../assets/quokka-foodtruck-hero.png')} style={styles.image} />
+        <Image source={require('../assets/brand/trucksekwon-logo.png')} style={styles.image} />
       </View>
       <View>
-        <Text style={[styles.name, inverse && styles.inverseText, compact && styles.compactName]}>Quokka</Text>
-        {!compact ? <Text style={[styles.subname, inverse && styles.inverseText]}>Foodtruck</Text> : null}
+        <Text style={[styles.name, inverse && styles.inverseText, compact && styles.compactName]}>트럭세권</Text>
+        {!compact ? <Text style={[styles.subname, inverse && styles.inverseText]}>TRUCKSEKWON</Text> : null}
       </View>
     </View>
   )

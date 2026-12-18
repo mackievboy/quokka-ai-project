@@ -237,9 +237,24 @@ const hashMenuMockOutput = createMockEditableAdOutput('#팥#붕어빵')
 assert.equal(hashMenuMockOutput.instagramCaption.includes('#'), false)
 assert.deepEqual(validateEditableAdOutput(hashMenuMockOutput), [])
 
+// QA: 메뉴 이름 반영, 긴 이름/결합 문자에서도 저장 검증 유지.
+const hotteokMock = createMockEditableAdOutput('호떡')
+assert.equal(hotteokMock.title, '호떡')
+assert.match(hotteokMock.promoCopy, /호떡/)
+for (const menu of ['가'.repeat(12), '가'.repeat(20), combiningGrapheme(10).repeat(20), '#팥#붕어빵']) {
+  assert.deepEqual(validateEditableAdOutput(createMockEditableAdOutput(menu)), [])
+}
+const creatorSource = fs.readFileSync(path.resolve(__dirname, '../src/pages/owner/AdCreatorScreen.tsx'), 'utf8')
+assert.doesNotMatch(creatorSource, /const menus =|setSelectedMenu|chooseMenu/)
+assert.match(creatorSource, /const \[name, setName\] = useState\(''\)/)
+assert.match(creatorSource, /const \[price, setPrice\] = useState\(''\)/)
+assert.match(creatorSource, /const \[description, setDescription\] = useState\(''\)/)
+assert.match(creatorSource, /version !== photoSelectionVersion.current/)
+
 // 결과 화면은 검증 실패 시 저장을 즉시 중단하고, 검증한 배열을 그대로 저장합니다.
 const resultScreenSource = fs.readFileSync(path.resolve(__dirname, '../src/pages/owner/AdResultScreen.tsx'), 'utf8')
-assert.match(resultScreenSource, /if \(outputIssues\.length\) return/)
+assert.match(resultScreenSource, /if \(outputIssues\.length(?: \|\| saveLockRef\.current)?\) return/)
+assert.match(resultScreenSource, /saveLockRef\.current = true/)
 assert.match(resultScreenSource, /hashtags: parsedHashtags/)
 assert.match(resultScreenSource, /disabled=\{saveState === 'saving' \|\| outputIssues\.length > 0\}/)
 

@@ -1,0 +1,41 @@
+import type { ImageSourcePropType } from 'react-native'
+
+export const christmasFood = {
+  bungeoppang: require('./approved-pack/food/bungeoppang.webp') as ImageSourcePropType,
+  takoyaki: require('./approved-pack/food/takoyaki.webp') as ImageSourcePropType,
+  tteokbokki: require('./approved-pack/food/tteokbokki.webp') as ImageSourcePropType,
+  fishcake: require('./approved-pack/food/fishcake.webp') as ImageSourcePropType,
+  roasted_sweet_potato: require('./approved-pack/food/roasted_sweet_potato.webp') as ImageSourcePropType,
+  corn: require('./approved-pack/food/corn.webp') as ImageSourcePropType,
+  churros: require('./approved-pack/food/churros.webp') as ImageSourcePropType,
+  latte: require('./approved-pack/food/latte.webp') as ImageSourcePropType,
+  hot_cocoa: require('./approved-pack/food/hot_cocoa.webp') as ImageSourcePropType,
+  roasted_chestnuts: require('./approved-pack/food/roasted_chestnuts.webp') as ImageSourcePropType,
+  mulled_wine: require('./approved-pack/food/mulled_wine.webp') as ImageSourcePropType,
+  hotteok: require('./approved-pack/food/hotteok.webp') as ImageSourcePropType,
+  sausage_skewer: require('./approved-pack/food/sausage_skewer.webp') as ImageSourcePropType,
+  hoppang: require('./approved-pack/food/hoppang.webp') as ImageSourcePropType,
+  gyeranppang: require('./approved-pack/food/gyeranppang.webp') as ImageSourcePropType,
+  gukhwappang: require('./approved-pack/food/gukhwappang.webp') as ImageSourcePropType,
+  ten_won_bread: require('./approved-pack/food/ten_won_bread.webp') as ImageSourcePropType,
+} as const
+
+export const christmasFoodGallery = [
+  { key: 'bungeoppang', label: '붕어빵', source: christmasFood.bungeoppang },
+  { key: 'takoyaki', label: '타코야키', source: christmasFood.takoyaki },
+  { key: 'tteokbokki', label: '떡볶이', source: christmasFood.tteokbokki },
+  { key: 'fishcake', label: '어묵', source: christmasFood.fishcake },
+  { key: 'roasted_sweet_potato', label: '군고구마', source: christmasFood.roasted_sweet_potato },
+  { key: 'corn', label: '군옥수수', source: christmasFood.corn },
+  { key: 'churros', label: '츄러스', source: christmasFood.churros },
+  { key: 'latte', label: '카페라테', source: christmasFood.latte },
+  { key: 'hot_cocoa', label: '핫코코아', source: christmasFood.hot_cocoa },
+  { key: 'roasted_chestnuts', label: '군밤', source: christmasFood.roasted_chestnuts },
+  { key: 'mulled_wine', label: '뱅쇼', source: christmasFood.mulled_wine },
+  { key: 'hotteok', label: '호떡', source: christmasFood.hotteok },
+  { key: 'sausage_skewer', label: '소시지 꼬치', source: christmasFood.sausage_skewer },
+  { key: 'hoppang', label: '호빵', source: christmasFood.hoppang },
+  { key: 'gyeranppang', label: '계란빵', source: christmasFood.gyeranppang },
+  { key: 'gukhwappang', label: '국화빵', source: christmasFood.gukhwappang },
+  { key: 'ten_won_bread', label: '십원빵', source: christmasFood.ten_won_bread },
+] as const

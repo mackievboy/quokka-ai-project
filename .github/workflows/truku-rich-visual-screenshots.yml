@@ -1,0 +1,58 @@
+name: Approved archive visual fidelity screenshots
+
+on:
+  push:
+    branches:
+      - design/approved-archive-restore-20261209
+
+permissions:
+  contents: read
+
+jobs:
+  visual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Typecheck isolated actual-screen harness
+        run: npm run typecheck
+      - name: Install Expo Web and Chromium only in screenshot runner
+        run: |
+          npx expo install react-dom react-native-web @expo/metro-runtime --npm
+          npm install --no-save --package-lock=false playwright@1.58.0
+          npx playwright install --with-deps chromium
+      - name: Activate screenshot entry only inside CI
+        run: |
+          printf "import { registerRootComponent } from 'expo'\n\nimport App from './src/dev/FullPremiumVisualApp'\n\nregisterRootComponent(App)\n" > index.ts
+      - name: Start isolated Expo Web
+        run: |
+          CI=1 EXPO_OFFLINE=1 npx expo start --web --port 19006 > /tmp/full-premium-expo.log 2>&1 &
+          for i in $(seq 1 100); do
+            if curl --fail --silent http://127.0.0.1:19006/ >/dev/null; then exit 0; fi
+            sleep 2
+          done
+          cat /tmp/full-premium-expo.log
+          exit 1
+      - name: Capture real screens and holiday toggle
+        run: node scripts/full-premium-visual-check.cjs
+      - name: Save Expo Web log
+        if: always()
+        run: |
+          mkdir -p artifacts
+          cp /tmp/full-premium-expo.log artifacts/expo.log 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: approved-archive-real-screens
+          path: frontend/artifacts/
+          if-no-files-found: warn

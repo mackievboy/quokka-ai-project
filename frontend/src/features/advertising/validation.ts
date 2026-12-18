@@ -2,6 +2,7 @@ import emojiRegex from 'emoji-regex'
 import Graphemer from 'graphemer'
 
 export const LLM_AD_LIMITS = {
+  storeIntro: 50,
   menuName: 20,
   menuDescription: 100,
   mood: 20,

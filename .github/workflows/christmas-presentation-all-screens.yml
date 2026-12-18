@@ -1,0 +1,57 @@
+name: Christmas presentation whole-app screenshots
+on:
+  push:
+    branches:
+      - design/christmas-presentation-complete-20261209
+  workflow_dispatch:
+
+permissions:
+  contents: read
+jobs:
+  christmas-visual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Check app types
+        run: npm run typecheck
+      - name: Install isolated Expo Web and Playwright
+        run: |
+          npx expo install react-dom react-native-web @expo/metro-runtime --npm
+          npm install --no-save --package-lock=false playwright@1.58.0
+          npx playwright install --with-deps chromium
+      - name: Use development screenshot app only in CI
+        run: |
+          printf "import { registerRootComponent } from 'expo'\nimport App from './src/dev/ChristmasAllScreensVisualApp'\nregisterRootComponent(App)\n" > index.ts
+      - name: Start Expo Web
+        run: |
+          CI=1 EXPO_OFFLINE=1 npx expo start --web --port 19006 > /tmp/christmas-expo.log 2>&1 &
+          for i in $(seq 1 100); do
+            if curl -fsS http://127.0.0.1:19006/ >/dev/null; then exit 0; fi
+            sleep 2
+          done
+          cat /tmp/christmas-expo.log
+          exit 1
+      - name: Capture all screens and statuses
+        run: node scripts/christmas-all-screens-capture.cjs
+      - name: Save browser log
+        if: always()
+        run: |
+          mkdir -p artifacts
+          cp /tmp/christmas-expo.log artifacts/expo.log 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: christmas-presentation-all-screens
+          path: frontend/artifacts/
+          if-no-files-found: warn

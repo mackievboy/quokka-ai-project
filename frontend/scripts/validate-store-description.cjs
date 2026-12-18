@@ -1,0 +1,17 @@
+const assert = require('node:assert/strict')
+const { countStoreDescriptionCharacters, normalizeStoreDescription, STORE_DESCRIPTION_MAX_LENGTH, truncateStoreDescription, validateStoreDescription } = require('../src/features/ownerApplication/storeDescription.ts')
+
+assert.equal(normalizeStoreDescription(''), '')
+assert.equal(normalizeStoreDescription('   \n\t  '), '')
+assert.equal(countStoreDescriptionCharacters(''), 0)
+assert.equal(countStoreDescriptionCharacters('가'.repeat(50)), 50)
+assert.equal(validateStoreDescription('가'.repeat(50)), null)
+assert.equal(countStoreDescriptionCharacters('가'.repeat(51)), 51)
+assert.equal(validateStoreDescription('가'.repeat(51)), `가게 한 줄 소개는 최대 ${STORE_DESCRIPTION_MAX_LENGTH}자입니다.`)
+assert.equal(countStoreDescriptionCharacters('맛있는 푸드트럭 😊'), 10)
+assert.equal(validateStoreDescription('맛있는 푸드트럭 😊'), null)
+assert.equal(countStoreDescriptionCharacters(truncateStoreDescription('😊'.repeat(51))), 50)
+assert.equal(countStoreDescriptionCharacters(' '.repeat(50)), 0)
+assert.equal(validateStoreDescription(' '.repeat(51)), null)
+
+console.log('store description validation: passed')

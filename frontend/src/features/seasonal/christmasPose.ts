@@ -1,0 +1,50 @@
+import type { ChristmasPose } from '../../assets/truku/approvedChristmas'
+
+// Presentation only. Never infer actual operation success or authorization from a pose.
+export function resolveChristmasStatusPose(tone: string, title: string): ChristmasPose {
+  if (/503|점검|서비스를 이용할 수 없|서비스 이용 불가/.test(title)) return 'service-unavailable'
+  if (/404|페이지를 찾|푸드트럭을 찾을 수 없|매장을 찾을 수 없|존재하지 않/.test(title)) return 'not-found'
+  if (/네트워크|인터넷|서버 연결/.test(title)) return 'network'
+  if (/시간.*초과|응답.*지연/.test(title)) return 'loading'
+  if (/권한|로그인이 필요|접근 제한/.test(title) || tone === 'locked') return 'locked'
+  if (/저장.*(못|실패)|저장 오류/.test(title)) return 'save-error'
+  if (/반려|거절|보류/.test(title)) return 'rejected'
+  if (/심사 중|승인 대기|검토 중|심사 대기/.test(title)) return 'pending'
+  if (tone === 'error') return 'form-error'
+  if (/검색 결과|검색.*없/.test(title)) return 'no-results'
+  if (/찜|즐겨찾기/.test(title)) return 'favorite'
+  if (/주변|위치|지도/.test(title)) return 'map'
+  if (/메뉴/.test(title)) return 'menu'
+  if (/저장했습니다|저장 완료/.test(title)) return 'form-success'
+  if (/승인|인증 완료/.test(title) && tone === 'success') return 'verify'
+  if (tone === 'success') return 'success'
+  if (tone === 'loading' || /저장하고|처리 중|불러오|생성 중/.test(title)) return 'loading'
+  if (tone === 'empty') return 'question'
+  return 'question'
+}
+
+export function resolveChristmasScreenPose(title = '', eyebrow = ''): ChristmasPose {
+  const copy = title + ' ' + eyebrow
+  const admin = /관리자|ADMIN/i.test(copy)
+  if (/반려|거절/.test(copy)) return admin ? 'admin-reject' : 'rejected'
+  if (/승인 완료/.test(copy)) return admin ? 'admin-approve' : 'success'
+  if (/심사 대기|승인 대기|신청 현황|심사 중/.test(copy)) return 'pending'
+  if (/광고 심사|신청 상세/.test(copy) && admin) return 'admin-approve'
+  if (admin) return 'admin'
+  if (/사업자|점주 등록|인증|등록 신청/.test(copy)) return 'identity'
+  if (/메뉴 관리/.test(copy)) return 'menu'
+  if (/메뉴|음식/.test(copy)) return 'cooking'
+  if (/광고 생성|사진|이미지/.test(copy)) return 'camera'
+  if (/광고/.test(copy)) return 'announcement'
+  if (/매장|푸드트럭/.test(copy)) return 'truck'
+  if (/일정|예약/.test(copy)) return 'pending'
+  if (/알림/.test(copy)) return 'notification'
+  if (/설정|운영 관리/.test(copy)) return 'maintenance'
+  if (/찜/.test(copy)) return 'favorite'
+  if (/검색/.test(copy)) return 'search'
+  if (/지도|위치/.test(copy)) return 'location'
+  if (/가이드|안내|상태 UI/.test(copy)) return 'question'
+  if (/대시보드|홈/.test(copy)) return 'cheer'
+  if (/계정|프로필|내 정보/.test(copy)) return 'thumbs-up'
+  return 'star'
+}
