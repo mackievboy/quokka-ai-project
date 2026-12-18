@@ -625,46 +625,186 @@ function collectFiles(dir, exts) {
   return results
 }
 
-function runSeparationAndInstagramResidualChecks() {
-  // 1. Excluded Instagram files must NOT exist in RC worktree
-  const forbiddenFiles = [
-    'src/components/owner/OwnerInstagramPublishSection.tsx',
-    'src/api/ownerSnsPublish.ts',
-    'scripts/validate-pr114-pr115-integration.mjs',
-    'scripts/validate-instagram-publish-prep.mjs',
-    'src/components/owner/InstagramPublishApprovalPreviewCard.tsx',
-    'src/features/ownerApi/instagramPublishState.ts',
+function resolveRcValidationProfile() {
+  const cliArg = process.argv.find(arg => arg.startsWith('--profile=') || arg.startsWith('--mode='))
+  const explicit = (cliArg ? cliArg.split('=')[1] : process.env.PR115_RC_PROFILE)?.trim()
+  if (explicit) {
+    if (explicit !== 'no-ig' && explicit !== 'integrated-ig') {
+      throw new Error(`Unsupported PR #115 RC validation profile: ${explicit} (expected "no-ig" or "integrated-ig")`)
+    }
+    return explicit
+  }
+  return fs.existsSync(path.join(rootDir, 'src/api/ownerInstagram.ts')) ? 'integrated-ig' : 'no-ig'
+}
+
+const LEGACY_PR114_FORBIDDEN_FILES = [
+  'src/components/owner/OwnerInstagramPublishSection.tsx',
+  'src/api/ownerSnsPublish.ts',
+  'scripts/validate-pr114-pr115-integration.mjs',
+  'scripts/validate-instagram-publish-prep.mjs',
+  'src/components/owner/InstagramPublishApprovalPreviewCard.tsx',
+  'src/features/ownerApi/instagramPublishState.ts',
+]
+
+const LEGACY_PR114_FORBIDDEN_PATTERNS = [
+  /OwnerInstagramPublishSection/,
+  /ownerSnsPublish/,
+  /InstagramPublishApprovalPreviewCard/,
+  /instagramPublishState/,
+  /\/sns\/(?:publish|instagram)/,
+]
+
+const INSTAGRAM_API_PATTERNS = [
+  /\/instagram(?:\/prepare|\/approve|\/reconcile)?['"`]/,
+  /prepareOwnerInstagram|approveOwnerInstagram|getOwnerInstagramStatus/,
+]
+
+const INTEGRATED_IG_ALLOWED_FILES = new Set([
+  'src/api/ownerInstagram.ts',
+  'src/pages/owner/BackendAdFlowScreens.tsx',
+  'scripts/validate-owner-instagram.mjs',
+  'scripts/validate-ad-result-lifecycle.mjs',
+  'scripts/validate-general-ad-result-security.mjs',
+])
+
+function runNoIgRcInstagramBlockChecks(scanFiles, selfPath) {
+  // No-IG RC contract: block ALL Instagram files (legacy PR #114 + official ownerInstagram) and references
+  const noIgForbiddenFiles = [
+    ...LEGACY_PR114_FORBIDDEN_FILES,
+    'src/api/ownerInstagram.ts',
+    'scripts/validate-owner-instagram.mjs',
   ]
-  for (const rel of forbiddenFiles) {
-    assert.equal(fs.existsSync(path.join(rootDir, rel)), false, `Excluded Instagram file must not exist: ${rel}`)
+  for (const rel of noIgForbiddenFiles) {
+    assert.equal(fs.existsSync(path.join(rootDir, rel)), false, `[no-ig RC] Excluded Instagram file must not exist: ${rel}`)
   }
 
-  // 2. Scan all frontend source & scripts for forbidden Instagram imports/APIs/endpoints
+  const allForbiddenPatterns = [...LEGACY_PR114_FORBIDDEN_PATTERNS, ...INSTAGRAM_API_PATTERNS]
+  for (const file of scanFiles) {
+    if (path.resolve(file) === path.resolve(selfPath)) continue
+    const content = fs.readFileSync(file, 'utf8')
+    for (const pat of allForbiddenPatterns) {
+      assert.equal(pat.test(content), false, `[no-ig RC] Forbidden Instagram reference (${pat}) found in ${path.relative(rootDir, file)}`)
+    }
+  }
+}
+
+async function runIntegratedIgRcContractChecks(scanFiles, selfPath, read) {
+  // 1. Legacy PR #114 split artifacts remain strictly forbidden even in integrated-ig RC
+  for (const rel of LEGACY_PR114_FORBIDDEN_FILES) {
+    assert.equal(fs.existsSync(path.join(rootDir, rel)), false, `[integrated-ig RC] Legacy PR #114 file must not exist: ${rel}`)
+  }
+
+  // 2. Strict module containment: legacy patterns forbidden everywhere; official IG APIs only in allowlisted files
+  for (const file of scanFiles) {
+    if (path.resolve(file) === path.resolve(selfPath)) continue
+    const rel = path.relative(rootDir, file).split(path.sep).join('/')
+    const content = fs.readFileSync(file, 'utf8')
+    for (const pat of LEGACY_PR114_FORBIDDEN_PATTERNS) {
+      assert.equal(pat.test(content), false, `[integrated-ig RC] Forbidden legacy PR #114 reference (${pat}) found in ${rel}`)
+    }
+    if (!INTEGRATED_IG_ALLOWED_FILES.has(rel)) {
+      for (const pat of INSTAGRAM_API_PATTERNS) {
+        assert.equal(pat.test(content), false, `[integrated-ig RC] Unallowlisted Instagram API reference (${pat}) found in ${rel}`)
+      }
+    }
+  }
+
+  // 3. Static contract checks on official Instagram API & UI approval/safety boundaries
+  const ownerIgApi = read('src/api/ownerInstagram.ts')
+  const backendAdFlow = read('src/pages/owner/BackendAdFlowScreens.tsx')
+  assert.ok(ownerIgApi.includes("'If-Match': ifMatch"), '[integrated-ig RC] approveOwnerInstagramPublish must send If-Match header')
+  assert.ok(ownerIgApi.includes('Authorization: `Bearer ${accessToken}`'), '[integrated-ig RC] publish-asset image source must send Bearer Authorization')
+  assert.ok(ownerIgApi.includes("'Cache-Control': 'no-store'"), '[integrated-ig RC] publish-asset image source must enforce Cache-Control: no-store')
+  assert.ok(ownerIgApi.includes('isValidInstagramPlanHash'), '[integrated-ig RC] plan_hash validation must remain active')
+  assert.ok(ownerIgApi.includes('blocksRetry'), '[integrated-ig RC] uncertain approve outcome must block duplicate retry')
+
+  assert.ok(backendAdFlow.includes('visible={igConfirmApproveOpen && canApproveIg}'), '[integrated-ig RC] Instagram approve must require explicit ConfirmModal approval')
+  assert.ok(backendAdFlow.includes('isValidInstagramPlanHash(igStatus.planHash)'), '[integrated-ig RC] UI must validate plan_hash before enabling approve')
+  assert.ok(backendAdFlow.includes('!lifecycle.blocksDuplicateExecution'), '[integrated-ig RC] UI must honor duplicate-execution block')
+  assert.ok(backendAdFlow.includes('igBlockedByUncertainOutcome'), '[integrated-ig RC] UI must block re-approve after uncertain publish outcome')
+  assert.ok(backendAdFlow.includes("igStatus?.state !== 'published'"), '[integrated-ig RC] UI must prevent duplicate publish once published')
+  assert.ok(backendAdFlow.includes('clearInstagramState()'), '[integrated-ig RC] 401/session revocation must clear Instagram state')
+
+  // 4. Runtime contract checks: If-Match validation, auth header enforcement, and duplicate-publish safety
+  const igMod = await import('../src/api/ownerInstagram.ts')
+  const validPlanHash = 'a'.repeat(64)
+  assert.equal(igMod.isValidInstagramPlanHash(validPlanHash), true)
+  assert.equal(igMod.isValidInstagramPlanHash('short'), false)
+  assert.equal(igMod.isValidInstagramPlanHash('A'.repeat(64)), false)
+  assert.throws(() => igMod.formatInstagramIfMatchHeader('bad-hash'))
+  assert.equal(igMod.formatInstagramIfMatchHeader(validPlanHash), `"${validPlanHash}"`)
+
+  let approveNetworkCalled = false
+  await assert.rejects(
+    igMod.approveOwnerInstagramPublish(STORE_ID, JOB_ID, 'invalid-hash', TOKEN, async () => {
+      approveNetworkCalled = true
+      throw new Error('must not call network with invalid plan_hash')
+    }),
+  )
+  assert.equal(approveNetworkCalled, false, '[integrated-ig RC] invalid plan_hash must fail before network')
+
+  let capturedApproveHeaders = null
+  const approved = await igMod.approveOwnerInstagramPublish(
+    STORE_ID,
+    JOB_ID,
+    validPlanHash,
+    TOKEN,
+    async (reqPath, opts) => {
+      assert.equal(reqPath, `/owner/stores/${STORE_ID}/ad-jobs/${JOB_ID}/instagram/approve`)
+      assert.equal(opts.method, 'POST')
+      assert.equal(opts.accessToken, TOKEN)
+      capturedApproveHeaders = opts.headers
+      return {
+        status: 200,
+        data: {
+          state: 'published',
+          caption: '오늘 서울광장에서 따뜻한 빈대떡으로 만나요!',
+          revision: 1,
+          plan_hash: validPlanHash,
+          image_sha256: IMAGE_SHA,
+          media_id: 'ig_media_001',
+        },
+      }
+    },
+  )
+  assert.equal(capturedApproveHeaders?.['If-Match'], `"${validPlanHash}"`)
+  assert.equal(approved.state, 'published')
+
+  const savedEnv = { ...process.env }
+  try {
+    process.env.EXPO_PUBLIC_API_BASE_URL = GATEWAY
+    const imgSrc = igMod.ownerInstagramPublishAssetImageSource(STORE_ID, JOB_ID, TOKEN)
+    assert.equal(imgSrc.headers.Authorization, `Bearer ${TOKEN}`)
+    assert.equal(imgSrc.headers['Cache-Control'], 'no-store')
+    assert.throws(() => igMod.ownerInstagramPublishAssetImageSource(STORE_ID, JOB_ID, ''), { kind: 'configuration' })
+    process.env.EXPO_PUBLIC_API_BASE_URL = 'http://insecure.example.invalid'
+    assert.throws(() => igMod.ownerInstagramPublishAssetImageSource(STORE_ID, JOB_ID, TOKEN), { kind: 'configuration' })
+  } finally {
+    process.env = savedEnv
+  }
+
+  const uncertainApproveErr = igMod.classifyOwnerInstagramError(new ApiClientError('timeout', 'timeout'), 'approve')
+  assert.equal(uncertainApproveErr.blocksRetry, true, '[integrated-ig RC] approve timeout must block automatic/manual re-approve')
+  assert.equal(igMod.toOwnerPublishContractState(null, uncertainApproveErr), 'unknown')
+}
+
+async function runSeparationAndInstagramResidualChecks() {
+  const profile = resolveRcValidationProfile()
   const scanFiles = [
     path.join(rootDir, 'App.tsx'),
     ...collectFiles(path.join(rootDir, 'src'), ['.ts', '.tsx']),
     ...collectFiles(path.join(rootDir, 'scripts'), ['.js', '.cjs', '.mjs']),
   ]
   const selfPath = fileURLToPath(import.meta.url)
-  const forbiddenPatterns = [
-    /OwnerInstagramPublishSection/,
-    /ownerSnsPublish/,
-    /InstagramPublishApprovalPreviewCard/,
-    /instagramPublishState/,
-    /\/instagram(?:\/prepare|\/approve|\/reconcile)?['"`]/,
-    /\/sns\/(?:publish|instagram)/,
-    /prepareOwnerInstagram|approveOwnerInstagram|getOwnerInstagramStatus/,
-  ]
-  for (const file of scanFiles) {
-    if (path.resolve(file) === path.resolve(selfPath)) continue
-    const content = fs.readFileSync(file, 'utf8')
-    for (const pat of forbiddenPatterns) {
-      assert.equal(pat.test(content), false, `Forbidden PR #114 Instagram reference (${pat}) found in ${path.relative(rootDir, file)}`)
-    }
+  const read = rel => fs.readFileSync(path.join(rootDir, rel), 'utf8')
+
+  if (profile === 'no-ig') {
+    runNoIgRcInstagramBlockChecks(scanFiles, selfPath)
+  } else {
+    await runIntegratedIgRcContractChecks(scanFiles, selfPath, read)
   }
 
-  // 3. Safe placeholder & PR #115 boundaries
-  const read = rel => fs.readFileSync(path.join(rootDir, rel), 'utf8')
+  // 3. Common PR #115 boundaries & profile-specific Instagram UI contract
   const appTsx = read('App.tsx')
   const backendAdFlow = read('src/pages/owner/BackendAdFlowScreens.tsx')
   const backendMgmt = read('src/pages/owner/BackendOwnerManagementScreens.tsx')
@@ -690,9 +830,15 @@ function runSeparationAndInstagramResidualChecks() {
   assert.ok(appTsx.includes('BackendScheduleManagement'))
   assert.ok(ownerDashboard.includes("navigation.navigate('OwnerAdCreator')"), 'OwnerDashboardScreen must navigate to OwnerAdCreator')
   assert.ok(adScreen.includes("navigation.navigate('OwnerAdCreator')"), 'AdManagementScreen must navigate to OwnerAdCreator')
-  assert.ok(backendAdFlow.includes('Instagram 게시'))
-  assert.ok(backendAdFlow.includes('게시 승인 및 실행 (If-Match)'))
-  assert.ok(backendAdFlow.includes('ConfirmModal'))
+  if (profile === 'no-ig') {
+    assert.ok(backendAdFlow.includes('Instagram 게시 기능은 추후 지원 예정'))
+    assert.ok(adScreen.includes('Instagram 게시 기능은 추후 지원 예정'))
+  } else {
+    assert.ok(backendAdFlow.includes('Instagram 게시'))
+    assert.ok(backendAdFlow.includes('게시 승인 및 실행 (If-Match)'))
+    assert.ok(backendAdFlow.includes('ConfirmModal'))
+    assert.ok(adScreen.includes('Instagram 게시를 준비하고 승인할 수 있습니다'))
+  }
   assert.ok(backendAdFlow.includes('createPreparedJpegUploadAttempt'))
   assert.ok(backendAdFlow.includes('readAndNormalizePickedPhoto'))
   assert.ok(backendAdFlow.includes('source={visibleSourcePreview}'))
@@ -713,7 +859,6 @@ function runSeparationAndInstagramResidualChecks() {
   assert.ok(menuScreen.includes('createSourceAssetPreviewController'))
   assert.ok(menuScreen.includes('clearMenuSessionState'))
   assert.ok(adScreen.includes('loadOwnerAdJobPage'))
-  assert.ok(adScreen.includes('Instagram 게시를 준비하고 승인할 수 있습니다'))
   assert.ok(ownerDashboard.includes('selectedBackendStoreId'))
   for (const [label, content] of [
     ['OwnerDashboardScreen.tsx', ownerDashboard],
@@ -737,6 +882,7 @@ function runSeparationAndInstagramResidualChecks() {
   assert.ok(typeof pkgJson.dependencies['expo-image-manipulator'] === 'string')
   assert.equal('test:pr114-pr115-integration' in pkgJson.scripts, false)
   assert.ok('test:pr115-rc' in pkgJson.scripts)
+  return profile
 }
 
 async function runStoreRepresentativePhotoRegressionTests() {
@@ -1035,8 +1181,8 @@ async function main() {
   await runMenuPhotoRegressionTests()
   await runOriginalJpegPreviewRegressionTests()
   await runNormalizationAndRetryReuseTests()
-  runSeparationAndInstagramResidualChecks()
-  console.log('PR #115 RC validation: separation, zero Instagram residuals, store photo registration/detail reload, menu photo preview map, original JPEG preview lifecycle, 60s upload-only timeout & retry byte/key reuse passed')
+  const rcProfile = await runSeparationAndInstagramResidualChecks()
+  console.log(`PR #115 RC validation [profile=${rcProfile}]: separation, Instagram contract (${rcProfile}), store photo registration/detail reload, menu photo preview map, original JPEG preview lifecycle, 60s upload-only timeout & retry byte/key reuse passed`)
 }
 
 main().catch((error) => {
