@@ -39,6 +39,9 @@ export type RootStackParamList = {
     | { backendSelection: BackendAdSelection; storeId?: undefined; storeName?: undefined; existingJob?: undefined }
     | { backendSelection?: undefined; storeId: string; storeName: string; existingJob: import('../api/ownerAdJobs').OwnerAdJob }
   BackendAdHistory: { initialStoreId?: string } | undefined
+  BackendStoreManagement: { initialStoreId?: string } | undefined
+  BackendMenuManagement: { initialStoreId?: string } | undefined
+  BackendScheduleManagement: { initialStoreId?: string } | undefined
   OwnerAdResult: { draft: import('../hooks/useAppState').AdvertisementDraft; failed?: boolean; existingAdId?: string }
   OwnerArchiveReview: undefined
   OwnerRc2ResultReview: undefined

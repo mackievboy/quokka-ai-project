@@ -348,6 +348,10 @@ function renderBackendAdJobWithSyntheticResult(syntheticResult) {
     'react/jsx-runtime': require('react/jsx-runtime'),
     'expo-clipboard': { setStringAsync: async (v) => { copied.push(v) } },
     'expo-crypto': { randomUUID: () => '00000000-0000-4000-8000-000000000000' },
+    'expo-image-picker': {
+      requestMediaLibraryPermissionsAsync: async () => ({ granted: true }),
+      launchImageLibraryAsync: async () => ({ canceled: true, assets: [] }),
+    },
     '@react-navigation/native': { useIsFocused: () => true },
     'react-native': {
       Image: (p) => React.createElement('img', { alt: p.accessibilityLabel || '' }),
@@ -367,14 +371,19 @@ function renderBackendAdJobWithSyntheticResult(syntheticResult) {
       },
     },
     '../../api/client': clientMod,
+    '../../api/ownerManagement': require('../src/api/ownerManagement.ts'),
     '../../components/AppCard': { AppCard: el('section') },
     '../../components/AppScreen': { AppScreen: (p) => React.createElement('main', null, p.title, p.children) },
     '../../components/Chip': { Chip: (p) => React.createElement('span', null, p.label) },
     '../../components/FormField': { FormField: () => null },
+    '../../components/owner/OwnerInstagramPublishSection': {
+      OwnerInstagramPublishSection: () => React.createElement('section', { 'data-instagram': 'section' }, 'Instagram 게시'),
+    },
     '../../components/StatusBadge': { StatusBadge: (p) => React.createElement('span', null, p.label) },
     '../../components/StatusView': { StatusView: (p) => React.createElement('div', null, p.title, p.description) },
     '../../features/ownerApi/adFlow': adFlowMod,
     '../../features/ownerApi/adLifecycle': adLifecycleMod,
+    '../../features/ownerApi/sourceJpegPicker': require('../src/features/ownerApi/sourceJpegPicker.ts'),
     '../../api/ownerAdResults': ownerAdResultsMod,
     '../../api/ownerResultAssets': ownerResultAssetsMod,
     '../../hooks/useAppState': {

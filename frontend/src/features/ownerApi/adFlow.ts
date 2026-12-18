@@ -243,10 +243,22 @@ export function formatKstSessionRange(startIso: string, endIso: string, earlyEnd
   return base
 }
 
-export function validatedAdSelection(storeId: string, menuIds: string, featuredMenuId: string, sessionId: string, mood: string, promotion: string) {
+export function validatedAdSelection(
+  storeId: string,
+  menuIds: string,
+  featuredMenuId: string,
+  sessionId: string,
+  mood: string,
+  promotion: string,
+  sourceAssetId?: string | null,
+) {
   const input: OwnerAdJobCreateInput = {
-    menuIds: menuIds.split(',').map(value => value.trim()), featuredMenuId: featuredMenuId.trim(),
-    sessionId: sessionId.trim(), mood, promotion,
+    menuIds: menuIds.split(',').map(value => value.trim()),
+    featuredMenuId: featuredMenuId.trim(),
+    sessionId: sessionId.trim(),
+    ...(sourceAssetId !== undefined ? { sourceAssetId: sourceAssetId === null ? null : sourceAssetId.trim() } : {}),
+    mood,
+    promotion,
   }
   if (!OWNER_ID_PATTERN.test(storeId)) throw new TypeError('store id')
   normalizeOwnerAdJobInput(input)
