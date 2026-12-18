@@ -26,6 +26,20 @@ export interface OwnerInstagramPreview {
   mediaId: string | null
 }
 
+export interface OwnerInstagramConsentPreview {
+  caption: string
+  previewHash: string
+  captionSha256: string
+  validUntil: string
+}
+
+export interface OwnerInstagramConsent {
+  approvalId: string
+  previewHash: string
+  captionSha256: string
+  validUntil: string
+}
+
 export interface OwnerInstagramAssetResult {
   replayed: boolean
   status: 200 | 201
@@ -43,7 +57,7 @@ export type OwnerInstagramImageSource =
       cache: 'reload'
     }
 
-export type OwnerInstagramAction = 'asset' | 'preview' | 'prepare' | 'status' | 'approve'
+export type OwnerInstagramAction = 'asset' | 'preview' | 'consent-preview' | 'consent' | 'prepare' | 'status' | 'approve'
 
 export type OwnerInstagramErrorKind =
   | 'cancelled'
@@ -65,6 +79,10 @@ export interface OwnerInstagramFailure {
   backendCode?: string
   blocksRetry: boolean
   message: string
+}
+
+export function isOwnerInstagramPublicationPending(action: OwnerInstagramAction, failure: OwnerInstagramFailure, consentRecorded: boolean): boolean {
+  return action === 'status' && failure.kind === 'not-found' && consentRecorded
 }
 
 function invalid(message = 'Instagram 게시 응답 형식이 올바르지 않습니다.'): never {
@@ -134,6 +152,38 @@ export function parseOwnerInstagramPreview(value: unknown): OwnerInstagramPrevie
     imageSha256: value.image_sha256,
     mediaId,
   }
+}
+
+function parseConsentFields(value: unknown): Pick<OwnerInstagramConsentPreview, 'previewHash' | 'captionSha256' | 'validUntil'> {
+  if (!isRecord(value) || typeof value.preview_hash !== 'string' || !HEX64.test(value.preview_hash)
+    || typeof value.caption_sha256 !== 'string' || !HEX64.test(value.caption_sha256)
+    || typeof value.valid_until !== 'string' || !Number.isFinite(Date.parse(value.valid_until))) invalid()
+  return { previewHash: value.preview_hash, captionSha256: value.caption_sha256, validUntil: value.valid_until }
+}
+
+export async function getOwnerInstagramConsentPreview(
+  storeId: string, jobId: string, accessToken: string,
+  requester: AuthenticatedRequester = requestAuthenticatedJson, signal?: AbortSignal,
+): Promise<OwnerInstagramConsentPreview> {
+  const response = await requester<unknown>(`${instagramBasePath(storeId, jobId)}/consent-preview`, { method: 'GET', accessToken, signal })
+  if (response.status !== 200 || !isRecord(response.data) || typeof response.data.caption !== 'string' || !response.data.caption.trim()) invalid()
+  return { ...parseConsentFields(response.data), caption: response.data.caption }
+}
+
+export async function consentOwnerInstagramPublish(
+  storeId: string, jobId: string, previewHash: string, accessToken: string,
+  requester: AuthenticatedRequester = requestAuthenticatedJson, signal?: AbortSignal,
+): Promise<OwnerInstagramConsent> {
+  const response = await requester<unknown>(`${instagramBasePath(storeId, jobId)}/consent`, {
+    method: 'POST', accessToken, signal, headers: {
+      'If-Match': formatInstagramIfMatchHeader(previewHash),
+      'X-Instagram-Posting-Scope': 'single-and-regional-carousel',
+    },
+  })
+  if (response.status !== 201 || !isRecord(response.data) || typeof response.data.approval_id !== 'string' || !response.data.approval_id.trim()) invalid()
+  const fields = parseConsentFields(response.data)
+  if (fields.previewHash !== previewHash) invalid()
+  return { ...fields, approvalId: response.data.approval_id }
 }
 
 export async function registerOwnerInstagramPublishAsset(
@@ -335,17 +385,17 @@ export function classifyOwnerInstagramError(error: unknown, action: OwnerInstagr
         kind: 'unavailable',
         httpStatus: 503,
         backendCode: error.backendCode,
-        blocksRetry: action === 'approve',
-        message: action === 'approve'
+        blocksRetry: action === 'approve' || action === 'consent',
+        message: action === 'approve' || action === 'consent'
           ? '승인 요청 응답을 확정하지 못했습니다. 중복 게시 방지를 위해 재승인하지 말고 상태를 먼저 확인해 주세요.'
           : 'Instagram 게시 기능이 현재 비활성화되어 있거나 연결 대기 중입니다.',
       }
     }
     if (error.kind === 'timeout' || error.kind === 'network') {
       return {
-        kind: action === 'approve' ? 'confirmation-pending' : 'network',
-        blocksRetry: action === 'approve',
-        message: action === 'approve'
+        kind: action === 'approve' || action === 'consent' ? 'confirmation-pending' : 'network',
+        blocksRetry: action === 'approve' || action === 'consent',
+        message: action === 'approve' || action === 'consent'
           ? '게시 승인 응답이 지연되어 결과를 확정하지 못했습니다. 중복 게시를 막기 위해 재승인·재게시를 차단합니다. 상태 확인으로 결과를 확인해 주세요.'
           : 'Instagram 게시 서버 응답이 지연되고 있습니다. 네트워크를 확인해 주세요.',
       }
@@ -360,8 +410,8 @@ export function classifyOwnerInstagramError(error: unknown, action: OwnerInstagr
     if (error.kind === 'invalid-response') {
       return {
         kind: 'invalid-response',
-        blocksRetry: action === 'approve',
-        message: action === 'approve'
+        blocksRetry: action === 'approve' || action === 'consent',
+        message: action === 'approve' || action === 'consent'
           ? '승인 응답 형식을 확인하지 못했습니다. 중복 게시 방지를 위해 재승인하지 말고 상태를 확인해 주세요.'
           : 'Instagram 게시 응답 형식을 확인할 수 없습니다.',
       }
@@ -370,13 +420,13 @@ export function classifyOwnerInstagramError(error: unknown, action: OwnerInstagr
       kind: 'error',
       httpStatus: error.status,
       backendCode: error.backendCode,
-      blocksRetry: action === 'approve',
+      blocksRetry: action === 'approve' || action === 'consent',
       message: 'Instagram 게시 요청을 처리하지 못했습니다.',
     }
   }
   return {
     kind: 'error',
-    blocksRetry: action === 'approve',
+    blocksRetry: action === 'approve' || action === 'consent',
     message: 'Instagram 게시 요청을 처리하지 못했습니다.',
   }
 }

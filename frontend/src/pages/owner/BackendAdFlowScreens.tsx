@@ -20,12 +20,12 @@ import { Chip } from '../../components/Chip'
 import { ConfirmModal } from '../../components/ConfirmModal'
 import { FormField } from '../../components/FormField'
 import {
-  approveOwnerInstagramPublish,
+  consentOwnerInstagramPublish,
   classifyOwnerInstagramError,
   fetchOwnerInstagramPublishAssetBlob,
-  isValidInstagramPlanHash,
+  getOwnerInstagramConsentPreview,
+  isOwnerInstagramPublicationPending,
   ownerInstagramPublishAssetImageSource,
-  prepareOwnerInstagramPublish,
   registerOwnerInstagramPublishAsset,
   getOwnerInstagramStatus,
   toOwnerPublishContractState,
@@ -33,6 +33,7 @@ import {
   type OwnerInstagramFailure,
   type OwnerInstagramImageSource,
   type OwnerInstagramPreview,
+  type OwnerInstagramConsentPreview,
 } from '../../api/ownerInstagram'
 import { StatusBadge } from '../../components/StatusBadge'
 import { StatusView } from '../../components/StatusView'
@@ -1399,9 +1400,11 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
   const [igPreviewSource, setIgPreviewSource] = useState<OwnerInstagramImageSource | null>(null)
   const [igPreviewRevision, setIgPreviewRevision] = useState(0)
   const [igStatus, setIgStatus] = useState<OwnerInstagramPreview | null>(null)
+  const [igConsentPreview, setIgConsentPreview] = useState<OwnerInstagramConsentPreview | null>(null)
+  const [igConsentRecorded, setIgConsentRecorded] = useState(false)
+  const [igConfirmConsentOpen, setIgConfirmConsentOpen] = useState(false)
   const [igFailure, setIgFailure] = useState<OwnerInstagramFailure | null>(null)
   const [igFeedback, setIgFeedback] = useState('')
-  const [igConfirmApproveOpen, setIgConfirmApproveOpen] = useState(false)
   const [igBlockedByUncertainOutcome, setIgBlockedByUncertainOutcome] = useState(false)
 
   const revokeIgBlobUrl = () => {
@@ -1420,9 +1423,11 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
     setIgAssetReady(false)
     setIgPreviewSource(null)
     setIgStatus(null)
+    setIgConsentPreview(null)
+    setIgConsentRecorded(false)
+    setIgConfirmConsentOpen(false)
     setIgFailure(null)
     setIgFeedback('')
-    setIgConfirmApproveOpen(false)
     setIgBlockedByUncertainOutcome(false)
   }
 
@@ -1676,11 +1681,7 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
   const runInstagramAction = async (action: OwnerInstagramAction) => {
     const jobId = flowRef.current?.value.job?.id
     if (!targetStoreId || !jobId || !hasStoreAccess || !focused || igBusyAction !== null) return
-    if (action === 'approve') {
-      if (!igStatus || igStatus.state !== 'prepared' || !isValidInstagramPlanHash(igStatus.planHash) || igBlockedByUncertainOutcome) {
-        return
-      }
-    }
+    if (action === 'consent' && (!igConsentPreview || igConsentRecorded || igBlockedByUncertainOutcome || Date.parse(igConsentPreview.validUntil) <= Date.now())) return
     const currentAccessContext = accessContext
     igAbortRef.current?.abort()
     const controller = new AbortController()
@@ -1702,6 +1703,8 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
         const assetRes = await registerOwnerInstagramPublishAsset(targetStoreId, jobId, token, undefined, controller.signal)
         if (!alive.current || seq !== igSeqRef.current || currentAccessContext !== accessContextRef.current) return
         setIgAssetReady(true)
+        setIgConsentPreview(null)
+        setIgConsentRecorded(false)
         setIgFeedback(assetRes.replayed ? '이미 등록된 게시용 JPEG 자산을 확인했습니다.' : '게시용 JPEG 자산 준비를 완료했습니다.')
       } else if (action === 'preview') {
         revokeIgBlobUrl()
@@ -1717,35 +1720,32 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
         setIgAssetReady(true)
         setIgPreviewRevision(prev => prev + 1)
         setIgFeedback('게시용 JPEG 미리보기를 불러왔습니다.')
-      } else if (action === 'prepare') {
-        const prepared = await prepareOwnerInstagramPublish(targetStoreId, jobId, token, undefined, controller.signal)
+      } else if (action === 'consent-preview') {
+        const preview = await getOwnerInstagramConsentPreview(targetStoreId, jobId, token, undefined, controller.signal)
         if (!alive.current || seq !== igSeqRef.current || currentAccessContext !== accessContextRef.current) return
-        setIgStatus(prepared)
-        setIgBlockedByUncertainOutcome(prepared.state === 'sending' || prepared.state === 'unknown')
-        setIgFeedback('Instagram 게시 준비 정보를 확인했습니다. 내용 확인 후 직접 승인해 주세요.')
+        setIgConsentPreview(preview)
+        setIgConsentRecorded(false)
+        setIgFeedback('최종 문구를 확인하고 게시 범위에 동의해 주세요.')
+      } else if (action === 'consent' && igConsentPreview) {
+        const recorded = await consentOwnerInstagramPublish(targetStoreId, jobId, igConsentPreview.previewHash, token, undefined, controller.signal)
+        if (!alive.current || seq !== igSeqRef.current || currentAccessContext !== accessContextRef.current) return
+        setIgConsentRecorded(true)
+        setIgFeedback(`게시 동의가 접수되었습니다. 예약된 일정에 따라 자동 게시될 수 있습니다. 유효 기한: ${recorded.validUntil}`)
       } else if (action === 'status') {
         const nextStatus = await getOwnerInstagramStatus(targetStoreId, jobId, token, undefined, controller.signal)
         if (!alive.current || seq !== igSeqRef.current || currentAccessContext !== accessContextRef.current) return
         setIgStatus(nextStatus)
         setIgBlockedByUncertainOutcome(nextStatus.state === 'sending' || nextStatus.state === 'unknown')
         setIgFeedback('최신 Instagram 게시 상태를 확인했습니다.')
-      } else if (action === 'approve' && igStatus) {
-        const approved = await approveOwnerInstagramPublish(targetStoreId, jobId, igStatus.planHash, token, undefined, controller.signal)
-        if (!alive.current || seq !== igSeqRef.current || currentAccessContext !== accessContextRef.current) return
-        setIgStatus(approved)
-        setIgBlockedByUncertainOutcome(approved.state === 'sending' || approved.state === 'unknown')
-        setIgFeedback(
-          approved.state === 'published'
-            ? 'Instagram 게시가 기록되었습니다.'
-            : approved.state === 'sending' || approved.state === 'unknown'
-              ? '게시 결과를 확인하는 중입니다. 재승인하지 말고 상태 확인을 이용해 주세요.'
-              : '게시 승인 요청 결과를 반영했습니다.',
-        )
       }
     } catch (caught) {
       if (!alive.current || seq !== igSeqRef.current || currentAccessContext !== accessContextRef.current || controller.signal.aborted) return
       const classified = classifyOwnerInstagramError(caught, action)
       if (classified.kind !== 'cancelled') {
+        if (isOwnerInstagramPublicationPending(action, classified, igConsentRecorded)) {
+          setIgFeedback('게시 대기 중입니다. 일정에 따라 자동 게시 요청이 생성되면 상태를 확인할 수 있습니다.')
+          return
+        }
         if (classified.kind === 'auth') {
           clearInstagramState()
           setSessionExpired(true)
@@ -1784,15 +1784,8 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
     || igFailure?.kind === 'confirmation-pending'
     || igFailure?.blocksRetry,
   )
-  const canPrepareIg = Boolean(confirmed && !lifecycle.blocksDuplicateExecution && !igIsUnknown && igStatus?.state !== 'published' && igBusyAction === null)
-  const canApproveIg = Boolean(
-    confirmed
-    && !lifecycle.blocksDuplicateExecution
-    && !igIsUnknown
-    && igStatus?.state === 'prepared'
-    && isValidInstagramPlanHash(igStatus.planHash)
-    && igBusyAction === null,
-  )
+  const canConsentIg = Boolean(igConsentPreview && !igConsentRecorded && !igIsUnknown && igBusyAction === null
+    && Date.parse(igConsentPreview.validUntil) > Date.now())
   const isDefinitiveAdmissionRejection = Boolean(!visibleJob && !isReadOnlyExisting && submissionFailure?.isDefinitiveRejection)
   const statusBadgeTone: 'green' | 'orange' | 'red' | 'gray' = visibleJob
     ? lifecycleBadgeTone(lifecycle.tone)
@@ -2089,7 +2082,7 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
                     ? '연결 대기/사용 불가'
                     : igStatus?.state === 'prepared'
                       ? '게시 준비 완료'
-                      : '수동 게시 대기'
+                      : igConsentRecorded ? '게시 대기' : '게시 동의 대기'
             }
           />
         </View>
@@ -2100,7 +2093,9 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
               ? 'Instagram 게시가 기록되었습니다. 이미 게시 완료된 결과는 중복 게시하지 않습니다.'
               : igEndpointUnavailable
                 ? 'Instagram 게시 API가 아직 비활성화되어 있거나 연결 대기 중입니다. 기존 광고 결과 조회·복사 기능은 정상 이용할 수 있습니다.'
-                : '광고 생성 완료와 Instagram 게시는 별도 단계입니다. 게시 자산 준비 → 미리보기 → prepare → 점주 승인(If-Match) 순서로 직접 실행해 주세요.'}
+                : igConsentRecorded
+                  ? '동의가 접수되었습니다. 일정에 따라 서비스 제공자 Instagram 계정에 자동 게시될 수 있습니다. 실제 게시 여부는 게시 상태에서 확인해 주세요.'
+                  : '게시용 JPEG를 준비하고 최종 문구를 확인한 뒤 동의할 수 있습니다. 동의한 광고는 일정에 따라 자동 게시될 수 있습니다.'}
         </Text>
 
         {igPreviewSource ? (
@@ -2133,13 +2128,41 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
 
         {igFeedback ? <Text style={styles.igSuccessText}>{igFeedback}</Text> : null}
 
+        {igConsentPreview ? (
+          <View style={styles.igMetaBox}>
+            <Text style={styles.subHeading}>자동 게시 동의 미리보기</Text>
+            <Text style={styles.text}>{igConsentPreview.caption}</Text>
+            <Text style={styles.small}>유효 기한: {igConsentPreview.validUntil}</Text>
+            <Text style={styles.small}>동의한 광고는 서비스 제공자의 Instagram 비즈니스 계정에 단독 게시되거나, 같은 지역의 다른 동의 매장 광고와 함께 캐러셀 게시물에 포함될 수 있습니다. 게시 시점은 일정에 따르며 즉시 게시를 뜻하지 않습니다.</Text>
+          </View>
+        ) : null}
+        {!igConsentRecorded ? <Text style={styles.small}>게시 자산과 JPEG 이미지를 확인한 뒤 최종 문구에 동의해 주세요.</Text> : null}
+
+        <View style={styles.chips}>
+          <AppButton
+            style={styles.halfButton}
+            variant="secondary"
+            label={igBusyAction === 'consent-preview' ? '최종 문구 확인 중…' : '자동 게시 동의 미리보기'}
+            loading={igBusyAction === 'consent-preview'}
+            disabled={!igAssetReady || !igPreviewSource || igBusyAction !== null || igIsUnknown || igStatus?.state === 'published'}
+            onPress={() => void runInstagramAction('consent-preview')}
+          />
+          <AppButton
+            style={styles.halfButton}
+            label={igBusyAction === 'consent' ? '동의 접수 중…' : igConsentRecorded ? '게시 동의 접수 완료' : '자동 게시 동의'}
+            loading={igBusyAction === 'consent'}
+            disabled={!canConsentIg}
+            onPress={() => setIgConfirmConsentOpen(true)}
+          />
+        </View>
+
         <View style={styles.chips}>
           <AppButton
             style={styles.halfButton}
             variant="secondary"
             label={igBusyAction === 'asset' ? '자산 준비 중…' : igAssetReady ? '게시 자산 다시 확인' : '게시 자산 준비'}
             loading={igBusyAction === 'asset'}
-            disabled={!canPrepareIg}
+            disabled={!confirmed || lifecycle.blocksDuplicateExecution || igIsUnknown || igStatus?.state === 'published' || igBusyAction !== null}
             onPress={() => void runInstagramAction('asset')}
           />
           <AppButton
@@ -2155,14 +2178,6 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
         <View style={styles.chips}>
           <AppButton
             style={styles.halfButton}
-            variant="secondary"
-            label={igBusyAction === 'prepare' ? '게시 준비 중…' : '게시 준비 (prepare)'}
-            loading={igBusyAction === 'prepare'}
-            disabled={!canPrepareIg}
-            onPress={() => void runInstagramAction('prepare')}
-          />
-          <AppButton
-            style={styles.halfButton}
             variant="ghost"
             label={igBusyAction === 'status' ? '상태 확인 중…' : '게시 상태 확인'}
             loading={igBusyAction === 'status'}
@@ -2170,21 +2185,6 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
             onPress={() => void runInstagramAction('status')}
           />
         </View>
-
-        <AppButton
-          label={
-            igIsUnknown
-              ? '결과 확인 중 (재승인·재게시 차단)'
-              : igStatus?.state === 'published'
-                ? '게시 완료 (중복 게시 차단)'
-                : igBusyAction === 'approve'
-                  ? '게시 승인·실행 중…'
-                  : '게시 승인 및 실행 (If-Match)'
-          }
-          loading={igBusyAction === 'approve'}
-          disabled={!canApproveIg}
-          onPress={() => setIgConfirmApproveOpen(true)}
-        />
       </View>
     ) : visibleJob && !isDefinitiveAdmissionRejection ? (
       <View style={styles.igCard}>
@@ -2193,7 +2193,7 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
           <StatusBadge tone="gray" label="결과 확정 대기" />
         </View>
         <Text style={styles.small}>
-          확정된 광고 결과가 준비되면 게시 자산 준비 → JPEG 미리보기 → prepare → 점주 승인(If-Match) 순서로 Instagram 게시를 진행할 수 있습니다.
+          확정된 광고 결과가 준비되면 게시용 JPEG와 최종 문구를 확인하고 자동 게시에 동의할 수 있습니다.
         </Text>
         <AppButton
           label="확정 결과 준비 후 게시 가능"
@@ -2233,18 +2233,14 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
     ) : null}
 
     <ConfirmModal
-      visible={igConfirmApproveOpen && canApproveIg}
-      title="Instagram 게시를 승인할까요?"
-      description={
-        igStatus
-          ? `준비된 계획(plan_hash: ${igStatus.planHash.slice(0, 12)}…)을 If-Match 헤더로 검증하여 게시를 요청합니다. 요청 후 결과가 불명확하면 자동 재게시하지 않습니다.`
-          : '준비된 게시 내용을 확인해 주세요.'
-      }
-      confirmLabel="승인 및 게시"
-      onCancel={() => setIgConfirmApproveOpen(false)}
+      visible={igConfirmConsentOpen && canConsentIg}
+      title="자동 게시에 동의할까요?"
+      description="확인한 최종 문구와 JPEG 광고가 서비스 제공자 Instagram 계정에 단독 게시되거나, 같은 지역의 다른 동의 매장 광고와 함께 캐러셀로 게시될 수 있습니다. 일정에 따라 자동 게시되며 즉시 게시되지는 않습니다."
+      confirmLabel="게시 범위에 동의"
+      onCancel={() => setIgConfirmConsentOpen(false)}
       onConfirm={() => {
-        setIgConfirmApproveOpen(false)
-        void runInstagramAction('approve')
+        setIgConfirmConsentOpen(false)
+        void runInstagramAction('consent')
       }}
     />
 
