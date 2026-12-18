@@ -375,6 +375,7 @@ function renderBackendAdJobWithSyntheticResult(syntheticResult) {
     '../../components/AppCard': { AppCard: el('section') },
     '../../components/AppScreen': { AppScreen: (p) => React.createElement('main', null, p.title, p.children) },
     '../../components/Chip': { Chip: (p) => React.createElement('span', null, p.label) },
+    '../../components/ConfirmModal': { ConfirmModal: (p) => (p.visible ? React.createElement('div', { 'data-confirm-modal': 'open' }, p.title, p.description ?? p.message) : null) },
     '../../components/FormField': { FormField: () => null },
     '../../components/StatusBadge': { StatusBadge: (p) => React.createElement('span', null, p.label) },
     '../../components/StatusView': { StatusView: (p) => React.createElement('div', null, p.title, p.description) },
@@ -382,6 +383,7 @@ function renderBackendAdJobWithSyntheticResult(syntheticResult) {
     '../../features/ownerApi/adLifecycle': adLifecycleMod,
     '../../features/ownerApi/sourceJpegPicker': require('../src/features/ownerApi/sourceJpegPicker.ts'),
     '../../api/ownerAdResults': ownerAdResultsMod,
+    '../../api/ownerInstagram': require('../src/api/ownerInstagram.ts'),
     '../../api/ownerResultAssets': ownerResultAssetsMod,
     '../../hooks/useAppState': {
       useAppState: () => ({

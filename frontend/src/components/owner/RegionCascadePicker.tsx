@@ -1,5 +1,5 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 
 import type { PublicRegionItem } from '../../api/ownerManagement'
@@ -13,6 +13,9 @@ interface RegionCascadePickerProps {
   label?: string
   helper?: string
   disabled?: boolean
+  loading?: boolean
+  error?: string | null
+  onRetry?: () => void
 }
 
 type OpenDropdown = 'sido' | 'sigungu' | null
@@ -24,6 +27,9 @@ export function RegionCascadePicker({
   label = '영업 지역',
   helper,
   disabled = false,
+  loading = false,
+  error = null,
+  onRetry,
 }: RegionCascadePickerProps) {
   const realRegions = useMemo(() => filterRealRegions(regions), [regions])
   const sidos = useMemo(
@@ -48,11 +54,17 @@ export function RegionCascadePicker({
   const resolved = useMemo(() => resolveRegionSelection(regions, value || null), [regions, value])
   const [selectedSidoCode, setSelectedSidoCode] = useState(resolved.sidoCode)
   const [openDropdown, setOpenDropdown] = useState<OpenDropdown>(null)
+  const pendingSidoSelectionRef = useRef(false)
 
   useEffect(() => {
     if (resolved.sidoCode) {
+      pendingSidoSelectionRef.current = false
       setSelectedSidoCode(resolved.sidoCode)
     } else if (!value) {
+      if (pendingSidoSelectionRef.current) {
+        pendingSidoSelectionRef.current = false
+        return
+      }
       setSelectedSidoCode('')
     }
   }, [resolved.sidoCode, value])
@@ -73,16 +85,20 @@ export function RegionCascadePicker({
   const handleSelectSido = (sido: PublicRegionItem | null) => {
     setOpenDropdown(null)
     if (!sido) {
+      pendingSidoSelectionRef.current = false
       setSelectedSidoCode('')
       onChange('')
       return
     }
-    setSelectedSidoCode(sido.code)
     const children = sigungusByParent.get(sido.code) ?? []
     if (children.length === 0) {
+      pendingSidoSelectionRef.current = false
+      setSelectedSidoCode(sido.code)
       onChange(sido.code)
     } else {
-      // 시/도를 변경하면 기존 시/군/구 선택값 초기화
+      // 시/도를 변경하면 기존 시/군/구 선택값 초기화 (방금 선택한 시/도는 유지)
+      pendingSidoSelectionRef.current = true
+      setSelectedSidoCode(sido.code)
       onChange('')
     }
   }
@@ -101,12 +117,37 @@ export function RegionCascadePicker({
       <View style={styles.wrapper}>
         <Text style={styles.label}>{label}</Text>
         <View style={styles.unavailableBox}>
-          <MaterialCommunityIcons name="map-marker-outline" size={18} color={colors.brownSoft} />
+          <MaterialCommunityIcons
+            name={error ? 'alert-circle-outline' : 'map-marker-outline'}
+            size={18}
+            color={error ? colors.orangeDark : colors.brownSoft}
+          />
           <View style={styles.unavailableCopy}>
-            <Text style={styles.unavailableTitle}>행정구역 목록을 준비 중이에요</Text>
-            <Text style={styles.unavailableDesc}>
-              실제 대한민국 시/도·시/군/구 목록이 연결되면 여기에서 바로 선택할 수 있어요.
+            <Text style={styles.unavailableTitle}>
+              {loading
+                ? '행정구역 목록을 불러오는 중이에요'
+                : error
+                  ? '행정구역 목록을 불러오지 못했어요'
+                  : '행정구역 목록을 준비 중이에요'}
             </Text>
+            <Text style={styles.unavailableDesc}>
+              {loading
+                ? '시/도 및 시/군/구 정보를 확인하고 있습니다.'
+                : error
+                  ? error
+                  : '실제 대한민국 시/도·시/군/구 목록이 연결되면 여기에서 바로 선택할 수 있어요.'}
+            </Text>
+            {!loading && onRetry ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`${label} 다시 조회`}
+                onPress={onRetry}
+                style={({ pressed }) => [styles.retryButton, pressed && styles.dropdownPressed]}
+              >
+                <MaterialCommunityIcons name="refresh" size={14} color={colors.orangeDark} />
+                <Text style={styles.retryButtonText}>행정구역 다시 조회</Text>
+              </Pressable>
+            ) : null}
           </View>
         </View>
       </View>
@@ -259,6 +300,20 @@ const styles = StyleSheet.create({
   unavailableCopy: { flex: 1, gap: 2 },
   unavailableTitle: { color: colors.brown, fontSize: 13, fontWeight: '800' },
   unavailableDesc: { color: colors.brownSoft, fontSize: 11, lineHeight: 16 },
+  retryButton: {
+    alignSelf: 'flex-start',
+    marginTop: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: colors.orange,
+    backgroundColor: colors.surfaceStrong,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  retryButtonText: { color: colors.orangeDark, fontSize: 12, fontWeight: '800' },
   backdrop: {
     flex: 1,
     backgroundColor: 'rgba(28, 22, 18, 0.42)',

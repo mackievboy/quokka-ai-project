@@ -204,6 +204,8 @@ export function BackendStoreManagementScreen({ navigation, route }: StoreProps) 
   const [storeContext, setStoreContext] = useState('')
   const [categories, setCategories] = useState<PublicCategoryItem[]>([])
   const [regions, setRegions] = useState<PublicRegionItem[]>([])
+  const [regionsLoading, setRegionsLoading] = useState(false)
+  const [regionsError, setRegionsError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [uploadingPhoto, setUploadingPhoto] = useState(false)
@@ -276,6 +278,8 @@ export function BackendStoreManagementScreen({ navigation, route }: StoreProps) 
     abortRef.current = controller
     const seq = ++seqRef.current
     setLoading(true)
+    setRegionsLoading(true)
+    setRegionsError(null)
     setFailure(null)
     setFeedback('')
     try {
@@ -286,16 +290,26 @@ export function BackendStoreManagementScreen({ navigation, route }: StoreProps) 
         setFailure({ kind: 'auth', httpStatus: 401, fields: [], message: '세션이 만료되었습니다. 다시 로그인해 주세요.' })
         return
       }
-      const [detail, catItems, regItems] = await Promise.all([
+      const [detail, catItems, regionOutcome] = await Promise.all([
         getOwnerManagedStore(targetStoreId, token, undefined, controller.signal),
         fetchAllPublicCategories(controller.signal).catch(() => []),
-        fetchAllPublicRegions(controller.signal).catch(() => []),
+        fetchAllPublicRegions(controller.signal).then(
+          items => ({ ok: true as const, items }),
+          error => ({ ok: false as const, error }),
+        ),
       ])
       if (controller.signal.aborted || seq !== seqRef.current || contextRef.current !== capturedContext) return
       setStore(detail)
       setStoreContext(capturedContext)
       setCategories(catItems)
-      setRegions(regItems)
+      if (regionOutcome.ok) {
+        setRegions(regionOutcome.items)
+        setRegionsError(null)
+      } else {
+        setRegions([])
+        const classifiedRegionError = classifyOwnerManagementError(regionOutcome.error, '행정구역 목록')
+        setRegionsError(classifiedRegionError.message)
+      }
       setName(detail.name)
       setDescription(detail.description ?? '')
       setCategoryCode(detail.categoryCode)
@@ -317,6 +331,7 @@ export function BackendStoreManagementScreen({ navigation, route }: StoreProps) 
       if (seq === seqRef.current) {
         if (abortRef.current === controller) abortRef.current = null
         setLoading(false)
+        setRegionsLoading(false)
       }
     }
   }
@@ -761,6 +776,9 @@ export function BackendStoreManagementScreen({ navigation, route }: StoreProps) 
               label="대표 영업 지역"
               helper="시/도와 시/군/구를 순서대로 선택해 주세요."
               disabled={saving || uploadingPhoto}
+              loading={regionsLoading}
+              error={regionsError}
+              onRetry={() => { if (storeId) void loadStore(storeId) }}
             />
             <View style={styles.chipBlock}>
               <Text style={styles.subHeading}>공개 설정</Text>
@@ -1498,6 +1516,8 @@ export function BackendScheduleManagementScreen({ navigation, route }: ScheduleP
   const [sessions, setSessions] = useState<ManagedSession[]>([])
   const [sessionsContext, setSessionsContext] = useState('')
   const [regions, setRegions] = useState<PublicRegionItem[]>([])
+  const [regionsLoading, setRegionsLoading] = useState(false)
+  const [regionsError, setRegionsError] = useState<string | null>(null)
   const [nextAfter, setNextAfter] = useState<string | null>(null)
   const [loaded, setLoaded] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -1539,7 +1559,7 @@ export function BackendScheduleManagementScreen({ navigation, route }: ScheduleP
     const seq = ++seqRef.current
     const isAppend = after !== undefined
     if (isAppend) setLoadingMore(true)
-    else { setLoading(true); setFailure(null) }
+    else { setLoading(true); setRegionsLoading(true); setRegionsError(null); setFailure(null) }
     try {
       const token = await getAccessToken()
       if (controller.signal.aborted || seq !== seqRef.current || contextRef.current !== capturedContext) return
@@ -1548,16 +1568,30 @@ export function BackendScheduleManagementScreen({ navigation, route }: ScheduleP
         setFailure({ kind: 'auth', httpStatus: 401, fields: [], message: '세션이 만료되었습니다. 다시 로그인해 주세요.' })
         return
       }
-      const [page, regItems] = await Promise.all([
+      const [page, regionOutcome] = await Promise.all([
         listOwnerManagedSessions(targetStoreId, token, { limit: PAGE_LIMIT, after, signal: controller.signal }),
-        isAppend ? Promise.resolve(null) : fetchAllPublicRegions(controller.signal).catch(() => []),
+        isAppend
+          ? Promise.resolve(null)
+          : fetchAllPublicRegions(controller.signal).then(
+            items => ({ ok: true as const, items }),
+            error => ({ ok: false as const, error }),
+          ),
       ])
       if (controller.signal.aborted || seq !== seqRef.current || contextRef.current !== capturedContext) return
       setFailure(null)
       setLoaded(true)
       setSessionsContext(capturedContext)
       setNextAfter(page.nextAfter)
-      if (regItems) setRegions(regItems)
+      if (regionOutcome) {
+        if (regionOutcome.ok) {
+          setRegions(regionOutcome.items)
+          setRegionsError(null)
+        } else {
+          setRegions([])
+          const classifiedRegionError = classifyOwnerManagementError(regionOutcome.error, '행정구역 목록')
+          setRegionsError(classifiedRegionError.message)
+        }
+      }
       setSessions(prev => (isAppend ? mergeById(prev, page.items) : [...page.items]))
     } catch (caught) {
       if (controller.signal.aborted || seq !== seqRef.current || contextRef.current !== capturedContext) return
@@ -1568,7 +1602,7 @@ export function BackendScheduleManagementScreen({ navigation, route }: ScheduleP
     } finally {
       if (seq === seqRef.current) {
         if (abortRef.current === controller) abortRef.current = null
-        setLoading(false); setLoadingMore(false)
+        setLoading(false); setLoadingMore(false); setRegionsLoading(false)
       }
     }
   }
@@ -1932,6 +1966,9 @@ export function BackendScheduleManagementScreen({ navigation, route }: ScheduleP
               label="행정구역"
               helper="시/도와 시/군/구를 순서대로 선택해 주세요."
               disabled={saving}
+              loading={regionsLoading}
+              error={regionsError}
+              onRetry={() => { if (storeId) void loadSessions(storeId) }}
             />
 
             <View style={styles.chipBlock}>

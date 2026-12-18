@@ -323,7 +323,7 @@ function BackendAdManagementScreen() {
         />
       ) : null}
 
-      <Text style={styles.futureFootnote}>Instagram 게시 기능은 추후 지원 예정입니다.</Text>
+      <Text style={styles.futureFootnote}>완성된 광고의 상세·결과 화면에서 Instagram 게시를 준비하고 승인할 수 있습니다.</Text>
     </AppScreen>
   )
 }

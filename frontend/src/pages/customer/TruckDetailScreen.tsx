@@ -4,7 +4,7 @@ import { useIsFocused } from '@react-navigation/native'
 import { MaterialCommunityIcons } from '@expo/vector-icons'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { StatusBar } from 'expo-status-bar'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Alert, Image, ImageBackground, Linking, Platform, Pressable, RefreshControl, ScrollView, Share, StyleSheet, Text, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
@@ -36,6 +36,13 @@ function BackendTruckDetail({ navigation, storeId }: { navigation: Props['naviga
   const [imageFailed, setImageFailed] = useState(false)
   const [shareFeedback, setShareFeedback] = useState('')
   const state = usePublicStoreDetail(true, storeId)
+  const wasFocusedRef = useRef(focused)
+  useEffect(() => {
+    if (focused && !wasFocusedRef.current) {
+      state.reload()
+    }
+    wasFocusedRef.current = focused
+  }, [focused])
   const detail = state.detail
   useEffect(() => setImageFailed(false), [detail?.imageUrl])
   useEffect(() => { if (detail?.id) recordViewedTruck(detail.id) }, [detail?.id])
@@ -69,7 +76,7 @@ function BackendTruckDetail({ navigation, storeId }: { navigation: Props['naviga
     {focused ? <StatusBar style="light" /> : null}
     <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent} refreshControl={<RefreshControl refreshing={state.loading} onRefresh={state.reload} />}>
       <View style={styles.hero}>
-        <Image source={detail.imageUrl && !imageFailed ? { uri: detail.imageUrl } : FALLBACK_TRUCK} resizeMode={detail.imageUrl && !imageFailed ? 'cover' : 'contain'} onError={() => setImageFailed(true)} style={styles.backendHeroImage} accessibilityLabel={detail.imageUrl && !imageFailed ? '푸드트럭 대표 이미지' : '기본 푸드트럭 이미지'} />
+        <Image key={detail.imageUrl ?? 'fallback'} source={detail.imageUrl && !imageFailed ? { uri: detail.imageUrl, cache: 'reload' } : FALLBACK_TRUCK} resizeMode={detail.imageUrl && !imageFailed ? 'cover' : 'contain'} onError={() => setImageFailed(true)} style={styles.backendHeroImage} accessibilityLabel={detail.imageUrl && !imageFailed ? '푸드트럭 대표 이미지' : '기본 푸드트럭 이미지'} />
         <View style={styles.heroShade} />
         <SafeAreaView edges={['top']} style={styles.heroHeader}>
           <Pressable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={() => navigation.goBack()} style={styles.heroButton}><MaterialCommunityIcons name="chevron-left" size={20} color={premiumColors.white} /></Pressable>

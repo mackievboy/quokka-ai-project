@@ -127,6 +127,8 @@ function BackendTruckManagementScreen() {
   const [storeContext, setStoreContext] = useState('')
   const [categories, setCategories] = useState<PublicCategoryItem[]>([])
   const [regions, setRegions] = useState<PublicRegionItem[]>([])
+  const [regionsLoading, setRegionsLoading] = useState(false)
+  const [regionsError, setRegionsError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [uploadingPhoto, setUploadingPhoto] = useState(false)
@@ -202,16 +204,28 @@ function BackendTruckManagementScreen() {
         setFailure({ kind: 'auth', httpStatus: 401, fields: [], message: '세션이 만료되었습니다. 다시 로그인해 주세요.' })
         return
       }
-      const [detail, catItems, regItems] = await Promise.all([
+      setRegionsLoading(true)
+      setRegionsError(null)
+      const [detail, catItems, regionOutcome] = await Promise.all([
         getOwnerManagedStore(targetStoreId, token, undefined, controller.signal),
         fetchAllPublicCategories(controller.signal).catch(() => []),
-        fetchAllPublicRegions(controller.signal).catch(() => []),
+        fetchAllPublicRegions(controller.signal)
+          .then(items => ({ ok: true as const, items }))
+          .catch(err => ({ ok: false as const, error: err })),
       ])
       if (controller.signal.aborted || seq !== seqRef.current || contextRef.current !== capturedContext) return
       setStore(detail)
       setStoreContext(capturedContext)
       setCategories(catItems)
-      setRegions(regItems)
+      if (regionOutcome.ok) {
+        setRegions(regionOutcome.items)
+        setRegionsError(null)
+      } else {
+        const regFailure = classifyOwnerManagementError(regionOutcome.error, '행정구역 목록')
+        setRegions([])
+        setRegionsError(regFailure.kind === 'cancelled' ? null : regFailure.message)
+      }
+      setRegionsLoading(false)
       setName(detail.name)
       setDescription(detail.description ?? '')
       setCategoryCode(detail.categoryCode)
@@ -770,6 +784,9 @@ function BackendTruckManagementScreen() {
               label="대표 영업 지역"
               helper="시/도와 시/군/구를 순서대로 선택해 주세요."
               disabled={saving || uploadingPhoto}
+              loading={regionsLoading}
+              error={regionsError}
+              onRetry={() => { if (storeId) void loadStore(storeId) }}
             />
           </View>
 

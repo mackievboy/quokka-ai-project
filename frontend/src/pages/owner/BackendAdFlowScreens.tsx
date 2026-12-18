@@ -2186,6 +2186,22 @@ export function BackendAdJobScreen({ navigation, route }: ProgressProps) {
           onPress={() => setIgConfirmApproveOpen(true)}
         />
       </View>
+    ) : visibleJob && !isDefinitiveAdmissionRejection ? (
+      <View style={styles.igCard}>
+        <View style={styles.rowBetween}>
+          <Text style={styles.heading}>Instagram 게시</Text>
+          <StatusBadge tone="gray" label="결과 확정 대기" />
+        </View>
+        <Text style={styles.small}>
+          확정된 광고 결과가 준비되면 게시 자산 준비 → JPEG 미리보기 → prepare → 점주 승인(If-Match) 순서로 Instagram 게시를 진행할 수 있습니다.
+        </Text>
+        <AppButton
+          label="확정 결과 준비 후 게시 가능"
+          variant="secondary"
+          disabled
+          onPress={() => undefined}
+        />
+      </View>
     ) : null}
 
     {!isDefinitiveAdmissionRejection ? (

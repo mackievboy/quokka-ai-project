@@ -690,7 +690,9 @@ function runSeparationAndInstagramResidualChecks() {
   assert.ok(appTsx.includes('BackendScheduleManagement'))
   assert.ok(ownerDashboard.includes("navigation.navigate('OwnerAdCreator')"), 'OwnerDashboardScreen must navigate to OwnerAdCreator')
   assert.ok(adScreen.includes("navigation.navigate('OwnerAdCreator')"), 'AdManagementScreen must navigate to OwnerAdCreator')
-  assert.ok(backendAdFlow.includes('Instagram 게시 기능은 추후 지원 예정'))
+  assert.ok(backendAdFlow.includes('Instagram 게시'))
+  assert.ok(backendAdFlow.includes('게시 승인 및 실행 (If-Match)'))
+  assert.ok(backendAdFlow.includes('ConfirmModal'))
   assert.ok(backendAdFlow.includes('createPreparedJpegUploadAttempt'))
   assert.ok(backendAdFlow.includes('readAndNormalizePickedPhoto'))
   assert.ok(backendAdFlow.includes('source={visibleSourcePreview}'))
@@ -711,7 +713,7 @@ function runSeparationAndInstagramResidualChecks() {
   assert.ok(menuScreen.includes('createSourceAssetPreviewController'))
   assert.ok(menuScreen.includes('clearMenuSessionState'))
   assert.ok(adScreen.includes('loadOwnerAdJobPage'))
-  assert.ok(adScreen.includes('Instagram 게시 기능은 추후 지원 예정'))
+  assert.ok(adScreen.includes('Instagram 게시를 준비하고 승인할 수 있습니다'))
   assert.ok(ownerDashboard.includes('selectedBackendStoreId'))
   for (const [label, content] of [
     ['OwnerDashboardScreen.tsx', ownerDashboard],

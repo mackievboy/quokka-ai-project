@@ -24,8 +24,9 @@ export function PremiumPublicTruckCard({ compact = true, onPress, store }: { com
   return <View style={[styles.shell, compact ? styles.compactShell : styles.featureShell]}>
     <Pressable accessibilityRole="button" accessibilityLabel={`${store.name} 상세 보기`} onPress={onPress} style={compact && styles.compactContent}>
       <Image
+        key={store.imageUrl ?? 'fallback'}
         accessibilityLabel={store.imageUrl && !imageFailed ? '푸드트럭 대표 이미지' : '기본 푸드트럭 이미지'}
-        source={store.imageUrl && !imageFailed ? { uri: store.imageUrl } : FALLBACK_TRUCK}
+        source={store.imageUrl && !imageFailed ? { uri: store.imageUrl, cache: 'reload' } : FALLBACK_TRUCK}
         resizeMode={store.imageUrl && !imageFailed ? 'cover' : 'contain'}
         onError={() => setImageFailed(true)}
         style={[styles.media, compact && styles.compactMedia]}
