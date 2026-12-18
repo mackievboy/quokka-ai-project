@@ -93,3 +93,19 @@ python scripts/test_ad_auto_safety_postgres.py --bin-dir <PostgreSQL bin>
 
 공유 VM 읽기 전용 점검에서는 비용 스키마·전용 LOGIN과 Image 18443 TCP 리스너가 없는 것을 확인했다.
 이는 이 변경의 구현 완료와 실제 생성 환경의 기동 완료가 다름을 의미한다.
+
+## 제출과 회수의 독립 검증
+
+신규 Image 제출은 permit·open.json·nonce·submit_until과 인증된 readyz의
+접수 개방 검증을 유지한다. Image가 수락 직후 추가 POST를 닫아도 기존
+open.json·nonce·permit 증빙은 회수 종료까지 보존해야 한다.
+
+channel/post는 동일 바인딩·scope·runtime pin·회수 permit 유효기간을 검증하며,
+submit_until이나 신규 접수용 readyz/launcher 상태를 다시 요구하지 않는다.
+상태·자산 GET 응답의 기존 바인딩·runtime·receipt·바이트 검증은 유지한다.
+원본·승인 철회와 회수 permit 만료는 계속 차단한다. Image wire 계약은 바꾸지 않는다.
+
+제출 응답 유실은 unknown을 보존하고 기존 `reconcile-image` 또는
+`reconcile-channel`로 동일 Image job의 GET 결과를 대조한다. 자동 신규 POST나
+재생성으로 바꾸지 않으며, 자동 selector가 unknown을 새 제출 후보로 재접수하지 않는다.
+회수용 readyz 우회는 신규 제출 권한을 부여하지 않는다.
