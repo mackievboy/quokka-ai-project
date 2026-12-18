@@ -347,7 +347,7 @@ class BoundWorkerSupervisor:
         self.scope_rejections = 0
         self.readyz_denials = 0
 
-    def _validate_permit(self, binding: RevisionBinding, permit: BindingPermit | None, now: datetime, *, stage_kind: StageKind = 'image') -> bool:
+    def _validate_permit(self, binding: RevisionBinding, permit: BindingPermit | None, now: datetime, *, stage_kind: StageKind) -> bool:
         if permit is None:
             self.permit_denials += 1
             return False
@@ -390,12 +390,12 @@ class BoundWorkerSupervisor:
             return bool(await run_brief())
 
     async def run_once_for(self, binding: RevisionBinding, *, stage_kind: StageKind = 'image') -> bool:
-        """Verify permit + readyz strictly for one binding, assemble its bound worker, and run 1 step."""
+        """Apply submission/collection checks for one binding and its explicit stage."""
         if type(binding) is not RevisionBinding:
             raise ExecutionError('INVALID_EXECUTION_INPUT')
         now = _require_aware_utc(self.clock(), 'INVALID_EXECUTION_POLICY')
         permit = await self.permit_provider.get_permit(binding, now)
-        if not self._validate_permit(binding, permit, now):
+        if not self._validate_permit(binding, permit, now, stage_kind=stage_kind):
             raise ExecutionError('BINDING_PERMIT_REQUIRED')
         assert permit is not None
         if not await self._check_readyz(binding, permit, stage_kind=stage_kind, now=now):

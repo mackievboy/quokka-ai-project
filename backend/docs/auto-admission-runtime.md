@@ -109,3 +109,7 @@ submit_until이나 신규 접수용 readyz/launcher 상태를 다시 요구하�
 `reconcile-channel`로 동일 Image job의 GET 결과를 대조한다. 자동 신규 POST나
 재생성으로 바꾸지 않으며, 자동 selector가 unknown을 새 제출 후보로 재접수하지 않는다.
 회수용 readyz 우회는 신규 제출 권한을 부여하지 않는다.
+
+지정 작업의 `run_once_for(binding, stage_kind='channel' 또는 'post')`도 같은 회수
+검증을 적용한다. `stage_kind` 생략 시 기본값은 기존대로 image이므로 제출 마감 이후
+실행은 거부한다. 내부 permit 검증은 단계 인자를 필수로 받아 전달 누락을 차단한다.

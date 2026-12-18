@@ -22,6 +22,24 @@ from test_ad_permit_factory import (
 
 
 class SubmissionCollectionTests(IsolatedAsyncioTestCase):
+    def designated_supervisor(self, permit, now, http):
+        from contextlib import asynccontextmanager
+        worker = SimpleNamespace(run_once=AsyncMock(return_value=True))
+        auth = AsyncMock()
+        opened = []
+
+        class Factory:
+            @asynccontextmanager
+            async def open_bound_worker(self, target, grant):
+                opened.append(target)
+                yield BoundExecutionUnit(target, worker, target, grant.binding)
+
+        supervisor = BoundWorkerSupervisor(
+            permit_provider=SimpleNamespace(get_permit=AsyncMock(return_value=permit)),
+            worker_factory=Factory(), readyz_checker=V6ImageReadyzChecker(http, auth, RUNTIME_PINS),
+            clock=lambda: now)
+        return supervisor, worker, auth, opened
+
     def bundle(self, *, now, recovery=False):
         binding = fixtures.PermitHandoffVerificationTests()._binding()
         artifacts = _build_permit_artifacts(binding)
@@ -99,6 +117,53 @@ class SubmissionCollectionTests(IsolatedAsyncioTestCase):
                 await checker.check_ready(permit.binding, permit, stage_kind='image', now=now)
             auth.assert_not_awaited()
             self.assertEqual(calls, [])
+
+    async def test_designated_channel_and_post_collect_after_cutoff_without_readyz(self):
+        now = BASE_NOW + timedelta(minutes=16)
+        permit = self.bundle(now=now, recovery=True).to_binding_permit(valid_from=BASE_NOW)
+        requests = []
+
+        def closed(request):
+            requests.append(request)
+            return httpx.Response(503)
+
+        async with ServiceHTTP(settings(), transport=httpx.MockTransport(closed)) as http:
+            for stage in ('channel', 'post'):
+                with self.subTest(stage=stage):
+                    supervisor, worker, auth, opened = self.designated_supervisor(permit, now, http)
+                    self.assertTrue(await supervisor.run_once_for(permit.binding, stage_kind=stage))
+                    self.assertEqual(opened, [permit.binding])
+                    worker.run_once.assert_awaited_once_with()
+                    auth.assert_not_awaited()
+            self.assertEqual(requests, [])
+
+    async def test_designated_default_and_explicit_image_stay_closed_after_cutoff(self):
+        now = BASE_NOW + timedelta(minutes=16)
+        permit = self.bundle(now=now, recovery=True).to_binding_permit(valid_from=BASE_NOW)
+        async with ServiceHTTP(settings()) as http:
+            for kwargs in ({}, {'stage_kind': 'image'}):
+                supervisor, worker, auth, opened = self.designated_supervisor(permit, now, http)
+                with self.subTest(kwargs=kwargs), self.assertRaises(ExecutionError) as caught:
+                    await supervisor.run_once_for(permit.binding, **kwargs)
+                self.assertEqual(caught.exception.code, 'BINDING_PERMIT_REQUIRED')
+                self.assertEqual(opened, [])
+                worker.run_once.assert_not_awaited()
+                auth.assert_not_awaited()
+
+    async def test_designated_collection_rejects_expired_permit_and_foreign_binding(self):
+        from uuid import uuid4
+        now = BASE_NOW + timedelta(minutes=16)
+        permit = self.bundle(now=now, recovery=True).to_binding_permit(valid_from=BASE_NOW)
+        async with ServiceHTTP(settings()) as http:
+            for binding, grant in ((permit.binding, replace(permit, expires_at=now)),
+                                   (replace(permit.binding, image_job_id=uuid4()), permit)):
+                for stage in ('channel', 'post'):
+                    supervisor, worker, auth, opened = self.designated_supervisor(grant, now, http)
+                    with self.subTest(stage=stage), self.assertRaises(ExecutionError):
+                        await supervisor.run_once_for(binding, stage_kind=stage)
+                    self.assertEqual(opened, [])
+                    worker.run_once.assert_not_awaited()
+                    auth.assert_not_awaited()
 
     async def test_collection_still_rejects_expired_permit_binding_and_runtime_pin_changes(self):
         now = BASE_NOW + timedelta(minutes=16)
