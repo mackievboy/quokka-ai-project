@@ -1,5 +1,6 @@
 """Only synthetic data. No real DB, R2, Instagram or publish attempts."""
 from datetime import datetime, timedelta, timezone
+from dataclasses import replace
 from copy import deepcopy
 import json
 from types import SimpleNamespace
@@ -41,7 +42,8 @@ class OwnerInstagramTests(IsolatedAsyncioTestCase):
             confirmed_result=dict(revision=1, instagram_caption="Owner text", hashtags=["#food"]),
             assets=dict(sns_final=SimpleNamespace(sha256="d"*64, content_type="image/png")))
         self.args = self.actor, self.store, self.job
-        self.source = approved_input(*self.args, "123", self.view, self.approval, SNAPSHOT)
+        self.source = replace(approved_input(*self.args, "123", self.view, self.approval, SNAPSHOT),
+                              expected_caption="Final caption")
         self.plan = PreparedPublication(self.source.spec.request_id, "123", "987", "Final caption",
             self.source.spec.items, (0,), (), self.source.spec.valid_until)
         self.saved = dict(plan=self.plan.data(), state="prepared", plan_hash=self.plan.sha256, media_id=None)

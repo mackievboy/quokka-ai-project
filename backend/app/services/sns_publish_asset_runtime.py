@@ -42,13 +42,15 @@ async def mount_publish_assets_if_enabled(app,resources,*,environ=None,approver_
         settings=approver_database_settings(env)
         approver_pool=await open_database(settings)
         resources.push_async_callback(close_database,approver_pool,settings.connect_timeout)
-    database=ApproverPublishAssetDatabase(approver_pool)
+    from app.services.sns_caption_consent import consent_enabled
+    caption_consents=consent_enabled(env)
+    database=ApproverPublishAssetDatabase(approver_pool,caption_consents=caption_consents)
     # Prove the exact session identity/RLS/grants before mounting the API. Actor
     # context is intentionally not set during this read-only startup audit.
     from app.services.sns_approvals import audit_approver
     async with approver_pool.acquire(timeout=5) as connection:
         async with connection.transaction(readonly=True):
-            await audit_approver(connection,write=False,publish_assets=True)
+            await audit_approver(connection,write=False,publish_assets=True,caption_consents=caption_consents)
     if components is None:
         settings=load_publish_jpeg_r2_settings(env_file=None,environ=env)
         components=await resources.enter_async_context(open_publish_jpeg_r2_components(settings=settings))

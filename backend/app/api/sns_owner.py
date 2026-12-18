@@ -27,7 +27,7 @@ def attach_instagram(app, *, publisher_pool, account, connection, sign_jpeg, clo
                      publish_asset_store):
     """Compose before startup. Requires a valid publish_asset_store (Fail-Closed)."""
     store = _require_publish_asset_store(publish_asset_store)
-    publications = PublicationRepository(publisher_pool)
+    publications = PublicationRepository(publisher_pool,caption_consents=True)
 
     async def read(actor, store_id, job):
         load = owner_source(app.state.runtime.repository, publications, account)
@@ -42,6 +42,7 @@ def attach_instagram(app, *, publisher_pool, account, connection, sign_jpeg, clo
         clock_policy,
         publish_asset_store=store,
         require_publish_asset_store=True,
+        require_caption_consent=True,
     )
     app.include_router(instagram_router(service))
     return service

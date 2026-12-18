@@ -15,10 +15,12 @@ class ApproverPublishAssetDatabase:
     membership, undeleted store, job ownership and the transaction-local store.
     R2/LLM operations happen after this context exits.
     """
-    def __init__(self, pool, *, timeout=5):
+    def __init__(self, pool, *, timeout=5,caption_consents=False):
         require(type(timeout) in (int,float) and math.isfinite(timeout) and 0<timeout<=10,
                 'INVALID_PUBLICATION_CONFIGURATION')
         self.pool,self.timeout=pool,timeout
+        require(type(caption_consents) is bool,'INVALID_PUBLICATION_CONFIGURATION')
+        self.caption_consents=caption_consents
 
     @asynccontextmanager
     async def transaction(self, actor, store_id, *, readonly=False):
@@ -30,7 +32,8 @@ class ApproverPublishAssetDatabase:
                     async with connection.transaction(isolation='read_committed',readonly=readonly):
                         if not readonly:
                             await connection.execute('SET TRANSACTION READ WRITE')
-                        await audit_approver(connection,write=not readonly,publish_assets=True)
+                        await audit_approver(connection,write=not readonly,publish_assets=True,
+                                             caption_consents=self.caption_consents)
                         await connection.fetchval("SELECT set_config('quokka.user_id',$1,true)",str(actor))
                         await connection.fetchval("SELECT set_config('quokka.publish_asset_store_id',$1,true)",str(store_id))
                         yield connection

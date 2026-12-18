@@ -1,0 +1,156 @@
+{
+  "scope": "mock_meta_no_publication",
+  "records": [
+    {
+      "name": "korean_multiline",
+      "payload": {
+        "request_id": "00000000-0000-0000-0000-000000000064",
+        "prepare_call_id": "00000000-0000-0000-0000-0000000000c8",
+        "deadline_at": "2026-12-16T08:16:00+00:00",
+        "images": [
+          "https://synthetic.invalid/approved.jpg?fixture=1"
+        ],
+        "url_expires_at": "2026-12-16T08:30:00+00:00",
+        "stores": [
+          {
+            "name": "합성 닭강정",
+            "place": "합성 광장",
+            "start_at": "2026-12-16T17:00:00+09:00",
+            "end_at": "2026-12-16T22:00:00+09:00",
+            "post": "바삭한 닭강정\n따뜻하게 준비합니다.",
+            "hashtags": [
+              "#닭강정",
+              "#푸드트럭"
+            ]
+          }
+        ]
+      },
+      "preview_caption": "바삭한 닭강정\n따뜻하게 준비합니다.\n\n🚚 합성 닭강정\n📍 합성 광장\n⏰ 12월 16일(수) 17:00~22:00\n#닭강정 #푸드트럭",
+      "caption_sha256": "ca3885eea5da9f398e49d7fac83900d1eaa263d3452991d7b440bb534bbaa085",
+      "response": {
+        "prepare_request_id": "65ca7f17-2c38-4610-ab33-dad8385a5b01",
+        "outcome": "PREPARED",
+        "meta_attempted": true,
+        "meta_request_id": null,
+        "error_code": null,
+        "result": "prepared",
+        "request_id": "00000000-0000-0000-0000-000000000064",
+        "prepare_call_id": "00000000-0000-0000-0000-0000000000c8",
+        "account_id": "17840000000000001",
+        "container_id": "400",
+        "included_indexes": [
+          0
+        ],
+        "excluded_images": [],
+        "single_image_fallback": false,
+        "caption": "바삭한 닭강정\n따뜻하게 준비합니다.\n\n🚚 합성 닭강정\n📍 합성 광장\n⏰ 12월 16일(수) 17:00~22:00\n#닭강정 #푸드트럭",
+        "prepared_at": "2026-12-16T08:00:00Z",
+        "execution_finished_at": "2026-12-16T08:00:00Z",
+        "expires_at": "2026-12-17T08:00:00Z"
+      },
+      "meta_calls": 2,
+      "publish_calls": 0
+    },
+    {
+      "name": "whitespace_without_hashtags",
+      "payload": {
+        "request_id": "00000000-0000-0000-0000-000000000065",
+        "prepare_call_id": "00000000-0000-0000-0000-0000000000c9",
+        "deadline_at": "2026-12-16T08:16:00+00:00",
+        "images": [
+          "https://synthetic.invalid/approved.jpg?fixture=1"
+        ],
+        "url_expires_at": "2026-12-16T08:30:00+00:00",
+        "stores": [
+          {
+            "name": "  합성  푸드트럭\n2호  ",
+            "place": "합성\t광장",
+            "start_at": "2026-12-16T17:00:00+09:00",
+            "end_at": "2026-12-16T22:00:00+09:00",
+            "post": "  오늘의 메뉴\n맛있게 준비했습니다.  ",
+            "hashtags": []
+          }
+        ]
+      },
+      "preview_caption": "오늘의 메뉴\n맛있게 준비했습니다.\n\n🚚 합성 푸드트럭 2호\n📍 합성 광장\n⏰ 12월 16일(수) 17:00~22:00",
+      "caption_sha256": "f406a8b6e7ae2a245fb6d281053206887bd683aadaa19b331e9ee65e070ea9ca",
+      "response": {
+        "prepare_request_id": "f263d8a4-34f2-4845-8904-5485cbaba7b0",
+        "outcome": "PREPARED",
+        "meta_attempted": true,
+        "meta_request_id": null,
+        "error_code": null,
+        "result": "prepared",
+        "request_id": "00000000-0000-0000-0000-000000000065",
+        "prepare_call_id": "00000000-0000-0000-0000-0000000000c9",
+        "account_id": "17840000000000001",
+        "container_id": "400",
+        "included_indexes": [
+          0
+        ],
+        "excluded_images": [],
+        "single_image_fallback": false,
+        "caption": "오늘의 메뉴\n맛있게 준비했습니다.\n\n🚚 합성 푸드트럭 2호\n📍 합성 광장\n⏰ 12월 16일(수) 17:00~22:00",
+        "prepared_at": "2026-12-16T08:00:00Z",
+        "execution_finished_at": "2026-12-16T08:00:00Z",
+        "expires_at": "2026-12-17T08:00:00Z"
+      },
+      "meta_calls": 2,
+      "publish_calls": 0
+    },
+    {
+      "name": "utc_with_five_hashtags",
+      "payload": {
+        "request_id": "00000000-0000-0000-0000-000000000066",
+        "prepare_call_id": "00000000-0000-0000-0000-0000000000ca",
+        "deadline_at": "2026-12-16T08:16:00+00:00",
+        "images": [
+          "https://synthetic.invalid/approved.jpg?fixture=1"
+        ],
+        "url_expires_at": "2026-12-16T08:30:00+00:00",
+        "stores": [
+          {
+            "name": "합성 닭강정",
+            "place": "합성 광장",
+            "start_at": "2026-12-16T08:00:00Z",
+            "end_at": "2026-12-16T13:00:00Z",
+            "post": "오늘도 따뜻하게 준비합니다.",
+            "hashtags": [
+              "#닭강정",
+              "#푸드트럭",
+              "#합성메뉴",
+              "#합성광장",
+              "#저녁메뉴"
+            ]
+          }
+        ]
+      },
+      "preview_caption": "오늘도 따뜻하게 준비합니다.\n\n🚚 합성 닭강정\n📍 합성 광장\n⏰ 12월 16일(수) 17:00~22:00\n#닭강정 #푸드트럭 #합성메뉴 #합성광장 #저녁메뉴",
+      "caption_sha256": "8164d1b402a49fa031cc38c8cc24cc196ce256fe0182ac59e69f6752c48efe2d",
+      "response": {
+        "prepare_request_id": "8f907142-64b0-48cb-9ff4-6c53ede93e64",
+        "outcome": "PREPARED",
+        "meta_attempted": true,
+        "meta_request_id": null,
+        "error_code": null,
+        "result": "prepared",
+        "request_id": "00000000-0000-0000-0000-000000000066",
+        "prepare_call_id": "00000000-0000-0000-0000-0000000000ca",
+        "account_id": "17840000000000001",
+        "container_id": "400",
+        "included_indexes": [
+          0
+        ],
+        "excluded_images": [],
+        "single_image_fallback": false,
+        "caption": "오늘도 따뜻하게 준비합니다.\n\n🚚 합성 닭강정\n📍 합성 광장\n⏰ 12월 16일(수) 17:00~22:00\n#닭강정 #푸드트럭 #합성메뉴 #합성광장 #저녁메뉴",
+        "prepared_at": "2026-12-16T08:00:00Z",
+        "execution_finished_at": "2026-12-16T08:00:00Z",
+        "expires_at": "2026-12-17T08:00:00Z"
+      },
+      "meta_calls": 2,
+      "publish_calls": 0
+    }
+  ],
+  "producer_commit": "f1238474fce98f74ee18d3a294c376411b58047c"
+}

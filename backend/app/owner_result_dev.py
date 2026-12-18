@@ -205,6 +205,8 @@ async def development_lifespan(app):
         try:
             from app.services.sns_publish_asset_runtime import mount_publish_assets_if_enabled
             await mount_publish_assets_if_enabled(app, resources)
+            from app.services.sns_caption_consent import mount_caption_consents_if_enabled
+            mount_caption_consents_if_enabled(app,environ=os.environ)
             await mount_instagram_if_enabled(app, resources)
             yield
         finally:
@@ -212,6 +214,7 @@ async def development_lifespan(app):
             app.state.publish_asset_store = None
             app.state.publish_asset_db = None
             app.state.publish_asset_service = None
+            app.state.caption_consent_service = None
             app.state.runtime = None
             app.state.images = None
 
