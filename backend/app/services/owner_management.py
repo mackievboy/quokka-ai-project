@@ -12,16 +12,18 @@ from app.services.ad_jobs_sql import OwnerRepository, page_limit
 from app.services.owner_management_values import (StoreValues, MenuValues,
     BusinessSessionValues, merge_management_values)
 from app.services.source_assets import SourceAssetRepository
+from app.services.store_thumbnails import PreparedThumbnail
 from app.services.ad_jobs import OwnerRuntime
 
 
 class ManagementRuntime(OwnerRuntime):
     def __init__(self,verifier,repository,*,decoder,uploader,reservation_seconds,deadline_seconds=12,
-                 photo_concurrency=1,mock_image_handoff=None):
+                 photo_concurrency=1,mock_image_handoff=None,thumbnail_publisher=None):
         super().__init__(verifier,repository,deadline_seconds,mock_image_handoff=mock_image_handoff)
         if reservation_seconds is not None and (type(reservation_seconds) is not int or not 1<=reservation_seconds<=86400):
             raise ValueError('An explicit bounded upload reservation lifetime is required.')
         self.decoder,self.uploader,self.reservation_seconds=decoder,uploader,reservation_seconds
+        self.thumbnail_publisher=thumbnail_publisher
         if type(photo_concurrency) is not int or not 1<=photo_concurrency<=4:
             raise ValueError('A bounded original-photo concurrency is required.')
         self.photo_slots=asyncio.Semaphore(photo_concurrency)
@@ -45,6 +47,17 @@ class ManagementRepository(OwnerRepository):
         async with self.database.transaction(actor) as connection:
             await self.require_store(connection,store_id)
             return dict(await connection.fetchrow(f'SELECT {STORE_FIELDS} FROM public.stores WHERE id=$1',store_id))
+
+    async def has_active_thumbnail(self,actor,store_id,thumbnail_asset_id):
+        if thumbnail_asset_id is None:
+            return False
+        async with self.database.transaction(actor) as connection:
+            await self.require_store(connection,store_id)
+            found=await connection.fetchval(
+                'SELECT id FROM public.image_assets WHERE id=$1 AND store_id=$2 '
+                'AND stored_at IS NOT NULL AND is_public_eligible AND revoked_at IS NULL AND deleted_at IS NULL',
+                thumbnail_asset_id,store_id)
+            return found is not None
 
     async def get_resource(self,actor,store_id,identity,kind):
         table,fields,_,not_found,_,_=RESOURCES[kind]
@@ -135,9 +148,12 @@ class ManagementRepository(OwnerRepository):
                 store_id,actor,operation,key,fingerprint,identity)
             return dict(row),False
 
-    async def update(self,actor,store_id,changes,*,kind='store',identity=None,expected_updated_at=None):
+    async def update(self,actor,store_id,changes,*,kind='store',identity=None,expected_updated_at=None,public_thumbnail=None,reused_thumbnail_id=None):
         if kind=='store': table,fields,model,not_found='stores',STORE_FIELDS,StoreValues,'STORE_NOT_FOUND';identity=store_id
         else: table,fields,model,not_found,_,_=RESOURCES[kind]
+        if public_thumbnail is not None:
+            if kind!='store' or type(public_thumbnail) is not PreparedThumbnail:
+                raise ValueError('Prepared public thumbnail is only valid for store updates.')
         async with self.database.transaction(actor,write=True) as connection:
             await self.require_store(connection,store_id)
             await self._store_lock(connection,store_id)
@@ -146,6 +162,18 @@ class ManagementRepository(OwnerRepository):
                 *([identity] if kind=='store' else [identity,store_id]))
             if row is None: raise OwnerError(not_found)
             if expected_updated_at is not None and row['updated_at']!=expected_updated_at: raise OwnerError('VERSION_CONFLICT')
+            if reused_thumbnail_id is not None:
+                # Recheck under the same locks as the final write: the initial
+                # HTTP-side read is only an optimization, never a binding proof.
+                if (kind!='store' or public_thumbnail is not None
+                        or row['thumbnail_asset_id']!=reused_thumbnail_id
+                        or str(row['photo_asset_id'])!=changes.get('photo_asset_id')):
+                    raise OwnerError('VERSION_CONFLICT')
+                active=await connection.fetchval(
+                    'SELECT id FROM public.image_assets WHERE id=$1 AND store_id=$2 '
+                    'AND stored_at IS NOT NULL AND is_public_eligible AND revoked_at IS NULL '
+                    'AND deleted_at IS NULL FOR UPDATE',reused_thumbnail_id,store_id)
+                if active is None: raise OwnerError('VERSION_CONFLICT')
             current={name:row[name] for name in model.model_fields}
             for name in ('photo_asset_id','image_asset_id'):
                 if current.get(name) is not None: current[name]=str(current[name])
@@ -166,8 +194,27 @@ class ManagementRepository(OwnerRepository):
                 await connection.execute('UPDATE public.menus SET is_featured=false WHERE store_id=$1 AND id<>$2 AND deleted_at IS NULL AND is_featured',store_id,identity)
             for name in ('photo_asset_id','image_asset_id'):
                 if payload.get(name) is not None: payload[name]=UUID(payload[name])
+            previous_thumbnail_id=row['thumbnail_asset_id'] if kind=='store' else None
+            if kind=='store' and public_thumbnail is not None:
+                art=public_thumbnail.artifact
+                if (art.store_id!=store_id or payload.get('photo_asset_id')!=public_thumbnail.source_asset_id
+                        or public_thumbnail.asset_id==public_thumbnail.source_asset_id):
+                    raise ValueError('Public thumbnail binding mismatch.')
+                await connection.execute(
+                    "INSERT INTO public.image_assets "
+                    "(id,store_id,kind,content_type,byte_length,sha256,width,height,stored_at,is_public_eligible) "
+                    "VALUES($1,$2,'store_thumbnail',$3,$4,$5,$6,$7,CURRENT_TIMESTAMP,true)",
+                    public_thumbnail.asset_id,store_id,art.content_type,art.byte_length,art.sha256,art.width,art.height)
+                payload['thumbnail_asset_id']=public_thumbnail.asset_id
+            elif kind=='store' and 'photo_asset_id' in changes and payload.get('photo_asset_id') is None:
+                payload['thumbnail_asset_id']=None
             sets=','.join(name+'=$'+str(i+2) for i,name in enumerate(payload))
             result=await connection.fetchrow(f'UPDATE public.{table} SET {sets} WHERE id=$1 RETURNING {fields}',identity,*payload.values())
+            if kind=='store' and previous_thumbnail_id is not None and result['thumbnail_asset_id']!=previous_thumbnail_id:
+                await connection.execute(
+                    'UPDATE public.image_assets SET revoked_at=CURRENT_TIMESTAMP,is_public_eligible=false '
+                    'WHERE id=$1 AND store_id=$2 AND revoked_at IS NULL',
+                    previous_thumbnail_id,store_id)
             return dict(result)
 
     async def delete(self,actor,store_id,*,kind,identity=None):

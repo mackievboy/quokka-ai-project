@@ -30,6 +30,11 @@ MAX_LIFETIME = timedelta(seconds=125)
 
 
 class OwnerSourceCredentials:
+    key_pattern = KEY_PATTERN
+    bucket = SOURCE_BUCKET
+    upload_path = UPLOAD_PATH
+    read_path = READ_PATH
+
     def __init__(self, http, bearer, endpoint, *, clock=None):
         self.http = http
         self._bearer = bearer
@@ -37,7 +42,7 @@ class OwnerSourceCredentials:
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
     async def issue(self, key, remaining, *, upload):
-        match = KEY_PATTERN.fullmatch(key) if isinstance(key, str) else None
+        match = self.key_pattern.fullmatch(key) if isinstance(key, str) else None
         if match is None:
             raise ExecutionError("INVALID_STORAGE_CREDENTIALS")
         store_id, asset_id = match.groups()
@@ -45,14 +50,14 @@ class OwnerSourceCredentials:
         # have a separate, validated expiration time.
         credential = ServiceCredential(self._bearer, self.clock() + timedelta(seconds=5))
         response = await self.http.request(
-            "POST", UPLOAD_PATH if upload else READ_PATH,
+            "POST", self.upload_path if upload else self.read_path,
             remaining=remaining, credential=credential,
             payload={"store_id": store_id, "asset_id": asset_id},
             require_no_store=True,
         )
         try:
             if (set(response) != RESPONSE_FIELDS or response["object_key"] != key
-                    or response["bucket"] != SOURCE_BUCKET or response["r2_endpoint"] != self.endpoint):
+                    or response["bucket"] != self.bucket or response["r2_endpoint"] != self.endpoint):
                 raise ValueError()
             expires = response["expires_at"]
             if re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", expires) is None:
@@ -85,18 +90,18 @@ class ManagementSourceStore(R2PrivateStore):
 
 
 @asynccontextmanager
-async def _issuer_client(bearer_setting):
+async def _issuer_client(bearer_setting, *, settings_prefix="OWNER_SOURCE", credentials_type=OwnerSourceCredentials):
     try:
-        endpoint = os.environ["OWNER_SOURCE_R2_ENDPOINT"].removesuffix("/")
+        endpoint = os.environ[settings_prefix + "_R2_ENDPOINT"].removesuffix("/")
         if re.fullmatch(r"https://[0-9a-f]{32}\.r2\.cloudflarestorage\.com", endpoint) is None:
             raise ValueError()
-        origin = os.environ["OWNER_SOURCE_ISSUER_ORIGIN"]
+        origin = os.environ[settings_prefix + "_ISSUER_ORIGIN"]
         if urlsplit(origin).path not in ("", "/"):
             raise ValueError()
         bearer = os.environ[bearer_setting]
         if re.fullmatch(r"[A-Za-z0-9._~+/=-]{32,128}", bearer) is None:
             raise ValueError()
-        cafile = os.environ["OWNER_SOURCE_ISSUER_CA_CERT"]
+        cafile = os.environ[settings_prefix + "_ISSUER_CA_CERT"]
         if not cafile:
             raise ValueError()
         tls_context = await asyncio.to_thread(ssl.create_default_context, cafile=cafile)
@@ -107,7 +112,7 @@ async def _issuer_client(bearer_setting):
     except (KeyError, TypeError, ValueError, OSError):
         raise ExecutionError("INVALID_STORAGE_CONFIGURATION") from None
     async with ServiceHTTP(settings) as http:
-        yield OwnerSourceCredentials(http, bearer, endpoint)
+        yield credentials_type(http, bearer, endpoint)
 
 
 @asynccontextmanager
