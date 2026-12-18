@@ -27,6 +27,7 @@ ISSUE_PATH = "/internal/r2/temporary-credentials"
 JOB_ISSUE_PATH = "/internal/r2/ad-job-credentials"
 SOURCE_UPLOAD_PATH = "/internal/r2/owner-source-upload-credentials"
 SOURCE_READ_PATH = "/internal/r2/owner-source-read-credentials"
+THUMBNAIL_UPLOAD_PATH = "/internal/r2/store-thumbnail-upload-credentials"
 DEVELOPMENT_BUCKET = "quokka-dev-store-thumbnails"
 RESULTS_BUCKET = "quokka-dev-ad-results"
 SOURCE_BUCKET = "quokka-dev-owner-sources"
@@ -52,6 +53,11 @@ SOURCE_SETTINGS = (
 )
 PUBLISH_WRITE_SETTINGS = ("R2_PUBLISH_JPEG_WRITE_ACCESS_KEY_ID", "R2_PUBLISH_JPEG_WRITE_SECRET_ACCESS_KEY",
                           "R2_PUBLISH_JPEG_UPLOAD_BEARER")
+THUMBNAIL_WRITE_SETTINGS = (
+    "R2_THUMBNAIL_UPLOAD_PARENT_ACCESS_KEY_ID",
+    "R2_THUMBNAIL_UPLOAD_PARENT_SECRET_ACCESS_KEY",
+    "R2_THUMBNAIL_UPLOAD_SERVICE_BEARER",
+)
 ERRORS = {
     400: ("INVALID_CREDENTIAL_REQUEST", "The credential request is invalid."),
     401: ("SERVICE_AUTHENTICATION_FAILED", "Service authentication failed."),
@@ -251,7 +257,8 @@ def create_app(settings: IssuerSettings | None = None, *, job_settings: IssuerSe
                source_settings: SourceIssuerSettings | None = None,
                publish_settings: publish_jpeg.PublishSettings | None = None,
                publish_transport: httpx.AsyncBaseTransport | None = None,
-               publish_write_settings: IssuerSettings | None = None) -> FastAPI:
+               publish_write_settings: IssuerSettings | None = None,
+               thumbnail_write_settings: IssuerSettings | None = None) -> FastAPI:
     """Mount the issuer without exposing schema or interactive documentation routes."""
     config = settings if settings is not None else IssuerSettings.from_environment()
     job = _job_settings(config) if settings is None and job_settings is None else job_settings
@@ -296,6 +303,28 @@ def create_app(settings: IssuerSettings | None = None, *, job_settings: IssuerSe
                 or re.fullmatch(r"[!-~]{32,128}", writer.parent_secret_access_key) is None
                 or re.fullmatch(r"[A-Za-z0-9._~+/=-]{32,128}", writer.service_bearer) is None):
             raise RuntimeError("Missing, reused or invalid R2 publish JPEG write settings.")
+
+    thumbnail_writer = thumbnail_write_settings
+    if settings is None and thumbnail_writer is None and any(name in os.environ for name in THUMBNAIL_WRITE_SETTINGS):
+        thumbnail_writer = IssuerSettings(config.account_id, *(os.environ.get(name, "") for name in THUMBNAIL_WRITE_SETTINGS))
+    if thumbnail_writer is not None:
+        all_existing = source_credentials | {
+            value for old in (config, job, writer) if old
+            for value in (old.parent_access_key_id, old.parent_secret_access_key, old.service_bearer)
+        }
+        if publication is not None:
+            all_existing |= publication.secrets
+        thumb_secrets = {
+            thumbnail_writer.parent_access_key_id,
+            thumbnail_writer.parent_secret_access_key,
+            thumbnail_writer.service_bearer,
+        }
+        if (thumbnail_writer.account_id != config.account_id or len(thumb_secrets) != 3
+                or thumb_secrets & all_existing
+                or re.fullmatch(r"[A-Za-z0-9_+/=-]{1,128}", thumbnail_writer.parent_access_key_id) is None
+                or re.fullmatch(r"[!-~]{32,128}", thumbnail_writer.parent_secret_access_key) is None
+                or re.fullmatch(r"[A-Za-z0-9._~+/=-]{32,128}", thumbnail_writer.service_bearer) is None):
+            raise RuntimeError("Missing, reused or invalid R2 store thumbnail write settings.")
 
     @asynccontextmanager
     async def lifespan(app):
@@ -390,6 +419,31 @@ def create_app(settings: IssuerSettings | None = None, *, job_settings: IssuerSe
         @app.post(SOURCE_READ_PATH)
         async def issue_source_read(request: Request) -> JSONResponse:
             return await issue_source(request, upload=False)
+
+    if thumbnail_writer is not None:
+        @app.post(THUMBNAIL_UPLOAD_PATH)
+        async def issue_thumbnail_upload(request: Request) -> JSONResponse:
+            if not _authenticated(request, thumbnail_writer.service_bearer):
+                return _error(401)
+            try:
+                payload = await _read_payload(request)
+                if (set(payload) != {"store_id", "asset_id"}
+                        or not all(_canonical_uuid(value) for value in payload.values())):
+                    raise InvalidCredentialRequest()
+            except InvalidCredentialRequest:
+                return _error(400)
+            key = f"stores/{payload['store_id']}/thumbnails/{payload['asset_id']}.jpg"
+            try:
+                credentials = _sign_credentials(
+                    thumbnail_writer, DEVELOPMENT_BUCKET, ["PutObject", "GetObject"], [key], RELAY_TTL_SECONDS)
+            except Exception:
+                return _error(503)
+            return JSONResponse({
+                "bucket": DEVELOPMENT_BUCKET,
+                "r2_endpoint": f"https://{thumbnail_writer.r2_host}",
+                "object_key": key,
+                **credentials,
+            })
 
     if publication is not None:
         reader = IssuerSettings(config.account_id, publication.access_key_id,

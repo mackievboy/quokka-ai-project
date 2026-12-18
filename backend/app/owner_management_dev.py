@@ -23,6 +23,7 @@ from app.services.owner_management import ManagementRepository,ManagementRuntime
 from app.services.source_assets import OriginalUpload
 from app.services.source_jpeg import SourceJPEGLimits,SourceJPEGDecoder
 from app.services.storage import R2PrivateStore
+from app.services.store_thumbnails import DEFAULT_THUMBNAIL_MAX_BYTES, StoreThumbnailPublisher
 
 
 def assemble_management(runtime,*,lifespan_handler):
@@ -55,9 +56,10 @@ def create_app():
                 async with asyncio.timeout(settings.connect_timeout):
                     pool=await open_database(settings)
                     resources.push_async_callback(close_database,pool,settings.connect_timeout)
+                    thumbnail_factory=os.environ.get('OWNER_THUMBNAIL_STORAGE_FACTORY')
                     async with pool.acquire(timeout=settings.connect_timeout) as connection:
                         async with connection.transaction(readonly=True):
-                            await audit_management_connection(connection)
+                            await audit_management_connection(connection,thumbnails=bool(thumbnail_factory))
                     verifier=await resources.enter_async_context(jwt_verifier(load_jwt_settings(env_file=None)))
                 repository=ManagementRepository(ManagementDatabase(pool),ad_input_preflight=prepare_input)
                 decoder=SourceJPEGDecoder(SourceJPEGLimits(10485760,4096,4096,12000000),
@@ -76,10 +78,23 @@ def create_app():
                     if not isinstance(storage,R2PrivateStore):
                         raise ConfigurationError('The bounded private R2 store is required.')
                     uploader=OriginalUpload(repository.sources,storage)
+                thumbnail_publisher=None
+                if thumbnail_factory:
+                    if (uploader is None or lifetime is None
+                            or re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*:[A-Za-z_]\w*',thumbnail_factory) is None):
+                        raise ConfigurationError('A reviewed thumbnail storage factory and source uploader are required.')
+                    t_module,t_name=thumbnail_factory.split(':')
+                    t_storage=await resources.enter_async_context(getattr(import_module(t_module),t_name)())
+                    if not isinstance(t_storage,R2PrivateStore):
+                        raise ConfigurationError('The bounded private R2 store is required for public thumbnails.')
+                    thumb_max_bytes=_integer('THUMBNAIL_MAX_BYTES',default=DEFAULT_THUMBNAIL_MAX_BYTES,maximum=16777216)
+                    thumbnail_publisher=StoreThumbnailPublisher(
+                        uploader,t_storage,max_bytes=thumb_max_bytes,reservation_seconds=lifetime)
                 application.state.owner_runtime=ManagementRuntime(verifier,repository,decoder=decoder,
                     uploader=uploader,reservation_seconds=lifetime,
                     mock_image_handoff=mock_handoff,
-                    photo_concurrency=_integer('OWNER_SOURCE_PHOTO_CONCURRENCY',default=1,maximum=4))
+                    photo_concurrency=_integer('OWNER_SOURCE_PHOTO_CONCURRENCY',default=1,maximum=4),
+                    thumbnail_publisher=thumbnail_publisher)
                 yield
             finally:
                 application.state.owner_runtime=None

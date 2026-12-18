@@ -43,9 +43,27 @@ SOURCE_SELECT = {
     'owner_source_assets': columns('id store_id object_key content_type byte_length sha256 width height stored_at revoked_at state')}
 
 
-async def audit_management_connection(connection, *, readonly=True):
+THUMBNAIL_SELECT = {
+    **SELECT,
+    'image_assets': columns('id store_id kind object_key content_type byte_length sha256 width height stored_at is_public_eligible revoked_at deleted_at created_at'),
+}
+THUMBNAIL_INSERT = {
+    **INSERT,
+    'image_assets': columns('id store_id kind content_type byte_length sha256 width height stored_at is_public_eligible'),
+}
+THUMBNAIL_UPDATE = {
+    **UPDATE,
+    'stores': UPDATE['stores'] | {'thumbnail_asset_id'},
+    'image_assets': columns('stored_at is_public_eligible revoked_at'),
+}
+
+
+async def audit_management_connection(connection, *, readonly=True, thumbnails=False):
+    select = THUMBNAIL_SELECT if thumbnails else SELECT
+    insert = THUMBNAIL_INSERT if thumbnails else INSERT
+    update = THUMBNAIL_UPDATE if thumbnails else UPDATE
     await _audit(connection,readonly=readonly,login='quokka_owner_management_login',
-        groups={'quokka_owner_management','quokka_owner_api'},select=SELECT,insert=INSERT,update=UPDATE)
+        groups={'quokka_owner_management','quokka_owner_api'},select=select,insert=insert,update=update)
 
 
 async def audit_source_reader(connection, *, readonly=True):
