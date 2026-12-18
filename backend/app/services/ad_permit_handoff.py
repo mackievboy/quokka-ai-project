@@ -334,7 +334,7 @@ class VerifiedPermitBundle:
     open_signal: PermitOpenSignal
 
     def to_binding_permit(self, *, valid_from: datetime) -> BindingPermit:
-        effective_expiry = min(self.permit_expires_at, self.open_signal.submit_until)
+        effective_expiry = self.permit_expires_at
         return BindingPermit(
             binding=self.binding,
             store_id=self.binding.store_id,
@@ -386,6 +386,7 @@ def verify_permit_signals(
     now: datetime,
     expected_request_id: UUID | None = None,
     expected_reservation_id: UUID | None = None,
+    require_submission_open: bool = True,
 ) -> VerifiedPermitBundle:
     """Strictly verify all 4 permit-handoff artifacts against binding & 3 runtime SHAs."""
     if type(binding) is not RevisionBinding or binding.revision != 1 or binding.image_revision != 1:
@@ -491,7 +492,9 @@ def verify_permit_signals(
     )
 
     # 6. Check expiry against current UTC time
-    if current_time >= permit_expires_at or current_time >= open_signal.submit_until:
+    if type(require_submission_open) is not bool:
+        raise ExecutionError('INVALID_EXECUTION_POLICY')
+    if current_time >= permit_expires_at or (require_submission_open and current_time >= open_signal.submit_until):
         raise ExecutionError('PERMIT_EXPIRED')
 
     return VerifiedPermitBundle(
@@ -737,6 +740,7 @@ class FileBindingPermitProvider:
             now=now,
             expected_request_id=facts.get('request_id'),
             expected_reservation_id=facts.get('reservation_id'),
+            require_submission_open=False,
         )
         # Fail closed on duplicate or conflicting issue-result before DB claim or external calls!
         self.receipt_ledger.check_response(

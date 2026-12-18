@@ -11,8 +11,9 @@ Stage separation:
 - `image` / `channel` / `post`: require verified `FileBindingPermitProvider`
   (issue-result, intake-approval, job-permit, open.json, 3-way HTTP/Worker/Intake
   runtime SHA checks, mock_only rejection, expiry check, duplicate-response guard)
-  AND authenticated `V6ImageReadyzChecker` (`/readyz` HTTP runtime SHA + open
-  admission check for `image`) BEFORE assembling the bound worker or claiming DB.
+  The image stage additionally requires authenticated `/readyz` with open admission.
+  Channel/Post recovery validates binding, pins and the collection permit without
+  asking the new-generation readiness endpoint to reopen admission.
 """
 import asyncio
 from collections.abc import Awaitable, Callable
@@ -144,7 +145,7 @@ class SQLRunnableBindingSelector:
 
 
 class V6ImageReadyzChecker:
-    """Verifies authenticated Image /readyz (HTTP runtime SHA + admission state) before DB claim."""
+    """Check the collection permit for reads; require live readiness only for submission."""
 
     def __init__(
         self,
@@ -172,16 +173,20 @@ class V6ImageReadyzChecker:
         now: datetime,
     ) -> bool:
         if (
-            type(binding) is not RevisionBinding
+            stage_kind not in ('image', 'channel', 'post')
+            or type(binding) is not RevisionBinding
             or type(permit) is not BindingPermit
             or not permit.matches_binding(binding)
-            or not permit.is_authorized(now)
+            or not permit.is_authorized(now, require_submission=stage_kind == 'image')
             or not permit.scope
             or permit.http_runtime_sha256 != self.runtime_pins.http_sha256
             or permit.worker_runtime_sha256 != self.runtime_pins.worker_sha256
             or permit.intake_runtime_sha256 != self.runtime_pins.intake_sha256
         ):
             raise ExecutionError('BINDING_PERMIT_MISMATCH')
+
+        if stage_kind != 'image':
+            return True
 
         access = await self.image_credentials(binding, 'readyz', self.timeout_seconds)
         if (
@@ -371,6 +376,13 @@ class V6PermittedBoundWorkerFactory:
         current_reader = self.current_input_factory(binding, permit)
         saved_brief = self.saved_brief_factory(binding, permit)
 
+        async def permitted_credentials(target, purpose, remaining):
+            access = await self.image_credentials(target, purpose, remaining)
+            if (target != binding or not permit.is_authorized(
+                    datetime.now(timezone.utc), require_submission=purpose == 'submit')):
+                raise ExecutionError('BINDING_PERMIT_REQUIRED')
+            return access
+
         if self.worker_assembler is not None:
             worker = await self.worker_assembler(
                 scoped_repo, route, permit, source_reader, current_reader, saved_brief
@@ -382,7 +394,7 @@ class V6PermittedBoundWorkerFactory:
                 self.llm_credentials,
                 self.image_http,
                 route,
-                self.image_credentials,
+                permitted_credentials,
                 source_reader,
                 current_reader,
                 self.business_projection,
@@ -475,9 +487,15 @@ class ScopedNativeWorker:
         self.native.approval()
         await self.verify_source(binding)
         now = datetime.now(timezone.utc)
-        if not permit.is_authorized(now) or not await self.gate.allow_execution(now):
+        if not permit.is_authorized(now, require_submission=False) or not await self.gate.allow_execution(now):
             raise ExecutionError('BINDING_PERMIT_REQUIRED')
-        yield BoundExecutionUnit(binding, self.native.worker, binding, permit.binding)
+        previous = self.native._image_operation_guard
+        self.native._image_operation_guard = lambda purpose: permit.is_authorized(
+            datetime.now(timezone.utc), require_submission=purpose == 'submit')
+        try:
+            yield BoundExecutionUnit(binding, self.native.worker, binding, permit.binding)
+        finally:
+            self.native._image_operation_guard = previous
 
 
 _AUTO_PROFILE_FIELDS = {

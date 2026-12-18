@@ -11,6 +11,8 @@ from uuid import UUID, uuid4
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import test_ad_auto_worker_postgres as previous
 from app.core.management_database import SourceReaderDatabase
+from app.core.config import DatabaseSettings
+from app.services.ad_auto_admission_runtime import AdmissionRuntimeSettings, open_admission_runtime
 from app.schemas.ad_jobs import JobView, InputSnapshot
 from app.services.ad_auto_coordinator import (AcceptedAdJobCandidate, AdmissionSourceAsset,
     AdmissionClaim, AdmissionCoordinator, CoordinatorConfig, registration_request_key)
@@ -207,6 +209,40 @@ asyncio.run(main())
             else:raise AssertionError('Excess grant was not rejected')
         finally:await admin.execute('REVOKE SELECT(id) ON ad_auto_cost.policies FROM quokka_auto_cost_call')
         print('PASS: function-only limited cost account, no policy approval/edit privileges, excess grant rejected',flush=True)
+
+        # The real admission composition uses three fresh, audited TLS pools.
+        # This only adjusts the disposable fixture's queue, never a shared DB.
+        await admin.execute('UPDATE ad_execution.control SET max_pending=100 WHERE id')
+        target,unselected=await candidate(),await candidate()
+        approved_policy=await policy()
+        def db_settings(role):
+            return DatabaseSettings('127.0.0.1',port,role,password,'postgres',certificate,
+                pool_max_size=1,connect_timeout=10,command_timeout=10)
+        runtime_settings=AdmissionRuntimeSettings(
+            db_settings('quokka_ad_executor_login'),db_settings('quokka_owner_source_reader'),
+            db_settings('quokka_auto_cost_login'),store,approved_policy,budgets,plan,
+            job_id=target.job_id)
+        async with open_admission_runtime(runtime_settings,enabled=True) as coordinator:
+            result=await coordinator.register_pending()
+            assert result.registered==1,result
+            assert (await coordinator.register_pending()).claimed==0
+        async with open_admission_runtime(runtime_settings,enabled=True) as restarted:
+            assert (await restarted.register_pending()).claimed==0
+        assert await admin.fetchval('SELECT count(*) FROM ad_execution.runs WHERE job_id=$1',target.job_id)==1
+        assert await admin.fetchval('SELECT count(*) FROM ad_auto_cost.reservations WHERE job_id=$1',target.job_id)==1
+        assert not await admin.fetchval('SELECT EXISTS(SELECT 1 FROM ad_execution.heads WHERE job_id=$1)',unselected.job_id)
+        assert not await admin.fetchval('SELECT EXISTS(SELECT 1 FROM ad_auto_cost.reservations WHERE job_id=$1)',unselected.job_id)
+        assert await admin.fetchval('SELECT stage FROM ad_execution.workflows WHERE job_id=$1',target.job_id)=='brief'
+        print('PASS: scoped admission runtime registers one bound job and cost reservation; restart and peer job produce no extra registration',flush=True)
+
+        denied=await candidate()
+        denied_settings=replace(runtime_settings,policy_id=await policy(approved=False),job_id=denied.job_id)
+        async with open_admission_runtime(denied_settings,enabled=True) as coordinator:
+            result=await coordinator.register_pending()
+            assert result.registered==0 and result.skipped==1,result
+        assert not await admin.fetchval('SELECT EXISTS(SELECT 1 FROM ad_execution.heads WHERE job_id=$1)',denied.job_id)
+        assert not await admin.fetchval('SELECT EXISTS(SELECT 1 FROM ad_auto_cost.reservations WHERE job_id=$1)',denied.job_id)
+        print('PASS: composed runtime with an unapproved cost policy creates neither execution nor reservation',flush=True)
     finally:
         for value in pools:await value.close()
         await admin.close()

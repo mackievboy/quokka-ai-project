@@ -528,7 +528,7 @@ class PermitHandoffVerificationTests(IsolatedAsyncioTestCase):
 
 
 class TwoStageSupervisorAndFactoryTests(IsolatedAsyncioTestCase):
-    async def test_brief_runs_before_permit_while_image_channel_post_require_permit_open_and_readyz(self):
+    async def test_brief_precedes_permit_and_only_image_requires_open_readiness(self):
         store_id, job_id = uuid4(), uuid4()
         repo = FakeExecutionRepository(clock=lambda: BASE_NOW)
         repo.add_ad_job(store_id, job_id)
@@ -676,12 +676,15 @@ class TwoStageSupervisorAndFactoryTests(IsolatedAsyncioTestCase):
                 self.assertEqual(permitted_opened, [])
                 self.assertEqual(repo.claim_stage_calls, claims_before)
 
-                # Step 5: Correct HTTP SHA + admission=True -> Image, SNS, Post, Landing all complete!
+                # Step 5: Image is accepted once; closing admission must not block recovery.
                 readyz_state['runtime_sha256'] = HTTP_RUNTIME_SHA
-                for _ in range(4):
+                self.assertTrue(await supervisor.run_once())
+                readyz_state['admission'] = False
+                for _ in range(3):
                     self.assertTrue(await supervisor.run_once())
                 self.assertEqual(repo.heads[job_id]['confirmed_revision'], 1)
                 self.assertEqual(len(permitted_opened), 4)
+                self.assertEqual(readyz_calls, 3)
 
     async def test_store_intro_propagates_identically_through_prepare_v6_input_and_current_reader(self):
         store_id, job_id, asset_id = uuid4(), uuid4(), uuid4()

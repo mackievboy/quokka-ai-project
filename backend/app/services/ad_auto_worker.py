@@ -201,9 +201,9 @@ class BindingPermit:
             and self.engine == expected.engine
         )
 
-    def is_authorized(self, now: datetime) -> bool:
+    def is_authorized(self, now: datetime, *, require_submission: bool = True) -> bool:
         current = _require_aware_utc(now, 'INVALID_EXECUTION_POLICY')
-        if self.submit_until is not None and current >= _require_aware_utc(self.submit_until, 'INVALID_EXECUTION_POLICY'):
+        if require_submission and self.submit_until is not None and current >= _require_aware_utc(self.submit_until, 'INVALID_EXECUTION_POLICY'):
             return False
         return (
             self.approved is True
@@ -347,14 +347,14 @@ class BoundWorkerSupervisor:
         self.scope_rejections = 0
         self.readyz_denials = 0
 
-    def _validate_permit(self, binding: RevisionBinding, permit: BindingPermit | None, now: datetime) -> bool:
+    def _validate_permit(self, binding: RevisionBinding, permit: BindingPermit | None, now: datetime, *, stage_kind: StageKind) -> bool:
         if permit is None:
             self.permit_denials += 1
             return False
         if type(permit) is not BindingPermit or not permit.matches_binding(binding):
             self.scope_rejections += 1
             raise ExecutionError('BINDING_PERMIT_MISMATCH')
-        if not permit.is_authorized(now):
+        if not permit.is_authorized(now, require_submission=stage_kind == 'image'):
             self.permit_denials += 1
             return False
         return True
@@ -390,12 +390,12 @@ class BoundWorkerSupervisor:
             return bool(await run_brief())
 
     async def run_once_for(self, binding: RevisionBinding, *, stage_kind: StageKind = 'image') -> bool:
-        """Verify permit + readyz strictly for one binding, assemble its bound worker, and run 1 step."""
+        """Apply submission/collection checks for one binding and its explicit stage."""
         if type(binding) is not RevisionBinding:
             raise ExecutionError('INVALID_EXECUTION_INPUT')
         now = _require_aware_utc(self.clock(), 'INVALID_EXECUTION_POLICY')
         permit = await self.permit_provider.get_permit(binding, now)
-        if not self._validate_permit(binding, permit, now):
+        if not self._validate_permit(binding, permit, now, stage_kind=stage_kind):
             raise ExecutionError('BINDING_PERMIT_REQUIRED')
         assert permit is not None
         if not await self._check_readyz(binding, permit, stage_kind=stage_kind, now=now):
@@ -430,7 +430,7 @@ class BoundWorkerSupervisor:
                 continue
 
             permit = await self.permit_provider.get_permit(binding, now)
-            if not self._validate_permit(binding, permit, now):
+            if not self._validate_permit(binding, permit, now, stage_kind=stage_kind):
                 LOGGER.info(
                     'Bound-worker supervisor skipped unauthorized binding: job_id=%s revision=%s',
                     binding.job_id,

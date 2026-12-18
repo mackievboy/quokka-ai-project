@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 
 from app.core.config import load_database_settings
 from app.core.database import open_database, close_database
+from app.core.dsn_file import read_dsn_file
 from app.schemas.ad_jobs import InputSnapshot
 from app.services.ad_execution import (Budgets, EnginePin, ExecutionError, RevisionBinding,
     StageLease, WorkflowPlan, prepare_input, snapshot_hash)
@@ -102,7 +103,7 @@ async def _service_credential(spec):
 
 
 def _database(dsn_file, ca_file, *, expected=None):
-    url = _private_bytes(_path(dsn_file), 16384).decode('utf-8').strip()
+    url = read_dsn_file(_path(dsn_file))
     settings = load_database_settings(env_file=None, environ={
         'DATABASE_URL': url, 'DATABASE_SSL_ROOT_CERT': _path(ca_file),
         'DATABASE_POOL_MAX_SIZE': '1', 'DATABASE_COMMAND_TIMEOUT_SECONDS': '10'})
@@ -244,6 +245,15 @@ class NativeRuntime:
             raise ExecutionError('V6_DATABASE_ROLE_REJECTED')
         self.llm_credentials = None
         self._require_image_approval = True
+        self._image_operation_guard = None
+
+    async def image_access(self, binding, purpose, remaining):
+        if binding != self.binding or purpose not in ('readyz', 'submit', 'reconcile', 'asset'):
+            raise ExecutionError('IMAGE_SCOPE_MISMATCH')
+        credential = await _service_credential(self.profile['image'])
+        if self._image_operation_guard is not None and not self._image_operation_guard(purpose):
+            raise ExecutionError('BINDING_PERMIT_REQUIRED')
+        return ImageAccess(self.binding.store_id, self.route.scope, credential)
 
     def approval(self):
         value = _private_object(self.profile['approval_file'])
@@ -314,10 +324,7 @@ class NativeRuntime:
                 return await _service_credential(self.profile['llm'])
 
             async def image_credentials(binding, purpose, remaining):
-                if binding != self.binding or purpose not in ('readyz', 'submit', 'reconcile', 'asset'):
-                    raise ExecutionError('IMAGE_SCOPE_MISMATCH')
-                return ImageAccess(self.binding.store_id, self.route.scope,
-                                   await _service_credential(self.profile['image']))
+                return await self.image_access(binding, purpose, remaining)
 
             self.storage = await self._open_storage(stack)
 

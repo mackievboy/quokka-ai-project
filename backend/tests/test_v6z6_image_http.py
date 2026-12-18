@@ -167,6 +167,37 @@ class NativeHTTPTests(unittest.IsolatedAsyncioTestCase):
         await self.client.lookup(self.binding, 2)
         self.assertEqual(sum(r.method == 'POST' for r in self.requests), 1)
 
+    async def test_lost_acceptance_reply_recovers_same_job_and_asset_with_closed_readiness(self):
+        self.readiness['new_generation_admission'] = True
+        accepted = [False]
+        body = b'synthetic-png-wire-fixture'
+        sha = hashlib.sha256(body).hexdigest()
+        artifact = Artifact('sns_final', 'image/png', len(body), sha, 1, 1)
+
+        def reply(request):
+            if request.method == 'POST':
+                accepted[0] = True
+                self.readiness['new_generation_admission'] = False
+                raise httpx.ReadTimeout('SYNTHETIC_LOST_ACCEPTANCE', request=request)
+            if request.url.path.endswith('/readyz'):
+                if accepted[0]:
+                    return httpx.Response(503)
+                return httpx.Response(200, json=self.readiness, headers=self.headers)
+            if request.url.path.endswith('/assets/final.png'):
+                return httpx.Response(200, content=body, headers={**self.headers,
+                    'Content-Type': 'image/png', 'ETag': '"'+sha+'"'})
+            return httpx.Response(200, json=self.status, headers=self.headers)
+
+        self.reply = reply
+        with self.assertRaises(ServiceHTTPError) as caught:
+            await self.client.submit(self.binding, self.request, self.brief, 2)
+        self.assertEqual(caught.exception.request_state, 'unknown')
+        await self.client.lookup(self.binding, 2)
+        self.assertEqual(await self.client.asset(self.binding, artifact, 2), (body, 'image/png'))
+        self.assertEqual([(r.method, r.url.path) for r in self.requests], [
+            ('GET', '/stores/synthetic-store/readyz'), ('POST', self.client.path),
+            ('GET', self.client.path), ('GET', self.client.path+'/assets/final.png')])
+
     async def test_duplicate_409_is_not_retried_or_treated_as_generated(self):
         self.readiness['new_generation_admission'] = True
         self.reply = lambda req: httpx.Response(409 if req.method == 'POST' else 200,
