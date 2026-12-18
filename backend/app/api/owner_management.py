@@ -19,6 +19,7 @@ from app.schemas.owner_management import (ManagedStore, ManagedMenu, ManagedSess
 from app.services.owner_management_values import StoreValues, MenuValues, BusinessSessionValues
 from app.security.store_access import OwnerError, OwnerUnavailable
 from app.services.source_jpeg import SourceJPEGError
+from app.services.store_thumbnails import record_thumbnail_event
 
 
 MANAGEMENT_FIELDS=('name','description','category_code','base_region_code','photo_asset_id','is_public',
@@ -126,6 +127,7 @@ def create_management_router(runtime):
             values=instants(await json_input(request))
             expected=values.pop('expected_updated_at',None)
             public_thumbnail=None
+            reused_thumbnail_id=None
             publisher=getattr(current,'thumbnail_publisher',None)
             if publisher is not None and 'photo_asset_id' in values and values['photo_asset_id'] is not None:
                 raw_photo=values['photo_asset_id']
@@ -149,6 +151,8 @@ def create_management_router(runtime):
                         and current_thumb is not None
                         and await current.repository.has_active_thumbnail(actor,store_id,current_thumb)
                     )
+                    if has_active:
+                        reused_thumbnail_id=current_thumb
                     if not has_active:
                         async with photo_slot(current):
                             remaining=current.deadline_seconds-(asyncio.get_running_loop().time()-started)
@@ -157,8 +161,16 @@ def create_management_router(runtime):
                             public_thumbnail=await publisher.publish_from_source(
                                 actor,store_id,source_uuid,remaining=remaining)
             if public_thumbnail is not None:
+                try:
+                    item=await current.repository.update(
+                        actor,store_id,values,expected_updated_at=expected,public_thumbnail=public_thumbnail)
+                except BaseException:
+                    record_thumbnail_event(public_thumbnail.artifact,'link_uncertain')
+                    raise
+                record_thumbnail_event(public_thumbnail.artifact,'linked')
+            elif reused_thumbnail_id is not None:
                 item=await current.repository.update(
-                    actor,store_id,values,expected_updated_at=expected,public_thumbnail=public_thumbnail)
+                    actor,store_id,values,expected_updated_at=expected,reused_thumbnail_id=reused_thumbnail_id)
             else:
                 item=await current.repository.update(actor,store_id,values,expected_updated_at=expected)
             return {'item':project(ManagedStore,item)}

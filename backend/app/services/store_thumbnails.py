@@ -7,6 +7,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
+import logging
 from io import BytesIO
 from uuid import UUID, uuid4
 
@@ -16,6 +17,21 @@ from app.services.ad_execution import ExecutionError
 DEFAULT_THUMBNAIL_MAX_DIMENSION = 1200
 DEFAULT_THUMBNAIL_MAX_BYTES = 1048576
 _QUALITY_STEPS = (85, 75, 65, 55)
+
+
+def record_thumbnail_event(artifact, event):
+    """Record only immutable candidate identifiers, never source bytes or secrets.
+
+    An upload intent without a confirmed DB link must be reconciled with the DB
+    before deletion, including after cancellation or an uncertain commit.
+    """
+    level = logging.WARNING if event.endswith('uncertain') or event == 'link_skipped' else logging.INFO
+    logging.getLogger(__name__).log(
+        level,
+        'store_thumbnail event=%s store_id=%s asset_id=%s object_key=%s',
+        event, artifact.store_id, artifact.asset_id,
+        thumbnail_key(artifact.store_id, artifact.asset_id),
+    )
 
 
 def thumbnail_key(store_id: UUID, asset_id: UUID) -> str:
@@ -204,6 +220,7 @@ class StoreThumbnailPublisher:
             width=rendered.width,
             height=rendered.height,
         )
+        record_thumbnail_event(artifact, 'upload_started')
         try:
             proof = await self.thumbnail_storage.ensure(
                 (store_id, thumbnail_id),
@@ -213,8 +230,10 @@ class StoreThumbnailPublisher:
                 write_deadline=self.clock() + timedelta(seconds=self.reservation_seconds),
             )
         except asyncio.CancelledError:
+            record_thumbnail_event(artifact, 'upload_uncertain')
             raise
         except Exception:
+            record_thumbnail_event(artifact, 'upload_uncertain')
             raise OwnerUnavailable() from None
 
         expected_key = thumbnail_key(store_id, thumbnail_id)
@@ -225,7 +244,10 @@ class StoreThumbnailPublisher:
             or proof.get("byte_length") != artifact.byte_length
             or proof.get("sha256") != artifact.sha256
         ):
+            record_thumbnail_event(artifact, 'upload_uncertain')
             raise OwnerUnavailable()
+
+        record_thumbnail_event(artifact, 'uploaded')
 
         return PreparedThumbnail(
             asset_id=thumbnail_id,

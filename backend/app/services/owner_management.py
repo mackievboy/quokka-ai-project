@@ -148,7 +148,7 @@ class ManagementRepository(OwnerRepository):
                 store_id,actor,operation,key,fingerprint,identity)
             return dict(row),False
 
-    async def update(self,actor,store_id,changes,*,kind='store',identity=None,expected_updated_at=None,public_thumbnail=None):
+    async def update(self,actor,store_id,changes,*,kind='store',identity=None,expected_updated_at=None,public_thumbnail=None,reused_thumbnail_id=None):
         if kind=='store': table,fields,model,not_found='stores',STORE_FIELDS,StoreValues,'STORE_NOT_FOUND';identity=store_id
         else: table,fields,model,not_found,_,_=RESOURCES[kind]
         if public_thumbnail is not None:
@@ -162,6 +162,18 @@ class ManagementRepository(OwnerRepository):
                 *([identity] if kind=='store' else [identity,store_id]))
             if row is None: raise OwnerError(not_found)
             if expected_updated_at is not None and row['updated_at']!=expected_updated_at: raise OwnerError('VERSION_CONFLICT')
+            if reused_thumbnail_id is not None:
+                # Recheck under the same locks as the final write: the initial
+                # HTTP-side read is only an optimization, never a binding proof.
+                if (kind!='store' or public_thumbnail is not None
+                        or row['thumbnail_asset_id']!=reused_thumbnail_id
+                        or str(row['photo_asset_id'])!=changes.get('photo_asset_id')):
+                    raise OwnerError('VERSION_CONFLICT')
+                active=await connection.fetchval(
+                    'SELECT id FROM public.image_assets WHERE id=$1 AND store_id=$2 '
+                    'AND stored_at IS NOT NULL AND is_public_eligible AND revoked_at IS NULL '
+                    'AND deleted_at IS NULL FOR UPDATE',reused_thumbnail_id,store_id)
+                if active is None: raise OwnerError('VERSION_CONFLICT')
             current={name:row[name] for name in model.model_fields}
             for name in ('photo_asset_id','image_asset_id'):
                 if current.get(name) is not None: current[name]=str(current[name])

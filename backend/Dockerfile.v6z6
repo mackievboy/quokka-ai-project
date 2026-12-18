@@ -12,7 +12,7 @@ RUN --mount=type=bind,source=vendor,target=/wheels,readonly \
 COPY app/ ./app/
 COPY certs/ ./certs/
 COPY uvicorn-log-config.json ./uvicorn-log-config.json
-COPY scripts/run_ad_auto_worker.py scripts/run_v6z6_native_once.py ./scripts/
+COPY scripts/run_ad_auto_worker.py scripts/run_v6z6_native_once.py scripts/backfill_store_public_thumbnails.py ./scripts/
 
 # Management API and worker each require an explicit command.
 CMD ["python", "-B", "-m", "app.services.v6z6_package_check"]

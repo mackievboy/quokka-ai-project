@@ -61,7 +61,7 @@ def create_app():
                         async with connection.transaction(readonly=True):
                             await audit_management_connection(connection,thumbnails=bool(thumbnail_factory))
                     verifier=await resources.enter_async_context(jwt_verifier(load_jwt_settings(env_file=None)))
-                repository=ManagementRepository(ManagementDatabase(pool),ad_input_preflight=prepare_input)
+                repository=ManagementRepository(ManagementDatabase(pool,thumbnails=bool(thumbnail_factory)),ad_input_preflight=prepare_input)
                 decoder=SourceJPEGDecoder(SourceJPEGLimits(10485760,4096,4096,12000000),
                     concurrency=_integer('OWNER_JPEG_DECODE_CONCURRENCY',default=1,maximum=4))
                 resources.push_async_callback(decoder.aclose)

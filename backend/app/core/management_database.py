@@ -138,12 +138,17 @@ class ManagementDatabase:
     worker = False
     management = True
     requires_actor = True
-    audit = staticmethod(audit_management_connection)
 
-    def __init__(self,pool,*,timeout=5.0):
+    def __init__(self,pool,*,timeout=5.0,thumbnails=False):
         if type(timeout) not in (int,float) or not math.isfinite(timeout) or not 0<timeout<=10:
             raise ValueError('A bounded management database budget is required.')
         self.pool,self.timeout = pool,timeout
+        if type(thumbnails) is not bool:
+            raise ValueError('An explicit thumbnail permission mode is required.')
+        self.thumbnails = thumbnails
+
+    async def audit(self,connection,*,readonly=True):
+        await audit_management_connection(connection,readonly=readonly,thumbnails=self.thumbnails)
 
     @asynccontextmanager
     async def transaction(self,actor=None,*,write=False):

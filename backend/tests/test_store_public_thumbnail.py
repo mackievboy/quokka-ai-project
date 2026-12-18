@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 import httpx
@@ -160,12 +161,17 @@ class FakeManagementRepo:
         )
 
     async def update(self, actor: UUID, store_id: UUID, changes: dict, *, kind="store", identity=None,
-                     expected_updated_at=None, public_thumbnail=None):
+                     expected_updated_at=None, public_thumbnail=None, reused_thumbnail_id=None):
         self._authorize(actor, store_id)
         async with self.state.lock:
             row = self.state.store
             if expected_updated_at is not None and row["updated_at"] != expected_updated_at:
                 raise OwnerError("VERSION_CONFLICT")
+            if reused_thumbnail_id is not None:
+                if (row['thumbnail_asset_id'] != reused_thumbnail_id
+                        or str(row['photo_asset_id']) != changes.get('photo_asset_id')
+                        or not await self.has_active_thumbnail(actor,store_id,reused_thumbnail_id)):
+                    raise OwnerError('VERSION_CONFLICT')
             if "photo_asset_id" in changes and changes["photo_asset_id"] is not None:
                 photo_uuid = UUID(changes["photo_asset_id"])
                 if (store_id, photo_uuid) not in self.state.sources:
@@ -587,6 +593,49 @@ class StorePublicThumbnailTests(unittest.IsolatedAsyncioTestCase):
             a["id"] for a in self.state.image_assets.values() if a["revoked_at"] is None and a["is_public_eligible"]
         ]
         self.assertEqual(active_assets, [self.state.store["thumbnail_asset_id"]])
+
+    async def test_reused_thumbnail_conflicts_when_photo_changes_after_precheck(self):
+        first = await self.client.patch(self.store_url, headers=self.owner_headers,
+                                        json={'photo_asset_id': str(SOURCE_1)})
+        self.assertEqual(first.status_code, 200)
+        check = self.repo.has_active_thumbnail
+
+        async def interleave(actor,store_id,asset_id):
+            active = await check(actor,store_id,asset_id)
+            replacement = await self.client.patch(self.store_url, headers=self.owner_headers,
+                                                  json={'photo_asset_id': str(SOURCE_2)})
+            self.assertEqual(replacement.status_code, 200)
+            return active
+
+        with patch.object(self.repo, 'has_active_thumbnail', interleave):
+            response = await self.client.patch(self.store_url, headers=self.owner_headers,
+                                               json={'photo_asset_id': str(SOURCE_1)})
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(self.state.store['photo_asset_id'], SOURCE_2)
+        active = [a['id'] for a in self.state.image_assets.values() if a['revoked_at'] is None]
+        self.assertEqual(active, [self.state.store['thumbnail_asset_id']])
+
+    async def test_db_failure_records_unlinked_candidate_without_secrets(self):
+        with patch.object(self.repo, 'update', AsyncMock(side_effect=OwnerError('VERSION_CONFLICT'))):
+            with self.assertLogs('app.services.store_thumbnails', level='INFO') as captured:
+                response = await self.client.patch(self.store_url, headers=self.owner_headers,
+                                                   json={'photo_asset_id': str(SOURCE_1)})
+        self.assertEqual(response.status_code, 409)
+        self.assertIsNone(self.state.store['thumbnail_asset_id'])
+        candidate_key = next(iter(self.r2_transport.objects))
+        log = '\n'.join(captured.output)
+        self.assertIn('event=upload_started', log)
+        self.assertIn('event=link_uncertain', log)
+        self.assertIn(candidate_key, log)
+        for secret in ('PrivateCameraMaker', 'write-token', self.owner_headers['authorization']):
+            self.assertNotIn(secret, log)
+
+    async def test_upload_cancellation_records_candidate(self):
+        with patch.object(self.thumb_store, 'ensure', AsyncMock(side_effect=asyncio.CancelledError)):
+            with self.assertLogs('app.services.store_thumbnails', level='WARNING') as captured:
+                with self.assertRaises(asyncio.CancelledError):
+                    await self.publisher.publish_from_source(UUID(USER_ID), STORE_ID, SOURCE_1, remaining=5)
+        self.assertIn('event=upload_uncertain', '\n'.join(captured.output))
 
     async def test_8_clearing_photo_clears_and_revokes_thumbnail(self):
         r1 = await self.client.patch(

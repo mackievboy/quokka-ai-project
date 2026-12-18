@@ -23,8 +23,13 @@ from importlib import import_module
 import os
 import re
 import sys
+from pathlib import Path
 from uuid import UUID, uuid4
 
+# Keep the documented `python backend/scripts/...` invocation usable.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.core.logging import configure_logging
 from app.core.config import load_database_settings
 from app.core.database import close_database, open_database
 from app.services.source_assets import SourceArtifact
@@ -33,6 +38,7 @@ from app.services.store_thumbnails import (
     DEFAULT_THUMBNAIL_MAX_BYTES,
     PublicThumbnailArtifact,
     render_public_thumbnail_jpeg,
+    record_thumbnail_event,
 )
 
 CANDIDATES_SQL = """
@@ -64,6 +70,7 @@ def _load_factory(env_name: str):
 
 
 async def run_backfill(*, apply: bool, store_id: UUID | None, timeout_seconds: int) -> int:
+    configure_logging(20)
     env = dict(os.environ)
     if env.get("BACKFILL_DATABASE_URL"):
         env["DATABASE_URL"] = env["BACKFILL_DATABASE_URL"]
@@ -97,6 +104,8 @@ async def run_backfill(*, apply: bool, store_id: UUID | None, timeout_seconds: i
         for row in candidates:
             sid = row["store_id"]
             src_id = row["source_asset_id"]
+            thumb_artifact = None
+            linked = False
             try:
                 source_artifact = SourceArtifact(
                     sid, src_id, row["content_type"], row["byte_length"], row["sha256"]
@@ -119,6 +128,7 @@ async def run_backfill(*, apply: bool, store_id: UUID | None, timeout_seconds: i
                     width=rendered.width,
                     height=rendered.height,
                 )
+                record_thumbnail_event(thumb_artifact, 'upload_started')
                 await thumb_store.ensure(
                     (sid, thumb_id),
                     thumb_artifact,
@@ -144,6 +154,7 @@ async def run_backfill(*, apply: bool, store_id: UUID | None, timeout_seconds: i
                             or current["thumbnail_asset_id"] is not None
                         ):
                             skipped += 1
+                            record_thumbnail_event(thumb_artifact, 'link_skipped')
                             print(f"  [SKIP] store_id={sid} changed concurrently.")
                             continue
                         await conn.execute(
@@ -163,9 +174,17 @@ async def run_backfill(*, apply: bool, store_id: UUID | None, timeout_seconds: i
                             sid,
                             thumb_id,
                         )
+                linked = True
+                record_thumbnail_event(thumb_artifact, 'linked')
                 repaired += 1
                 print(f"  [OK] store_id={sid} -> thumbnail_asset_id={thumb_id}")
+            except asyncio.CancelledError:
+                if thumb_artifact is not None and not linked:
+                    record_thumbnail_event(thumb_artifact, 'link_uncertain')
+                raise
             except Exception as exc:
+                if thumb_artifact is not None and not linked:
+                    record_thumbnail_event(thumb_artifact, 'link_uncertain')
                 failed += 1
                 print(f"  [FAIL] store_id={sid}: {type(exc).__name__}", file=sys.stderr)
 
