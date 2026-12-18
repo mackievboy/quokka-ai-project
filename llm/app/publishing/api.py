@@ -1,7 +1,9 @@
 """인스타 게시 HTTP API (/instagram/*, #74 4절). LLM 서비스 내부 전용이며 Backend만 부른다.
 
 경로
-  GET  /instagram/limit      남은 게시 한도 조회 (읽기만)
+  GET  /instagram/limit          남은 게시 한도 조회 (읽기만)
+  POST /instagram/preview        게시용 단일 매장 문구 미리보기 (Meta 호출 없음)
+  POST /instagram/convert-jpeg   확정 SNS PNG 해시 검증 및 게시용 JPEG 변환 (Meta 호출 없음)
   POST /instagram/prepare    게시 준비: 최종 컨테이너를 FINISHED까지 만들고 멈춘다. 게시 요청은 보내지 않는다
   POST /instagram/publish    준비한 컨테이너 게시: 게시 요청을 많아야 한 번 보낸다. 오류에는 media_publish_sent
   POST /instagram/reconcile  결과 불명인 컨테이너 상태만 읽는다
@@ -11,7 +13,7 @@
 - 토큰이 설정되지 않았거나 32자보다 짧으면 /instagram/* 전체를 막는다(503 SERVICE_UNAVAILABLE).
 - 토큰이 없거나 틀리면 401 UNAUTHORIZED. 요청 본문을 읽기 전에 검사하므로, 인증되지 않은 요청에는
   요청 식별자를 되돌려주지 않는다.
-- Meta 설정(IG_USER_ID·IG_API_HOST·IG_ACCESS_TOKEN)이 없을 때도 503 SERVICE_UNAVAILABLE이다.
+- Meta 호출이 필요한 경로는 Meta 설정(IG_USER_ID·IG_API_HOST·IG_ACCESS_TOKEN)이 없을 때 503 SERVICE_UNAVAILABLE이다.
 
 오류 응답 {"error": {code, message, fields, meta?, indexes?, excluded_images?}, 식별자…}
 - HTTP 상태 번호(6단계 제안, Backend 확인 필요). /instagram/publish의 5xx는 Backend가 결과 불명으로 보므로,
@@ -25,7 +27,11 @@ Meta 클라이언트는 동기 방식이라 경로 함수를 일반 함수(def)�
 감시 타이머가 연결을 닫으면 그 클라이언트는 다시 쓸 수 없으므로 호출마다 새 클라이언트를 만든다.
 """
 
+import base64
 import logging
+from hashlib import sha256
+from uuid import uuid4
+from contextvars import ContextVar
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Annotated, TypeVar
@@ -45,6 +51,10 @@ from app.generators.caption import (
     region_hashtags,
 )
 from app.publishing.api_schemas import (
+    CaptionPreviewRequest,
+    CaptionPreviewResponse,
+    ConvertJpegRequest,
+    ConvertJpegResponse,
     ExcludedImage,
     InstagramErrorDetail,
     InstagramErrorResponse,
@@ -59,6 +69,7 @@ from app.publishing.api_schemas import (
     ReconcileResponse,
 )
 from app.publishing.checks import check_image_url
+from app.publishing.sns_jpeg import JpegConversionError, convert_sns_png
 from app.service_auth import SERVICE_TOKEN_ENV, SERVICE_TOKEN_MIN_LENGTH, service_token_status  # noqa: F401 (테스트가 이름을 쓴다)
 from app.publishing.instagram import (
     CarouselImageFailure,
@@ -83,6 +94,8 @@ logger = logging.getLogger(__name__)
 
 _T = TypeVar("_T")
 
+_prepare_context: ContextVar[str | None] = ContextVar("prepare_context", default=None)
+
 PUBLISH_PATH = "/instagram/publish"
 
 # code → (HTTP 상태, 안내 문장). 안내 문장에는 요청 값·Meta 원문을 넣지 않는다.
@@ -101,6 +114,12 @@ _ERRORS: dict[str, tuple[int, str]] = {
     "IMAGES_REJECTED": (422, "게시할 수 있는 사진이 남지 않았습니다"),
     "IMAGE_FETCH_FAILED": (422, "Meta가 사진을 가져오지 못했습니다"),
     "IMAGE_CONTAINER_FAILED": (422, "사진 컨테이너가 오류 상태가 되었습니다"),
+    "SOURCE_HASH_MISMATCH": (422, "원본 이미지 해시가 일치하지 않습니다"),
+    "SOURCE_PNG_INVALID": (422, "올바른 PNG 이미지가 아닙니다"),
+    "SOURCE_TOO_LARGE": (422, "이미지가 허용 크기 또는 해상도를 넘습니다"),
+    "SOURCE_ALPHA_UNSUPPORTED": (422, "투명 배경이 있는 PNG는 변환할 수 없습니다"),
+    "PUBLISH_IMAGE_UNSUPPORTED": (422, "이미지가 Instagram 게시 규격에 맞지 않습니다"),
+    "JPEG_NOT_ELIGIBLE": (422, "변환된 JPEG가 Instagram 게시 규격에 맞지 않습니다"),
     # 424 Meta 쪽 거절·장애
     "META_REJECTED": (424, "Meta가 요청을 거절했습니다"),
     "META_UNAVAILABLE": (424, "Meta에 일시적으로 연결할 수 없습니다"),
@@ -149,7 +168,11 @@ class InstagramFailure(Exception):
             **self.identifiers,
         )
         headers = {"WWW-Authenticate": "Bearer"} if status == 401 else None
-        return JSONResponse(status_code=status, content=body.model_dump(mode="json", exclude_none=True), headers=headers)
+        content = body.model_dump(mode="json", exclude_none=True)
+        if body.outcome is not None:
+            for field in ("meta_request_id", "container_id", "meta_attempted"):
+                content[field] = getattr(body, field)
+        return JSONResponse(status_code=status, content=content, headers=headers)
 
 
 def _check_service_token(authorization: str | None) -> None:
@@ -164,7 +187,16 @@ def _check_service_token(authorization: str | None) -> None:
 # 오류 fields에 쓸 수 있는 칸 이름: 요청 스키마에 정의된 이름뿐이다. 요청 키는 아무 글자나 될 수 있으므로
 # (서명된 사진 주소·토큰도 키 이름으로 올 수 있다) 모르는 키 이름은 응답에 그대로 쓰지 않는다(#76 Backend 리뷰).
 _KNOWN_FIELDS = frozenset(
-    name for model in (PrepareRequest, PrepareStore, PublishRequest, ReconcileRequest) for name in model.model_fields
+    name
+    for model in (
+        CaptionPreviewRequest,
+        ConvertJpegRequest,
+        PrepareRequest,
+        PrepareStore,
+        PublishRequest,
+        ReconcileRequest,
+    )
+    for name in model.model_fields
 )
 
 
@@ -199,6 +231,16 @@ class InstagramRoute(APIRoute):
         path = self.path
 
         async def handler(request: Request) -> Response:
+            token = _prepare_context.set(None)
+            try:
+                return await handle(request)
+            finally:
+                _prepare_context.reset(token)
+
+        async def handle(request: Request) -> Response:
+            if path == "/instagram/prepare":
+                key = request.headers.get("Idempotency-Key")
+                _prepare_context.set(sha256(("instagram/prepare:" + key).encode()).hexdigest() if key else str(uuid4()))
             try:
                 _check_service_token(request.headers.get("authorization"))
                 return await original(request)
@@ -218,6 +260,11 @@ class InstagramRoute(APIRoute):
                 # 인증·형식 오류 등 경로 함수 밖에서 멈춘 경우도 게시 요청은 보내지 않았다.
                 # 예상 밖 오류(500)는 보냈는지 판별할 수 없어 넣지 않는다(Backend는 결과 불명으로 본다).
                 failed.identifiers.setdefault("media_publish_sent", False)
+            if path == "/instagram/prepare":
+                failed.identifiers.setdefault("prepare_request_id", _prepare_context.get())
+                failed.identifiers.setdefault("outcome", "META_UNKNOWN" if failed.code == "INTERNAL_ERROR" else "PRECHECK_FAILED")
+                failed.identifiers.setdefault("meta_attempted", None if failed.code == "INTERNAL_ERROR" else False)
+                failed.identifiers.setdefault("error_code", failed.code)
             logger.warning("instagram %s 오류: %s", path, failed.code)
             return failed.response()
 
@@ -287,6 +334,46 @@ def get_limit(factory: ClientFactory) -> LimitResponse:
     )
 
 
+@router.post("/preview", response_model=CaptionPreviewResponse, responses=_ERROR_RESPONSES)
+def preview_caption(request: CaptionPreviewRequest, response: Response) -> CaptionPreviewResponse:
+    """Assemble the single-image caption before approval, without creating a container."""
+    item = request.store
+    try:
+        store = PostStore(item.name, item.place, item.start_at, item.end_at)
+    except ValueError:
+        raise InstagramFailure("INVALID_REQUEST", fields=["store.end_at"]) from None
+    try:
+        caption = build_single_caption(item.post, store, item.hashtags)
+    except CaptionError:
+        raise InstagramFailure("CAPTION_INVALID") from None
+    response.headers["Cache-Control"] = "no-store"
+    return CaptionPreviewResponse(caption=caption)
+
+
+@router.post("/convert-jpeg", response_model=ConvertJpegResponse, responses=_ERROR_RESPONSES)
+def convert_jpeg(request: ConvertJpegRequest, response: Response) -> ConvertJpegResponse:
+    """Verify the confirmed PNG SHA-256 and convert it into a publication JPEG without touching Meta."""
+    raw = base64.b64decode(request.png_base64, validate=True)
+    try:
+        converted = convert_sns_png(raw, expected_png_sha256=request.expected_png_sha256)
+    except JpegConversionError as error:
+        code = str(error)
+        if code == "JPEG_CONVERTER_UNAVAILABLE":
+            raise InstagramFailure("SERVICE_UNAVAILABLE") from None
+        if code in _ERRORS:
+            raise InstagramFailure(code) from None
+        raise InstagramFailure("INTERNAL_ERROR") from None
+    response.headers["Cache-Control"] = "no-store"
+    return ConvertJpegResponse(
+        jpeg_base64=base64.b64encode(converted.body).decode("ascii"),
+        jpeg_sha256=converted.jpeg_sha256,
+        width=converted.width,
+        height=converted.height,
+        byte_length=len(converted.body),
+        source_png_sha256=converted.source_png_sha256,
+    )
+
+
 # ---- POST /instagram/prepare ----
 
 
@@ -333,8 +420,8 @@ def _caption_builder(request: PrepareRequest) -> Callable[[tuple[int, ...]], str
     try:
         if not carousel:
             only, store = request.stores[0], stores[0]
-            build_single_caption(only.post, store, only.hashtags)  # 처음부터 한도를 넘으면 Meta를 부르기 전에 멈춘다
-            return lambda _included: build_single_caption(only.post, store, only.hashtags)
+            caption = build_single_caption(only.post, store, only.hashtags)
+            return lambda _included: caption
         posts = [
             CarouselPost(store=store, short_post=item.short_post or "", post=item.post, hashtags=tuple(item.hashtags))
             for store, item in zip(stores, request.stores)
@@ -398,8 +485,32 @@ def prepare(request: PrepareRequest, factory: ClientFactory) -> PrepareResponse:
                 request.images, caption, deadline_at=request.deadline_at, url_expires_at=request.url_expires_at
             )
         except Exception as error:  # noqa: BLE001 - 아는 오류만 code로 바꾸고 나머지는 그대로 낸다
-            raise _prepare_error(request, error) from None
+            try:
+                failure = _prepare_error(request, error)
+            except Exception:
+                failure = _prepare_failure(request, "INTERNAL_ERROR")
+            attempted = client.prepare_meta_attempted
+            explicit = (
+                isinstance(error, InstagramApiError) and not is_meta_unavailable(error) and error.code is not None
+                or isinstance(error, CarouselPreparationError)
+                or isinstance(error, PreparationStoppedError) and error.code == "IMAGE_FETCH_FAILED"
+            )
+            outcome = "META_UNKNOWN"
+            if failure.code != "INTERNAL_ERROR":
+                if attempted is False:
+                    outcome = "PRECHECK_FAILED"
+                elif attempted is True and explicit:
+                    outcome = "META_REJECTED"
+            failure.identifiers.update(
+                outcome=outcome,
+                meta_attempted=attempted,
+                meta_request_id=client.prepare_meta_request_id,
+                container_id=client.prepare_container_id,
+            )
+            raise failure from None
         return PrepareResponse(
+            prepare_request_id=_prepare_context.get() or str(uuid4()),
+            meta_request_id=client.prepare_meta_request_id,
             result="prepared",
             request_id=request.request_id,
             prepare_call_id=str(request.prepare_call_id),

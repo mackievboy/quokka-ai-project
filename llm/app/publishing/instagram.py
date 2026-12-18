@@ -522,6 +522,10 @@ class InstagramClient:
         self._max_wait = max_wait
         self._total_timeout = total_timeout
         self._now = now  # 실제 시각 (deadline_at·주소 만료와 비교, 결과 시각). clock은 경과 시간용이다
+        self.prepare_meta_attempted: bool | None = False
+        self.prepare_meta_request_id = None
+        self.prepare_container_id = None
+        self._tracking_prepare = False
         self._timer = timer  # prepare의 끝 시각 감시 타이머 (확인용으로 가짜 타이머를 끼울 수 있다)
         self._aborted = False  # 감시 타이머가 연결을 닫았으면 True. 그 뒤로는 요청을 보내지 않는다
 
@@ -629,11 +633,17 @@ class InstagramClient:
         - 성공·실패 모두 execution_finished_at을 남긴다: 이 호출이 보낸 Meta 요청이 모두 끝나거나 끊긴 뒤의 시각.
           실패면 예외의 execution_finished_at 속성에 둔다. 이미 만든 Meta 컨테이너는 지울 수 없고 24시간 뒤 만료된다.
         """
+        self.prepare_meta_attempted = False
+        self.prepare_meta_request_id = None
+        self.prepare_container_id = None
+        self._tracking_prepare = True
         try:
             return self._prepare(image_urls, caption, deadline_at=deadline_at, url_expires_at=url_expires_at)
         except Exception as error:
             error.execution_finished_at = self._now()  # type: ignore[attr-defined]
             raise
+        finally:
+            self._tracking_prepare = False
 
     def _prepare(
         self, image_urls: Sequence[str], caption: CaptionBuilder, *, deadline_at: datetime, url_expires_at: datetime
@@ -660,6 +670,7 @@ class InstagramClient:
 
         def build() -> _BuiltContainer:
             built = self._build_final_container(image_urls, caption, deadline=request_deadline, check_url=check_url)
+            self.prepare_container_id = built.container_id
             self._wait_final(built, deadline=request_deadline)
             return built
 
@@ -912,7 +923,10 @@ class InstagramClient:
         body = self._request(
             "컨테이너 만들기", "POST", f"/{self._config.user_id}/media", deadline=deadline, data=data
         )
-        return self._take_id("컨테이너 만들기", body)
+        value = self._take_id("컨테이너 만들기", body)
+        if self._tracking_prepare and not carousel_item:
+            self.prepare_container_id = value
+        return value
 
     def create_carousel_container(
         self, children: Sequence[str], caption: str, *, deadline: float | None = None
@@ -925,7 +939,10 @@ class InstagramClient:
         body = self._request(
             "캐러셀 묶기", "POST", f"/{self._config.user_id}/media", deadline=deadline, data=data
         )
-        return self._take_id("캐러셀 묶기", body)
+        value = self._take_id("캐러셀 묶기", body)
+        if self._tracking_prepare:
+            self.prepare_container_id = value
+        return value
 
     def get_status(self, container_id: str, *, deadline: float | None = None) -> str:
         _check_id(container_id)
@@ -1046,6 +1063,28 @@ class InstagramClient:
             raise DeadlineExceededError(step, container_id)
         return httpx2.Timeout(min(READ_TIMEOUT_SECONDS, remaining), connect=min(CONNECT_TIMEOUT_SECONDS, remaining))
 
+    def _prepare_send_trace(self, method: str) -> Callable[[str, dict], None]:
+        method_bytes = method.encode("ascii")
+        writing_meta_headers = False
+
+        def trace(event: str, info: dict) -> None:
+            nonlocal writing_meta_headers
+            _, _, action = event.partition(".")
+            if action == "send_request_headers.started":
+                # A proxy CONNECT is transport setup, so count only the actual request method.
+                writing_meta_headers = getattr(info.get("request"), "method", None) == method_bytes
+            elif action == "send_request_headers.complete" and writing_meta_headers:
+                self.prepare_meta_attempted = True
+            elif action == "receive_response_headers.complete" and writing_meta_headers:
+                # Capture headers before httpx2 reads the body, which may fail.
+                self.prepare_meta_attempted = True
+                headers = info["return_value"][-1]
+                for name, value in headers:
+                    if name.lower() == b"x-fb-request-id" and value:
+                        self.prepare_meta_request_id = value.decode("latin-1")
+
+        return trace
+
     def _request(
         self,
         step: str,
@@ -1057,6 +1096,11 @@ class InstagramClient:
         **kwargs: object,
     ) -> dict:
         timeout = self._timeout(step, deadline, container_id)
+        if self._tracking_prepare:
+            # Preserve proof from earlier requests. Before a write is confirmed, the result can be unknown.
+            if self.prepare_meta_attempted is False:
+                self.prepare_meta_attempted = None
+            kwargs["extensions"] = {"trace": self._prepare_send_trace(method)}
         try:
             response = self._http.request(
                 method, self._config.base_url + path, headers=self._headers(), timeout=timeout, **kwargs
@@ -1073,6 +1117,11 @@ class InstagramClient:
             if isinstance(error, httpx2.StreamError):
                 raise InstagramNetworkError(step) from None
             raise
+        if self._tracking_prepare:
+            self.prepare_meta_attempted = True
+            received_id = response.headers.get("x-fb-request-id")
+            if received_id:
+                self.prepare_meta_request_id = received_id
         return self._parse(step, response)
 
     @staticmethod

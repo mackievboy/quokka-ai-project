@@ -1,0 +1,64 @@
+{
+  "normal": {
+    "source": "actual_llm_http",
+    "request_json": {
+      "png_base64": "iVBORw0KGgoAAAANSUhEUgAAAFAAAABkCAIAAACemCBBAAAAIHRFWHRDb21tZW50AHN5bnRoZXRpYyBpbnB1dCBtZXRhZGF0YbODLq0AAACzSURBVHic5c4xAQAgDMCwrv5toBNcsKNRkLmHFImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGImRGLcDvz2gLAJsh2mPTQAAAABJRU5ErkJggg==",
+      "expected_png_sha256": "3ed34312d4a78d3ea72b28cb45e3ce1859f79df1ac969ad72510e3114c055d95"
+    },
+    "http_status": 200,
+    "response_headers": {
+      "content-length": "1376",
+      "content-type": "application/json",
+      "cache-control": "no-store"
+    },
+    "response_json": {
+      "jpeg_base64": "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wAARCABkAFADAREAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD3iv8APo/psKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoA//2Q==",
+      "jpeg_sha256": "9f3f0c0e5878f61944357d3aad574b082e70c43b211758f56c0849eb8c34fb62",
+      "width": 80,
+      "height": 100,
+      "byte_length": 859,
+      "source_png_sha256": "3ed34312d4a78d3ea72b28cb45e3ce1859f79df1ac969ad72510e3114c055d95"
+    },
+    "test": "tests/test_instagram_fixtures.py::test_jpeg_fixture[normal]"
+  },
+  "orientation_rejected": {
+    "source": "actual_llm_http",
+    "request_json": {
+      "png_base64": "iVBORw0KGgoAAAANSUhEUgAAAFAAAABkCAIAAACemCBBAAAAGmVYSWZJSSoACAAAAAEAEgEDAAEAAAAGAAAAAAAAALdIESkAAAAgdEVYdENvbW1lbnQAc3ludGhldGljIGlucHV0IG1ldGFkYXRhs4MurQAAALNJREFUeJzlzjEBACAMwLCu/m2gE1ywo1GQuYcUiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYiZEYtwO/PaAsAmyHaY9NAAAAAElFTkSuQmCC",
+      "expected_png_sha256": "bf395e0300128715364e3689f9e71ed8bb7243fd29c07f754d56e8cf892fa3d4"
+    },
+    "http_status": 422,
+    "response_headers": {
+      "content-length": "103",
+      "content-type": "application/json"
+    },
+    "response_json": {
+      "error": {
+        "code": "SOURCE_PNG_INVALID",
+        "message": "올바른 PNG 이미지가 아닙니다",
+        "fields": []
+      }
+    },
+    "test": "tests/test_instagram_fixtures.py::test_jpeg_fixture[orientation_rejected]"
+  },
+  "gamma_rejected": {
+    "source": "actual_llm_http",
+    "request_json": {
+      "png_base64": "iVBORw0KGgoAAAANSUhEUgAAAFAAAABkCAIAAACemCBBAAAABGdBTUEAAYagMeiWXwAAACB0RVh0Q29tbWVudABzeW50aGV0aWMgaW5wdXQgbWV0YWRhdGGzgy6tAAAAs0lEQVR4nOXOMQEAIAzAsK7+baATXLCjUZC5hxSJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRiJkRi3A789oCwCbIdpj00AAAAASUVORK5CYII=",
+      "expected_png_sha256": "e556ad4e905de94b3c085dbf8310ce80f7ac784f936dd08115af678a2b3a5c4e"
+    },
+    "http_status": 422,
+    "response_headers": {
+      "content-length": "103",
+      "content-type": "application/json"
+    },
+    "response_json": {
+      "error": {
+        "code": "SOURCE_PNG_INVALID",
+        "message": "올바른 PNG 이미지가 아닙니다",
+        "fields": []
+      }
+    },
+    "test": "tests/test_instagram_fixtures.py::test_jpeg_fixture[gamma_rejected]"
+  }
+}

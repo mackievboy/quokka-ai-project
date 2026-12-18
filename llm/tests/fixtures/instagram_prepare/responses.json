@@ -1,0 +1,313 @@
+{
+  "precheck_failed": {
+    "name": "precheck_failed",
+    "source": "mock_meta_actual_llm_http",
+    "request_identifiers": {
+      "request_id": "prep-0001",
+      "prepare_call_id": "0b6f3c2e-1d4a-4c5b-9e8f-7a6b5c4d3e2f",
+      "idempotency_key": "fixture-precheck_failed"
+    },
+    "http_status": 409,
+    "response_headers": {
+      "content-length": "474",
+      "content-type": "application/json"
+    },
+    "response_json": {
+      "error": {
+        "code": "DEADLINE_TOO_CLOSE",
+        "message": "마감 시각이 가까워 준비를 시작하지 않았습니다",
+        "fields": []
+      },
+      "prepare_request_id": "aa5202b289da5cdba4d8573bf3ed83c70bc32c3332b3b77b803e3e488335f945",
+      "outcome": "PRECHECK_FAILED",
+      "meta_attempted": false,
+      "error_code": "DEADLINE_TOO_CLOSE",
+      "request_id": "prep-0001",
+      "prepare_call_id": "0b6f3c2e-1d4a-4c5b-9e8f-7a6b5c4d3e2f",
+      "execution_finished_at": "2026-12-16T08:00:00Z",
+      "meta_request_id": null,
+      "container_id": null
+    },
+    "expected_backend": {
+      "action": "preserve_failure_and_hold",
+      "preserve_null": true,
+      "automatic_retry_allowed": false,
+      "reapproval_allowed": false
+    },
+    "test": "tests/test_instagram_fixtures.py::test_producer_fixture[precheck_failed]"
+  },
+  "rejected_without_container": {
+    "name": "rejected_without_container",
+    "source": "mock_meta_actual_llm_http",
+    "request_identifiers": {
+      "request_id": "prep-0001",
+      "prepare_call_id": "0b6f3c2e-1d4a-4c5b-9e8f-7a6b5c4d3e2f",
+      "idempotency_key": "fixture-rejected_without_container"
+    },
+    "http_status": 424,
+    "response_headers": {
+      "content-length": "484",
+      "content-type": "application/json"
+    },
+    "response_json": {
+      "error": {
+        "code": "META_REJECTED",
+        "message": "Meta가 요청을 거절했습니다",
+        "fields": [],
+        "meta": {
+          "http_status": 400,
+          "code": 190,
+          "subcode": 463
+        }
+      },
+      "prepare_request_id": "ca1817a6f74f4f2f332e568c40c6a43f0d327761ac2ad67281576279b01ad317",
+      "outcome": "META_REJECTED",
+      "meta_attempted": true,
+      "error_code": "META_REJECTED",
+      "request_id": "prep-0001",
+      "prepare_call_id": "0b6f3c2e-1d4a-4c5b-9e8f-7a6b5c4d3e2f",
+      "execution_finished_at": "2026-12-16T08:00:00Z",
+      "meta_request_id": null,
+      "container_id": null
+    },
+    "expected_backend": {
+      "action": "preserve_failure_and_hold",
+      "preserve_null": true,
+      "automatic_retry_allowed": false,
+      "reapproval_allowed": false
+    },
+    "test": "tests/test_instagram_fixtures.py::test_producer_fixture[rejected_without_container]"
+  },
+  "rejected_with_container": {
+    "name": "rejected_with_container",
+    "source": "mock_meta_actual_llm_http",
+    "request_identifiers": {
+      "request_id": "prep-0001",
+      "prepare_call_id": "0b6f3c2e-1d4a-4c5b-9e8f-7a6b5c4d3e2f",
+      "idempotency_key": "fixture-rejected_with_container"
+    },
+    "http_status": 424,
+    "response_headers": {
+      "content-length": "485",
+      "content-type": "application/json"
+    },
+    "response_json": {
+      "error": {
+        "code": "META_REJECTED",
+        "message": "Meta가 요청을 거절했습니다",
+        "fields": [],
+        "meta": {
+          "http_status": 400,
+          "code": 190,
+          "subcode": 463
+        }
+      },
+      "prepare_request_id": "935e8389bccaa1845b49d5f051a7dfd045058bf8d5532ab8879de412127a0986",
+      "outcome": "META_REJECTED",
+      "meta_attempted": true,
+      "error_code": "META_REJECTED",
+      "request_id": "prep-0001",
+      "prepare_call_id": "0b6f3c2e-1d4a-4c5b-9e8f-7a6b5c4d3e2f",
+      "execution_finished_at": "2026-12-16T08:00:00Z",
+      "container_id": "400",
+      "meta_request_id": null
+    },
+    "expected_backend": {
+      "action": "preserve_failure_and_hold",
+      "preserve_null": true,
+      "automatic_retry_allowed": false,
+      "reapproval_allowed": false
+    },
+    "test": "tests/test_instagram_fixtures.py::test_producer_fixture[rejected_with_container]"
+  },
+  "unknown_sent_without_container": {
+    "name": "unknown_sent_without_container",
+    "source": "mock_meta_actual_llm_http",
+    "request_identifiers": {
+      "request_id": "prep-0001",
+      "prepare_call_id": "0b6f3c2e-1d4a-4c5b-9e8f-7a6b5c4d3e2f",
+      "idempotency_key": "fixture-unknown_sent_without_container"
+    },
+    "http_status": 424,
+    "response_headers": {
+      "content-length": "451",
+      "content-type": "application/json"
+    },
+    "response_json": {
+      "error": {
+        "code": "META_UNAVAILABLE",
+        "message": "Meta에 일시적으로 연결할 수 없습니다",
+        "fields": []
+      },
+      "prepare_request_id": "c53aba3656e637276f36e30f5c2b860d55c32544a70a0aa452af9bc3c492ddb1",
+      "outcome": "META_UNKNOWN",
+      "meta_attempted": true,
+      "error_code": "META_UNAVAILABLE",
+      "request_id": "prep-0001",
+      "prepare_call_id": "0b6f3c2e-1d4a-4c5b-9e8f-7a6b5c4d3e2f",
+      "execution_finished_at": "2026-12-16T08:00:00Z",
+      "meta_request_id": null,
+      "container_id": null
+    },
+    "expected_backend": {
+      "action": "preserve_failure_and_hold",
+      "preserve_null": true,
+      "automatic_retry_allowed": false,
+      "reapproval_allowed": false
+    },
+    "test": "tests/test_instagram_fixtures.py::test_producer_fixture[unknown_sent_without_container]"
+  },
+  "unknown_sent_with_container": {
+    "name": "unknown_sent_with_container",
+    "source": "mock_meta_actual_llm_http",
+    "request_identifiers": {
+      "request_id": "prep-0001",
+      "prepare_call_id": "0b6f3c2e-1d4a-4c5b-9e8f-7a6b5c4d3e2f",
+      "idempotency_key": "fixture-unknown_sent_with_container"
+    },
+    "http_status": 424,
+    "response_headers": {
+      "content-length": "452",
+      "content-type": "application/json"
+    },
+    "response_json": {
+      "error": {
+        "code": "META_UNAVAILABLE",
+        "message": "Meta에 일시적으로 연결할 수 없습니다",
+        "fields": []
+      },
+      "prepare_request_id": "76b4966af9d38e011b86f484fc933321329c90d312ea8bd7dd5e4dfc86eaf38e",
+      "outcome": "META_UNKNOWN",
+      "meta_attempted": true,
+      "error_code": "META_UNAVAILABLE",
+      "request_id": "prep-0001",
+      "prepare_call_id": "0b6f3c2e-1d4a-4c5b-9e8f-7a6b5c4d3e2f",
+      "execution_finished_at": "2026-12-16T08:00:00Z",
+      "container_id": "400",
+      "meta_request_id": null
+    },
+    "expected_backend": {
+      "action": "preserve_failure_and_hold",
+      "preserve_null": true,
+      "automatic_retry_allowed": false,
+      "reapproval_allowed": false
+    },
+    "test": "tests/test_instagram_fixtures.py::test_producer_fixture[unknown_sent_with_container]"
+  },
+  "unknown_attempt_unconfirmed": {
+    "name": "unknown_attempt_unconfirmed",
+    "source": "mock_meta_actual_llm_http",
+    "request_identifiers": {
+      "request_id": "prep-0001",
+      "prepare_call_id": "0b6f3c2e-1d4a-4c5b-9e8f-7a6b5c4d3e2f",
+      "idempotency_key": "fixture-unknown_attempt_unconfirmed"
+    },
+    "http_status": 424,
+    "response_headers": {
+      "content-length": "451",
+      "content-type": "application/json"
+    },
+    "response_json": {
+      "error": {
+        "code": "META_UNAVAILABLE",
+        "message": "Meta에 일시적으로 연결할 수 없습니다",
+        "fields": []
+      },
+      "prepare_request_id": "751032c32a87206f85e91b767786f43291477e3a8b194d134967ddc784b052c0",
+      "outcome": "META_UNKNOWN",
+      "error_code": "META_UNAVAILABLE",
+      "request_id": "prep-0001",
+      "prepare_call_id": "0b6f3c2e-1d4a-4c5b-9e8f-7a6b5c4d3e2f",
+      "execution_finished_at": "2026-12-16T08:00:00Z",
+      "meta_request_id": null,
+      "container_id": null,
+      "meta_attempted": null
+    },
+    "expected_backend": {
+      "action": "preserve_failure_and_hold",
+      "preserve_null": true,
+      "automatic_retry_allowed": false,
+      "reapproval_allowed": false
+    },
+    "test": "tests/test_instagram_fixtures.py::test_producer_fixture[unknown_attempt_unconfirmed]"
+  },
+  "prepared": {
+    "name": "prepared",
+    "source": "mock_meta_actual_llm_http",
+    "request_identifiers": {
+      "request_id": "prep-0001",
+      "prepare_call_id": "0b6f3c2e-1d4a-4c5b-9e8f-7a6b5c4d3e2f",
+      "idempotency_key": "fixture-prepared"
+    },
+    "http_status": 200,
+    "response_headers": {
+      "content-length": "648",
+      "content-type": "application/json"
+    },
+    "response_json": {
+      "prepare_request_id": "cd81b9b37252d97124b1b6f8e9d42af223b1381168547b37c4e181924bd047b5",
+      "outcome": "PREPARED",
+      "meta_attempted": true,
+      "meta_request_id": null,
+      "error_code": null,
+      "result": "prepared",
+      "request_id": "prep-0001",
+      "prepare_call_id": "0b6f3c2e-1d4a-4c5b-9e8f-7a6b5c4d3e2f",
+      "account_id": "17840000000000001",
+      "container_id": "400",
+      "included_indexes": [
+        0
+      ],
+      "excluded_images": [],
+      "single_image_fallback": false,
+      "caption": "가게0 게시글 본문\n\n🚚 가게0\n📍 장소0\n⏰ 12월 16일(수) 17:00~22:00\n#가게0 #푸드트럭",
+      "prepared_at": "2026-12-16T08:00:00Z",
+      "execution_finished_at": "2026-12-16T08:00:00Z",
+      "expires_at": "2026-12-17T08:00:00Z"
+    },
+    "expected_backend": {
+      "action": "accept_prepared",
+      "preserve_null": true,
+      "automatic_retry_allowed": false,
+      "reapproval_allowed": false
+    },
+    "test": "tests/test_instagram_fixtures.py::test_producer_fixture[prepared]"
+  },
+  "headers_received_body_lost": {
+    "name": "headers_received_body_lost",
+    "source": "mock_meta_actual_llm_http",
+    "request_identifiers": {
+      "request_id": "prep-0001",
+      "prepare_call_id": "0b6f3c2e-1d4a-4c5b-9e8f-7a6b5c4d3e2f",
+      "idempotency_key": "fixture-headers_received_body_lost"
+    },
+    "http_status": 424,
+    "response_headers": {
+      "content-length": "464",
+      "content-type": "application/json"
+    },
+    "response_json": {
+      "error": {
+        "code": "META_UNAVAILABLE",
+        "message": "Meta에 일시적으로 연결할 수 없습니다",
+        "fields": []
+      },
+      "prepare_request_id": "0ab506371b035aa73093797a008f75120d0fff7ca815fce22e56ea0ce23c39b2",
+      "outcome": "META_UNKNOWN",
+      "meta_attempted": true,
+      "meta_request_id": "fixture-meta-id",
+      "error_code": "META_UNAVAILABLE",
+      "request_id": "prep-0001",
+      "prepare_call_id": "0b6f3c2e-1d4a-4c5b-9e8f-7a6b5c4d3e2f",
+      "execution_finished_at": "2026-12-16T08:00:00Z",
+      "container_id": null
+    },
+    "expected_backend": {
+      "action": "preserve_failure_and_hold",
+      "preserve_null": true,
+      "automatic_retry_allowed": false,
+      "reapproval_allowed": false
+    },
+    "test": "tests/test_instagram_fixtures.py::test_producer_fixture[headers_received_body_lost]"
+  }
+}

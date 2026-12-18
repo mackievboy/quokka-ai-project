@@ -1505,3 +1505,47 @@ def test_마감_비교와_끝난_시각은_같은_시계_값이다() -> None:
     meta.replies[1] = finished_on_time
     result = prepare(preparer(meta, wall=wall), URLS[:1])
     assert result.execution_finished_at == DEADLINE
+
+def test_prepare_trace_preserves_response_id_before_actual_body_loss():
+    import socket
+
+    errors = []
+    def reply(listener):
+        try:
+            connection, _ = listener.accept()
+            with connection:
+                connection.settimeout(3)
+                incoming = b""
+                while b"\r\n\r\n" not in incoming:
+                    block = connection.recv(4096)
+                    if not block:
+                        raise AssertionError("request ended before headers")
+                    incoming += block
+                connection.sendall(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n"
+                    b"X-FB-Request-ID: actual-loopback-id\r\nConnection: close\r\n\r\n{"
+                )
+        except Exception as error:
+            errors.append(error)
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(5)
+        thread = threading.Thread(target=reply, args=(listener,))
+        thread.start()
+        try:
+            with httpx2.Client(trust_env=False, timeout=3) as network:
+                observer = InstagramClient(config(), http_client=network)
+                with pytest.raises(httpx2.RemoteProtocolError):
+                    network.get(
+                        f"http://127.0.0.1:{listener.getsockname()[1]}/fake",
+                        extensions={"trace": observer._prepare_send_trace("GET")},
+                    )
+                assert observer.prepare_meta_attempted is True
+                assert observer.prepare_meta_request_id == "actual-loopback-id"
+                assert observer.prepare_container_id is None
+        finally:
+            thread.join(timeout=5)
+        assert not thread.is_alive()
+        assert not errors

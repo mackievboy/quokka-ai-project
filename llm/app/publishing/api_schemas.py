@@ -4,13 +4,16 @@ LLM 서비스 내부 전용이다. Backend만 부른다(서비스 토큰 검사�
 계약은 PR 2 이후 shared/contracts/instagram-publish.md로 옮긴다.
 """
 
+import base64
+import binascii
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from app.publishing.instagram import CAROUSEL_MAX
+from app.publishing.sns_jpeg import MAX_SOURCE_BYTES
 
 # 줄바꿈·겹친 띄어쓰기는 가게 줄을 만들 때 한 칸으로 줄인다. 여기서는 비어 있지 않은지만 본다.
 _Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -22,6 +25,8 @@ _RequestId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._:-]{1,128}$
 _MetaId = Annotated[str, StringConstraints(pattern=r"^[0-9]{1,32}$")]
 # Backend가 sending에 커밋한 계획 해시. 모양은 Backend가 정하므로 짧은 기호 문자열만 본다.
 _PlanHash = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._:+/=-]{1,256}$")]
+_Sha256Hex = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+MAX_SOURCE_BASE64 = -(-MAX_SOURCE_BYTES // 3) * 4
 
 
 class PrepareStore(BaseModel):
@@ -36,6 +41,51 @@ class PrepareStore(BaseModel):
     post: _Text  # 가게 1곳 게시글 본문 (1장 게시, 캐러셀에서 1장만 남을 때)
     short_post: _Text | None = None  # 캐러셀용 짧은 게시글 (사진 2장 이상이면 필요)
     hashtags: list[_Hashtag] = Field(default_factory=list, max_length=5)  # 가게 1곳 게시용, 0~5개
+
+
+class CaptionPreviewRequest(BaseModel):
+    """One confirmed store input for the internal caption preview."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    store: PrepareStore
+
+
+class CaptionPreviewResponse(BaseModel):
+    caption: str
+
+
+class ConvertJpegRequest(BaseModel):
+    """Confirmed SNS PNG bytes and expected SHA-256 for JPEG conversion."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    png_base64: Annotated[str, Field(min_length=1, max_length=MAX_SOURCE_BASE64)]
+    expected_png_sha256: _Sha256Hex
+
+    @field_validator("png_base64")
+    @classmethod
+    def _check_base64(cls, value: str) -> str:
+        try:
+            decoded = base64.b64decode(value, validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError("INVALID_BASE64") from None
+        if not decoded:
+            raise ValueError("EMPTY_IMAGE")
+        return value
+
+
+class ConvertJpegResponse(BaseModel):
+    """Converted JPEG payload and integrity metadata for Backend R2 storage."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    jpeg_base64: str
+    jpeg_sha256: str
+    width: int
+    height: int
+    byte_length: int
+    source_png_sha256: str
 
 
 class PrepareRequest(BaseModel):
@@ -55,6 +105,11 @@ class PrepareRequest(BaseModel):
 class PrepareResponse(BaseModel):
     """POST /instagram/prepare 응답 (#74 4절 '준비 응답'). 사진은 위치(index)로만 가리킨다."""
 
+    prepare_request_id: str
+    outcome: Literal["PREPARED"] = "PREPARED"
+    meta_attempted: Literal[True] = True
+    meta_request_id: str | None = None
+    error_code: None = None
     result: Literal["prepared"]
     request_id: str
     prepare_call_id: str
@@ -162,6 +217,11 @@ class InstagramErrorResponse(BaseModel):
 
     error: InstagramErrorDetail
     # 준비
+    prepare_request_id: str | None = None
+    outcome: Literal["PRECHECK_FAILED", "META_REJECTED", "META_UNKNOWN"] | None = None
+    meta_attempted: bool | None = None
+    meta_request_id: str | None = None
+    error_code: str | None = None
     request_id: str | None = None
     prepare_call_id: str | None = None
     execution_finished_at: datetime | None = None
