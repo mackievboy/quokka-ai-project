@@ -69,9 +69,11 @@ class CaptionConsentTests(IsolatedAsyncioTestCase):
         self.assertEqual(preview['caption'], self.caption)
         self.assertEqual(preview['caption_sha256'], caption_digest(self.caption))
         self.repo.issue.assert_not_awaited()
-        result = await self.service.consent(self.actor, self.store, self.job, preview['preview_hash'])
+        result = await self.service.consent(self.actor, self.store, self.job, preview['preview_hash'],
+                                            'single-and-regional-carousel')
         self.assertIn('approval_id', result)
         self.assertEqual(self.repo.issue.await_args.args[5], self.caption)
+        self.assertIs(self.repo.issue.await_args.args[-1],True)
 
     async def test_changed_caption_source_or_actor_cannot_reuse_preview(self):
         preview = await self.service.preview(self.actor, self.store, self.job)
@@ -108,9 +110,11 @@ class CaptionConsentTests(IsolatedAsyncioTestCase):
             self.assertEqual(response.headers['cache-control'],'no-store')
             headers={**auth,'If-Match':'"'+response.json()['preview_hash']+'"'}
             self.assertEqual((await client.post(path+'/consent',headers=auth)).status_code,409)
+            self.assertEqual((await client.post(path+'/consent',headers=headers)).status_code,409)
             self.assertEqual((await client.post(path+'/consent',headers=headers,
                 json={'caption':'client text'})).status_code,422)
             self.repo.issue.assert_not_awaited()
+            headers['X-Instagram-Posting-Scope']='single-and-regional-carousel'
             self.assertEqual((await client.post(path+'/consent',headers=headers)).status_code,201)
 
     async def test_existing_plan_with_different_caption_cannot_be_approved(self):
@@ -217,8 +221,9 @@ class CaptionConsentTests(IsolatedAsyncioTestCase):
                         saved.update(plan=plan.data(),state='prepared',plan_hash=plan.sha256,media_id=None)
                     transaction=MagicMock()
                     transaction.return_value.__aenter__.return_value=SimpleNamespace(
-                        fetchval=AsyncMock(return_value=spec.sha256))
-                    repository=SimpleNamespace(get=get,transaction=transaction)
+                        fetchrow=AsyncMock(return_value=dict(input_hash=spec.sha256,input_data={})))
+                    repository=SimpleNamespace(get=get,transaction=transaction,
+                        get_by_approval=AsyncMock(side_effect=PublicationError('PUBLICATION_NOT_FOUND')))
                     service=OwnerInstagram(repository,AsyncMock(return_value=source),spec.account_id,
                         SimpleNamespace(adapter=adapter),AsyncMock(return_value=(record['payload']['images'][0],
                         start+timedelta(minutes=30),item.asset_sha256)),AsyncMock(return_value=True))

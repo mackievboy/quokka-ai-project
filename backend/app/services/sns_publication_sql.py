@@ -55,7 +55,7 @@ async def audit_publisher(connection,*,caption_consents=False):
     selects=dict(SELECTS)
     if caption_consents:
         selects[('sns_publish','caption_consents')]={'approval_id','caption','caption_sha256',
-            'content_hash','preview_hash','source_data'}
+            'carousel_allowed','content_hash','preview_hash','source_data'}
     identity = await connection.fetchrow(CONTEXT_SQL)
     group, login = 'quokka_sns_publisher', 'quokka_sns_publisher_login'
     roles = json.loads(identity['roles'])
@@ -151,11 +151,16 @@ class PublicationRepository:
             if actual != expected:
                 return 'INPUT_CHANGED'
             if self.caption_consents:
-                consent=await c.fetchrow('SELECT caption,caption_sha256 FROM sns_publish.caption_consents '
+                consent=await c.fetchrow('SELECT caption,caption_sha256,carousel_allowed,source_data FROM sns_publish.caption_consents '
                     'WHERE approval_id=$1',item.approval_id)
                 from app.services.sns_caption_consent import caption_digest
+                consent_source=(json.loads(consent['source_data']) if isinstance(consent['source_data'],str)
+                    else consent['source_data']) if consent is not None else {}
                 if (consent is None or caption_digest(consent['caption'])!=consent['caption_sha256']
-                        or (check_caption and (len(plan.items)!=1 or plan.caption!=consent['caption']))):
+                        or (len(plan.items)>1 and (not consent['carousel_allowed']
+                            or not consent_source.get('short_post')
+                            or not consent_source.get('region_code')))
+                        or (check_caption and len(plan.items)==1 and plan.caption!=consent['caption'])):
                     return 'INPUT_CHANGED'
             sources[item.approval_id] = approval
         for index in plan.included_indexes:
@@ -218,6 +223,15 @@ class PublicationRepository:
         plan.__post_init__()
         async with self.transaction() as c:
             await lock_publication_account(c, plan.account_id)
+            if self.caption_consents and len(plan.items)>1:
+                prepared=await c.fetchrow("SELECT input_data FROM sns_publish.preparations WHERE request_id=$1 "
+                    "AND state='finished' AND outcome='prepared' ORDER BY attempt DESC LIMIT 1",plan.request_id)
+                input_data=(json.loads(prepared['input_data']) if isinstance(prepared['input_data'],str)
+                    else prepared['input_data']) if prepared is not None else {}
+                require(prepared is not None and input_data.get('expected_caption')==plan.caption
+                    and input_data.get('items')==[item.data() for item in plan.items]
+                    and plan.included_indexes==tuple(range(len(plan.items))) and not plan.excluded_images,
+                    'INPUT_CHANGED')
             row = await c.fetchrow('SELECT * FROM sns_publish.requests WHERE id=$1', plan.request_id)
             if row:
                 require(row['plan_hash'] == plan.sha256, 'IDEMPOTENCY_CONFLICT')
@@ -247,6 +261,15 @@ class PublicationRepository:
                 'ORDER BY happened_at DESC,id DESC LIMIT 1',request_id)
             value['last_call_result']=json.loads(evidence) if evidence is not None else None
             return value
+
+    async def get_by_approval(self, approval_id):
+        require(isinstance(approval_id, UUID))
+        async with self.transaction() as c:
+            request_id = await c.fetchval(
+                'SELECT request_id FROM sns_publish.items WHERE approval_id=$1 '
+                'AND included_order IS NOT NULL', approval_id)
+        require(request_id is not None, 'PUBLICATION_NOT_FOUND')
+        return await self.get(request_id)
 
     async def claim(self, request_id, *, allowed_accounts=None):
         require(isinstance(request_id, UUID))

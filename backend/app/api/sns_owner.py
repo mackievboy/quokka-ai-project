@@ -57,6 +57,8 @@ def instagram_router(service):
             store, job = path_id(request, "store_id"), path_id(request, "job_id")
         # Authentication uses the bounded owner deadline. Preparation has a separate leased deadline.
         try:
+            if action in ('prepare','approve') and getattr(request.app.state,'sns_auto_publishing',False):
+                raise PublicationError('PUBLICATION_AUTOMATED')
             if action == "approve":
                 tags = request.headers.getlist("if-match")
                 if len(tags) != 1 or not re.fullmatch(r'"[a-f0-9]{64}"', tags[0]):
@@ -71,6 +73,7 @@ def instagram_router(service):
             elif exc.code in ("PUBLICATION_RESULT_UNKNOWN", "PREPARATION_RESULT_UNCONFIRMED"):
                 code, status = "PUBLICATION_CONFIRMATION_PENDING", 409
             elif exc.code in ("INPUT_CHANGED", "EXPIRED", "PREPARATION_RESTART_FORBIDDEN",
+                              "PUBLICATION_AUTOMATED",
                               "PUBLICATION_LIMIT", "APPROVAL_REVOKED", "STALE_APPROVAL"):
                 code, status = exc.code, 409
             else:

@@ -47,10 +47,11 @@ class OwnerInstagramTests(IsolatedAsyncioTestCase):
         self.plan = PreparedPublication(self.source.spec.request_id, "123", "987", "Final caption",
             self.source.spec.items, (0,), (), self.source.spec.valid_until)
         self.saved = dict(plan=self.plan.data(), state="prepared", plan_hash=self.plan.sha256, media_id=None)
-        self.repo = SimpleNamespace(get=AsyncMock(return_value=self.saved))
+        self.repo = SimpleNamespace(get=AsyncMock(return_value=self.saved),
+            get_by_approval=AsyncMock(side_effect=PublicationError('PUBLICATION_NOT_FOUND')))
         self.repo.transaction = MagicMock()
         self.db = AsyncMock()
-        self.db.fetchval.return_value = self.source.spec.sha256
+        self.db.fetchrow.return_value = dict(input_hash=self.source.spec.sha256, input_data={})
         self.repo.transaction.return_value.__aenter__.return_value = self.db
         self.load = AsyncMock(return_value=self.source)
         self.service = OwnerInstagram(self.repo, self.load, "123", AsyncMock(), AsyncMock(), AsyncMock())
@@ -93,6 +94,33 @@ class OwnerInstagramTests(IsolatedAsyncioTestCase):
         self.assertNotIn("container_id", response.text)
         self.service.publisher.send.assert_not_called()
 
+    async def test_status_finds_automatic_carousel_by_approval(self):
+        other = replace(self.source.spec.items[0], approval_id=uuid4(), store_id=uuid4(),job_id=uuid4())
+        plan = PreparedPublication(uuid4(), '123', '987', 'Regional caption',
+            (self.source.spec.items[0], other), (0, 1), (), self.source.spec.valid_until)
+        self.repo.get.side_effect = PublicationError('PUBLICATION_NOT_FOUND')
+        self.repo.get_by_approval = AsyncMock(return_value=dict(
+            plan=plan.data(), state='published', plan_hash=plan.sha256, media_id='regional-123'))
+        self.db.fetchrow.return_value = dict(input_hash='different',
+            input_data={'expected_caption': plan.caption})
+        response = await self.client.get(self.path, headers=self.auth)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['state'], 'published')
+        self.assertEqual(response.json()['media_id'], 'regional-123')
+        self.repo.get_by_approval.assert_awaited_once_with(self.source.spec.items[0].approval_id)
+
+    async def test_status_finds_automatic_single_by_approval(self):
+        plan = PreparedPublication(uuid4(), '123', '987', self.source.expected_caption,
+            self.source.spec.items, (0,), (), self.source.spec.valid_until)
+        self.repo.get.side_effect = PublicationError('PUBLICATION_NOT_FOUND')
+        self.repo.get_by_approval = AsyncMock(return_value=dict(
+            plan=plan.data(), state='published', plan_hash=plan.sha256, media_id='single-123'))
+        self.db.fetchrow.return_value = dict(input_hash='different',
+            input_data={'items': [self.source.spec.items[0].data()]})
+        response = await self.client.get(self.path, headers=self.auth)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['state'], 'published')
+
     async def test_approval_must_match_preview(self):
         for headers in (self.auth, {**self.auth, "If-Match": '"'+("0"*64)+'"'}):
             response = await self.client.post(self.path+"/approve", headers=headers)
@@ -104,6 +132,15 @@ class OwnerInstagramTests(IsolatedAsyncioTestCase):
         self.assertEqual(response.json()["media_id"], "456")
         self.service.publisher.send.assert_awaited_once_with(self.plan.request_id)
 
+    async def test_auto_mode_blocks_manual_prepare_and_approve_but_allows_status(self):
+        self.app.state.sns_auto_publishing=True
+        for path in (self.path+'/prepare',self.path+'/approve'):
+            response=await self.client.post(path,headers={**self.auth,'If-Match':'"'+self.plan.sha256+'"'})
+            self.assertEqual(response.status_code,409)
+            self.assertEqual(response.json()['error']['code'],'PUBLICATION_AUTOMATED')
+        self.assertEqual((await self.client.get(self.path,headers=self.auth)).status_code,200)
+        self.service.publisher.send.assert_not_called()
+
     async def test_uncertain_does_not_send(self):
         self.saved["state"] = "unknown"
         result = await self.service.approve(*self.args, self.plan.sha256)
@@ -111,7 +148,7 @@ class OwnerInstagramTests(IsolatedAsyncioTestCase):
         self.service.publisher.send.assert_not_called()
 
     async def test_modified_confirmation_cannot_reuse_preview(self):
-        self.db.fetchval.return_value = "f"*64
+        self.db.fetchrow.return_value = dict(input_hash="f"*64, input_data={})
         with self.assertRaises(PublicationError):
             await self.service.approve(*self.args, self.plan.sha256)
         self.service.publisher.send.assert_not_called()

@@ -200,22 +200,40 @@ class OwnerInstagram:
         await service.execute(spec, url_expires_at=expiry)
         return await self.status(actor, store, job)
 
-    async def _preview(self, source):
-        saved = await self.publications.get(source.spec.request_id)
+    async def _preview(self, source, *, find_automatic=False):
+        try:
+            saved = await self.publications.get(source.spec.request_id)
+        except PublicationError as exc:
+            if exc.code != 'PUBLICATION_NOT_FOUND' or not find_automatic:
+                raise
+            saved = await self.publications.get_by_approval(source.spec.items[0].approval_id)
         plan = PreparedPublication.from_data(saved["plan"])
-        require(plan.items == source.spec.items and plan.account_id == self.account
-                and plan.request_id == source.spec.request_id and plan.sha256 == saved["plan_hash"],
-                "INPUT_CHANGED")
+        require(plan.account_id == self.account and plan.sha256 == saved["plan_hash"], "INPUT_CHANGED")
+        matching = [i for i, item in enumerate(plan.items) if item == source.spec.items[0]]
+        require(len(matching) == 1 and matching[0] in plan.included_indexes, "INPUT_CHANGED")
         # Bind the final caption to the exact confirmed copy used during prepare.
         async with self.publications.transaction() as db:
-            original = await db.fetchval(
-                "SELECT input_hash FROM sns_publish.preparations WHERE request_id=$1 "
+            original = await db.fetchrow(
+                "SELECT input_hash,input_data FROM sns_publish.preparations WHERE request_id=$1 "
                 "AND state='finished' AND outcome='prepared' ORDER BY attempt DESC LIMIT 1",
                 plan.request_id)
-        require(original == source.spec.sha256, "INPUT_CHANGED")
-        self._caption_matches(source,plan.caption)
+        require(original is not None, "INPUT_CHANGED")
+        if len(plan.items) == 1:
+            if plan.request_id == source.spec.request_id:
+                require(original['input_hash'] == source.spec.sha256, "INPUT_CHANGED")
+            else:
+                input_data = original['input_data']
+                if isinstance(input_data, str):
+                    input_data = json.loads(input_data)
+                require(input_data.get('items') == [source.spec.items[0].data()], 'INPUT_CHANGED')
+            self._caption_matches(source, plan.caption)
+        else:
+            input_data = original['input_data']
+            if isinstance(input_data, str):
+                input_data = json.loads(input_data)
+            require(input_data.get('expected_caption') == plan.caption, 'INPUT_CHANGED')
         return dict(state=saved["state"], caption=plan.caption, plan_hash=plan.sha256,
-                    revision=plan.items[0].revision, image_sha256=plan.items[0].asset_sha256,
+                    revision=plan.items[matching[0]].revision, image_sha256=plan.items[matching[0]].asset_sha256,
                     media_id=saved["media_id"])
 
     def _caption_matches(self,source,caption=None):
@@ -226,7 +244,7 @@ class OwnerInstagram:
         return True
 
     async def status(self, actor, store, job):
-        return await self._preview(await self.load(actor, store, job))
+        return await self._preview(await self.load(actor, store, job), find_automatic=True)
 
     async def approve(self, actor, store, job, expected_hash):
         source = await self.load(actor, store, job)

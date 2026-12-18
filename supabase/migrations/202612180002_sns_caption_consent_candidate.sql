@@ -5,6 +5,7 @@ CREATE TABLE sns_publish.caption_consents (
  approval_id uuid PRIMARY KEY REFERENCES sns_publish.approvals(id) ON DELETE RESTRICT,
  caption text NOT NULL CHECK(length(caption) BETWEEN 1 AND 2200 AND length(btrim(caption))>0),
  caption_sha256 text NOT NULL CHECK(caption_sha256=encode(sha256(convert_to(caption,'UTF8')),'hex')),
+ carousel_allowed boolean NOT NULL DEFAULT false,
  content_hash text NOT NULL CHECK(content_hash ~ '^[0-9a-f]{64}$'),
  preview_hash text NOT NULL CHECK(preview_hash ~ '^[0-9a-f]{64}$'),
  source_data jsonb NOT NULL CHECK(jsonb_typeof(source_data)='object' AND octet_length(source_data::text)<=65536)
@@ -27,6 +28,10 @@ CREATE FUNCTION sns_publish.caption_source(p_actor uuid,p_store uuid,p_job uuid)
   'source_png_sha256',pa.source_png_sha256,'input_snapshot',j.input_snapshot,
   'post',CASE WHEN w.post_response ? 'content' THEN w.post_response #>> '{content,instagram_caption}'
        ELSE w.post_response->>'post' END,
+  'short_post',CASE WHEN w.post_response ? 'content' THEN w.post_response #>> '{content,short_post}'
+       ELSE w.post_response->>'short_post' END,
+  'region_code',bs.region_code,
+  'region_name',(SELECT name FROM public.regions WHERE code=bs.region_code AND is_active),
   'hashtags',coalesce(w.post_response->'content',w.post_response)->'hashtags',
   'valid_until',j.input_snapshot #>> '{session,end_at}')
  FROM public.ad_jobs j
@@ -103,7 +108,7 @@ CREATE FUNCTION sns_publish.caption_consent_source(p_store uuid,p_job uuid) RETU
 $$;
 
 CREATE FUNCTION sns_publish.issue_caption_consent(p_account text,p_store uuid,p_job uuid,p_source jsonb,
- p_content text,p_caption text,p_preview_hash text,p_snapshot text) RETURNS jsonb
+ p_content text,p_caption text,p_preview_hash text,p_snapshot text,p_carousel_scope boolean) RETURNS jsonb
  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 DECLARE actor uuid; current_source jsonb; content jsonb; a sns_publish.approvals;
  c sns_publish.caption_consents; stamp timestamptz; new_id uuid; snapshot_hash text;
@@ -112,6 +117,7 @@ BEGIN
   OR current_setting('quokka.publish_asset_store_id',true) IS DISTINCT FROM p_store::text
   OR p_caption IS NULL OR length(p_caption) NOT BETWEEN 1 AND 2200 OR length(btrim(p_caption))=0
   OR p_preview_hash IS NULL OR p_preview_hash !~ '^[0-9a-f]{64}$'
+  OR p_carousel_scope IS NULL
   OR p_content IS NULL OR octet_length(p_content)>16384
   OR p_snapshot IS NULL OR octet_length(p_snapshot)>32768 THEN
   RETURN jsonb_build_object('error','NOT_AUTHORIZED');
@@ -145,7 +151,11 @@ BEGIN
  IF a.id IS NOT NULL THEN
   SELECT * INTO c FROM sns_publish.caption_consents WHERE approval_id=a.id;
   IF a.approved_by IS DISTINCT FROM actor OR c.caption IS DISTINCT FROM p_caption
-   OR c.source_data IS DISTINCT FROM current_source OR c.preview_hash IS DISTINCT FROM p_preview_hash THEN
+   OR c.source_data IS DISTINCT FROM current_source OR c.preview_hash IS DISTINCT FROM p_preview_hash
+   OR c.carousel_allowed IS DISTINCT FROM (p_carousel_scope
+      AND nullif(btrim(current_source->>'short_post'),'') IS NOT NULL
+      AND nullif(current_source->>'region_code','') IS NOT NULL
+      AND nullif(current_source->>'region_name','') IS NOT NULL) THEN
    RETURN jsonb_build_object('error','INPUT_CHANGED');
   END IF;
   IF a.valid_until<=stamp THEN RETURN jsonb_build_object('error','EXPIRED'); END IF;
@@ -164,8 +174,11 @@ BEGIN
    (current_source->>'sns_attempt')::integer,(current_source->>'asset_id')::uuid,
    current_source->>'asset_sha256',current_source->>'source_png_sha256',snapshot_hash,actor,stamp,
    (current_source->>'valid_until')::timestamptz) RETURNING * INTO a;
-  INSERT INTO sns_publish.caption_consents(approval_id,caption,caption_sha256,content_hash,preview_hash,source_data)
+  INSERT INTO sns_publish.caption_consents(approval_id,caption,caption_sha256,carousel_allowed,content_hash,preview_hash,source_data)
    VALUES(a.id,p_caption,encode(sha256(convert_to(p_caption,'UTF8')),'hex'),
+     p_carousel_scope AND nullif(btrim(current_source->>'short_post'),'') IS NOT NULL
+      AND nullif(current_source->>'region_code','') IS NOT NULL
+      AND nullif(current_source->>'region_name','') IS NOT NULL,
      encode(sha256(convert_to(p_content,'UTF8')),'hex'),p_preview_hash,current_source);
  END IF;
  RETURN jsonb_build_object('approval_id',a.id,'caption_sha256',encode(sha256(convert_to(p_caption,'UTF8')),'hex'),
@@ -187,11 +200,11 @@ END $$;
 
 REVOKE ALL ON FUNCTION sns_publish.caption_source(uuid,uuid,uuid),
  sns_publish.lock_caption_source(uuid,uuid,uuid),sns_publish.caption_consent_source(uuid,uuid),
- sns_publish.issue_caption_consent(text,uuid,uuid,jsonb,text,text,text,text),
+ sns_publish.issue_caption_consent(text,uuid,uuid,jsonb,text,text,text,text,boolean),
  sns_publish.caption_consent_is_current(uuid)
  FROM PUBLIC,anon,authenticated,service_role,quokka_sns_publisher,quokka_sns_publisher_login,
  quokka_sns_approver,quokka_sns_approver_login;
 GRANT EXECUTE ON FUNCTION sns_publish.caption_consent_source(uuid,uuid),
- sns_publish.issue_caption_consent(text,uuid,uuid,jsonb,text,text,text,text) TO quokka_sns_approver;
+ sns_publish.issue_caption_consent(text,uuid,uuid,jsonb,text,text,text,text,boolean) TO quokka_sns_approver;
 GRANT EXECUTE ON FUNCTION sns_publish.caption_consent_is_current(uuid) TO quokka_sns_publisher;
 COMMIT;

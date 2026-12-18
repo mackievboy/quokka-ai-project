@@ -25,7 +25,10 @@ def caption_consent_router(service):
                 tags=request.headers.getlist('if-match')
                 if len(tags)!=1 or not re.fullmatch(r'"[a-f0-9]{64}"',tags[0]):
                     raise PublicationError('INPUT_CHANGED')
-                result=await service.consent(actor,store,job,tags[0][1:-1])
+                scope=request.headers.getlist('x-instagram-posting-scope')
+                if scope!=['single-and-regional-carousel']:
+                    raise PublicationError('INPUT_CHANGED')
+                result=await service.consent(actor,store,job,tags[0][1:-1],scope[0])
                 return JSONResponse(result,status_code=201,headers={'Cache-Control':'no-store'})
             result=await service.preview(actor,store,job)
             return JSONResponse(result,headers={'Cache-Control':'no-store','ETag':'"'+result['preview_hash']+'"'})

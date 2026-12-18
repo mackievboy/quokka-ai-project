@@ -54,11 +54,11 @@ class CaptionConsentRepository:
         require(raw is not None,'NOT_AUTHORIZED')
         return json.loads(raw)
 
-    async def issue(self,actor,store,job,source,content,caption,preview_hash):
+    async def issue(self,actor,store,job,source,content,caption,preview_hash,carousel_allowed):
         async with self.database.transaction(actor,store) as db:
-            raw=await db.fetchval('SELECT sns_publish.issue_caption_consent($1,$2,$3,$4::jsonb,$5,$6,$7,$8)',
+            raw=await db.fetchval('SELECT sns_publish.issue_caption_consent($1,$2,$3,$4::jsonb,$5,$6,$7,$8,$9)',
                 self.account,store,job,json.dumps(source),canonical(content).decode('utf-8'),caption,preview_hash,
-                canonical(source['input_snapshot']).decode('utf-8'))
+                canonical(source['input_snapshot']).decode('utf-8'),carousel_allowed)
         result=json.loads(raw)
         require('error' not in result,result.get('error','INPUT_CHANGED'))
         return result
@@ -90,7 +90,9 @@ class CaptionConsents:
     async def preview(self,actor,store,job):
         return (await self._preview(actor,store,job))[2]
 
-    async def consent(self,actor,store,job,expected_hash):
+    async def consent(self,actor,store,job,expected_hash,scope='single'):
+        require(scope in ('single','single-and-regional-carousel'),'INPUT_CHANGED')
         source,content,preview=await self._preview(actor,store,job)
         require(preview['preview_hash']==expected_hash,'INPUT_CHANGED')
-        return await self.repository.issue(actor,store,job,source,content,preview['caption'],expected_hash)
+        return await self.repository.issue(actor,store,job,source,content,preview['caption'],expected_hash,
+            scope=='single-and-regional-carousel')

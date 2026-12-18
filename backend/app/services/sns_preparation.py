@@ -39,6 +39,7 @@ class PreparationSpec:
     items: tuple[PublicationItem,...]
     content_hash: str
     valid_until: datetime
+    expected_caption: str | None = None
 
     def __post_init__(self):
         require(isinstance(self.request_id,UUID))
@@ -48,12 +49,17 @@ class PreparationSpec:
         require(len({i.job_id for i in self.items})==len(self.items)
                 and len({i.approval_id for i in self.items})==len(self.items))
         for item in self.items:item.__post_init__()
+        if self.expected_caption is not None:
+            require(type(self.expected_caption) is str and bool(self.expected_caption.strip())
+                    and len(self.expected_caption)<=2200,'INVALID_PUBLICATION_CONFIGURATION')
         canonical(self.data())
 
     def data(self):
-        return dict(request_id=str(self.request_id),account_id=self.account_id,
+        result=dict(request_id=str(self.request_id),account_id=self.account_id,
             items=[i.data() for i in self.items],content_hash=self.content_hash,
             valid_until=aware(self.valid_until).isoformat())
+        if self.expected_caption is not None:result['expected_caption']=self.expected_caption
+        return result
 
     @property
     def sha256(self):return fingerprint(self.data())
@@ -227,6 +233,13 @@ class PreparationRepository:
                 require(not retry,'PREPARATION_RESTART_FORBIDDEN');attempt=1
             require(not await c.fetchval('SELECT EXISTS(SELECT 1 FROM sns_publish.requests WHERE id=$1)',spec.request_id),
                     'PREPARATION_RESTART_FORBIDDEN')
+            if getattr(self.publications,'caption_consents',False):
+                for item in spec.items:
+                    reused=await c.fetchval("SELECT EXISTS(SELECT 1 FROM sns_publish.preparations "
+                        "WHERE account_id=$1 AND request_id<>$2 AND input_data @> "
+                        "jsonb_build_object('items',jsonb_build_array(jsonb_build_object('approval_id',$3::text))))",
+                        spec.account_id,spec.request_id,str(item.approval_id))
+                    require(not reused,'PREPARATION_RESTART_FORBIDDEN')
             await c.execute('SELECT sns_publish.lock_sources($1::uuid[])',[i.approval_id for i in spec.items])
             if getattr(self.publications,'caption_consents',False):
                 reason=await self.publications._sources(c,spec.source_check(),check_caption=False)

@@ -15,7 +15,7 @@ Backend·Frontend·LLM·Infra 협의 대상인 후보이며 공유 명세나 배
    image_sha256·source_png_sha256·valid_until·preview_uri를 반환한다. ETag도 preview_hash다.
    이 단계는 승인이나 Meta 호출을 하지 않는다.
 3. 화면에 최종 caption과 preview_uri의 JPEG를 보여 준 뒤 점주에게 동의를 받는다.
-4. `POST /consent`: 빈 본문과 `If-Match: "<preview_hash>"`로 요청한다. 서버가 미리보기를 다시
+4. `POST /consent`: 빈 본문, `If-Match: "<preview_hash>"`, `X-Instagram-Posting-Scope: single-and-regional-carousel`로 요청한다. 이 동의는 단건과 같은 지역의 다른 매장과 함께 하는 묶음 게시를 모두 포함한다. 서버가 미리보기를 다시
    구성하고 같은 해시인지 확인한 뒤 승인과 캡션 snapshot을 한 트랜잭션에 저장한다.
    201과 approval_id·caption_sha256·preview_hash·valid_until을 반환한다. 같은 요청은 같은 승인 ID를 재사용한다.
    계정·문구·이미지 URL·asset ID·승인자·리비전은 클라이언트에서 받지 않는다.
