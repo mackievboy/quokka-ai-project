@@ -2,7 +2,7 @@
 
 경로
   GET  /instagram/limit          남은 게시 한도 조회 (읽기만)
-  POST /instagram/preview        게시용 단일 매장 문구 미리보기 (Meta 호출 없음)
+  POST /instagram/preview        게시용 단일 매장·지역 캐러셀 문구 미리보기 (Meta 호출 없음)
   POST /instagram/convert-jpeg   확정 SNS PNG 해시 검증 및 게시용 JPEG 변환 (Meta 호출 없음)
   POST /instagram/prepare    게시 준비: 최종 컨테이너를 FINISHED까지 만들고 멈춘다. 게시 요청은 보내지 않는다
   POST /instagram/publish    준비한 컨테이너 게시: 게시 요청을 많아야 한 번 보낸다. 오류에는 media_publish_sent
@@ -336,14 +336,34 @@ def get_limit(factory: ClientFactory) -> LimitResponse:
 
 @router.post("/preview", response_model=CaptionPreviewResponse, responses=_ERROR_RESPONSES)
 def preview_caption(request: CaptionPreviewRequest, response: Response) -> CaptionPreviewResponse:
-    """Assemble the single-image caption before approval, without creating a container."""
-    item = request.store
+    """Assemble the confirmed caption before approval, without creating a container."""
+    items = request.stores if request.stores is not None else [request.store]
+    stores = []
+    for index, item in enumerate(items):
+        assert item is not None
+        try:
+            stores.append(PostStore(item.name, item.place, item.start_at, item.end_at))
+        except ValueError:
+            field = f"stores[{index}].end_at" if request.stores is not None else "store.end_at"
+            raise InstagramFailure("INVALID_REQUEST", fields=[field]) from None
+    if request.stores is not None:
+        if any(item.short_post is None for item in request.stores):
+            raise InstagramFailure("INVALID_REQUEST", fields=[
+                f"stores[{i}].short_post" for i, item in enumerate(request.stores) if item.short_post is None
+            ])
+        try:
+            region_hashtags(request.region or "")
+        except ValueError:
+            raise InstagramFailure("INVALID_REQUEST", fields=["region"]) from None
     try:
-        store = PostStore(item.name, item.place, item.start_at, item.end_at)
-    except ValueError:
-        raise InstagramFailure("INVALID_REQUEST", fields=["store.end_at"]) from None
-    try:
-        caption = build_single_caption(item.post, store, item.hashtags)
+        if request.stores is None:
+            item = items[0]
+            assert item is not None
+            caption = build_single_caption(item.post, stores[0], item.hashtags)
+        else:
+            posts = [CarouselPost(store=store, short_post=item.short_post or "", post=item.post,
+                                  hashtags=tuple(item.hashtags)) for store, item in zip(stores, request.stores)]
+            caption = carousel_caption_builder(posts, request.region or "")(tuple(range(len(posts))))
     except CaptionError:
         raise InstagramFailure("CAPTION_INVALID") from None
     response.headers["Cache-Control"] = "no-store"

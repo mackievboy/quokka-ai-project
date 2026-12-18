@@ -379,6 +379,39 @@ def test_caption_preview_checks_service_auth_before_reading_body():
     assert response.json()["error"]["code"] == "UNAUTHORIZED"
 
 
+def test_carousel_preview_matches_prepare_without_meta_dependency():
+    app.dependency_overrides[get_instagram_client_factory] = lambda: pytest.fail("preview resolved Meta")
+    items = [store(i) for i in range(3)]
+    preview = http.post("/instagram/preview", json={"region": "마포구", "stores": items}, headers=AUTH)
+    assert preview.status_code == 200
+    assert preview.headers["cache-control"] == "no-store"
+    assert set(preview.json()) == {"caption"}
+    meta = use_preparer(_ClosingFakeMeta(
+        ok_id("201"), ok_id("202"), ok_id("203"),
+        status("FINISHED"), status("FINISHED"), status("FINISHED"),
+        ok_id("400"), status("FINISHED")
+    ))
+    prepared = post_prepare(prepare_body(3, stores=items))
+    assert prepared.status_code == 200
+    assert preview.json()["caption"] == prepared.json()["caption"]
+    assert publish_requests(meta) == []
+
+
+@pytest.mark.parametrize("body, code, fields", [
+    ({"stores": [store(0)] , "region": "마포구"}, "INVALID_REQUEST", ["stores"]),
+    ({"stores": [store(i) for i in range(11)], "region": "마포구"}, "INVALID_REQUEST", ["stores"]),
+    ({"stores": [store(0), store(1)]}, "INVALID_REQUEST", []),
+    ({"stores": [{**store(0), "short_post": None}, store(1)], "region": "마포구"}, "INVALID_REQUEST", ["stores[0].short_post"]),
+    ({"stores": [store(0), store(1)], "region": "!!!"}, "INVALID_REQUEST", ["region"]),
+    ({"store": store(0), "stores": [store(0), store(1)], "region": "마포구"}, "INVALID_REQUEST", []),
+])
+def test_carousel_preview_rejects_invalid_shape(body, code, fields):
+    response = http.post("/instagram/preview", json=body, headers=AUTH)
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == code
+    assert response.json()["error"]["fields"] == fields
+
+
 @pytest.mark.parametrize("item_changes, extra, status_code, error_code, fields", [
     ({"end_at": "2026-12-16T16:00:00+09:00"}, {}, 400, "INVALID_REQUEST", ["store.end_at"]),
     ({"post": "닭" * 2201}, {}, 422, "CAPTION_INVALID", []),

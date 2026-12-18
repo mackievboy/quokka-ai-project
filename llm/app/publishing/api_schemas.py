@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from app.publishing.instagram import CAROUSEL_MAX
 from app.publishing.sns_jpeg import MAX_SOURCE_BYTES
@@ -44,11 +44,23 @@ class PrepareStore(BaseModel):
 
 
 class CaptionPreviewRequest(BaseModel):
-    """One confirmed store input for the internal caption preview."""
+    """One store, or a regional carousel of 2–10 stores, before approval."""
 
     model_config = ConfigDict(extra="forbid")
 
-    store: PrepareStore
+    store: PrepareStore | None = None
+    stores: list[PrepareStore] | None = Field(default=None, min_length=2, max_length=CAROUSEL_MAX)
+    region: _Text | None = None
+
+    @model_validator(mode="after")
+    def _one_mode(self) -> "CaptionPreviewRequest":
+        if (self.store is None) == (self.stores is None):
+            raise ValueError("Provide either store or stores")
+        if self.stores is not None and self.region is None:
+            raise ValueError("region is required for stores")
+        if self.store is not None and self.region is not None:
+            raise ValueError("region is only valid for stores")
+        return self
 
 
 class CaptionPreviewResponse(BaseModel):
