@@ -1,0 +1,66 @@
+{
+  "evidence_collected_at_utc": "2026-12-14T01:52:29.152460+00:00",
+  "platform": "win32",
+  "python": "3.12.10",
+  "postgres": "17.12",
+  "pins": {
+    "69": "20784bd344d46006bcb9ae10705a7fec22dda477",
+    "73": "bee583818d85f98b797f25ac251560b66de83238",
+    "78": "8b122d2aecdb21ca97ce6c002c1945ec789254eb"
+  },
+  "unit": {
+    "count": 590,
+    "mock_count": 7,
+    "pip_check": "passed",
+    "exit_code": 0,
+    "log_sha256": "bd1e0730ac25e8cd0616f2442cbbd8bf3910586370531554629e5cd0fe0b0cfb"
+  },
+  "sns_database": {
+    "exit_code": 0,
+    "mock_external_calls": true,
+    "log_sha256": "fb8247f19ff2e0ad6515c5b14806735eb3252d5d4b528ae902ed96d6bd2e90cb"
+  },
+  "integration": {
+    "checks": 15,
+    "exit_code": 0,
+    "log_sha256": "e034bcccc0d045a0b37e1afce560b480f5c1ef3551453c79cd1d75bab3f57cb7"
+  },
+  "guards": [
+    "builder refuses existing directory",
+    "builder refuses output outside backend/.venv",
+    "builder/verifier refuse -O",
+    "script AST and help pass"
+  ],
+  "cleanup": [
+    {
+      "artifact_set": "owner-results-review-20261214",
+      "folder": "public-read-pg-4osu1jgm",
+      "stopped": true,
+      "temporary_keys_removed": true
+    },
+    {
+      "artifact_set": "owner-results-review-20261214",
+      "folder": "public-read-pg-f76nd5ti",
+      "stopped": true,
+      "temporary_keys_removed": true
+    },
+    {
+      "artifact_set": "owner-results-review-20261214-final",
+      "folder": "public-read-pg-bkdfdtj8",
+      "stopped": true,
+      "temporary_keys_removed": true
+    },
+    {
+      "artifact_set": "owner-results-review-20261214-published",
+      "folder": "public-read-pg-chnvausn",
+      "stopped": true,
+      "temporary_keys_removed": true
+    }
+  ],
+  "snapshot_files_identical_for_unit_sns_and_final": true,
+  "shared_db_changed": false,
+  "deployed": false,
+  "live_external_calls": false,
+  "excluded_trial": "Portable CLI first trial failed due to local variable shadowing; retained locally, corrected before final run.",
+  "artifact_newlines": "Published JSON is written as LF by the executed builder/verifier; byte hashes are preserved."
+}

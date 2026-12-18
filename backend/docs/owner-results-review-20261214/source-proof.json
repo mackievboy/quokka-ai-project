@@ -1,0 +1,1028 @@
+{
+  "pins": {
+    "69": "20784bd344d46006bcb9ae10705a7fec22dda477",
+    "73": "bee583818d85f98b797f25ac251560b66de83238",
+    "78": "8b122d2aecdb21ca97ce6c002c1945ec789254eb"
+  },
+  "merges": [
+    {
+      "path": "backend/app/services/ad_execution_sql.py",
+      "ours_sha256": "b21b4578291edb68924b336af0a6d581a867ad93a10c8238264c9e540534ea02",
+      "base_sha256": "46df4ad5540f8466c3c33e44bc79c39eb448c45750c3258d57b130ce955b5e09",
+      "theirs_sha256": "c3a3f062e48288e66ce18f1e477c5c2f7e3e60059497eb7c6db8204e3c273a7b",
+      "result_sha256": "bff37e3bd86ebe6fcdaf32d76a4e253419ee154af5cbf1ad442e027424929104",
+      "method": "git merge-file; LF normalized; no manual resolution"
+    }
+  ],
+  "original_sql": [
+    {
+      "pr": "69",
+      "commit": "20784bd344d46006bcb9ae10705a7fec22dda477",
+      "path": "supabase/migrations/202612020001_public_read_candidate.sql",
+      "sha256": "c0ecc9381098122c31a061aa17b71d39022a9d057d852aabee310d6fed22dfc0"
+    },
+    {
+      "pr": "69",
+      "commit": "20784bd344d46006bcb9ae10705a7fec22dda477",
+      "path": "supabase/migrations/202612070001_thumbnail_relay.sql",
+      "sha256": "a9f0e508f87b5fb28fbf67b31b83df1bc879cff24297297c9e6f394804a09ac1"
+    },
+    {
+      "pr": "69",
+      "commit": "20784bd344d46006bcb9ae10705a7fec22dda477",
+      "path": "supabase/migrations/202612080001_owner_ad_jobs.sql",
+      "sha256": "645d397369ebf8c02f94ae40625ce156d0369de6587b4d8cc721c9e312a18611"
+    },
+    {
+      "pr": "69",
+      "commit": "20784bd344d46006bcb9ae10705a7fec22dda477",
+      "path": "supabase/migrations/202612100001_ad_execution_candidate.sql",
+      "sha256": "98ac12405afd55ae99db829d01b382bf1616145ce3e11f02d95758b182a61b35"
+    },
+    {
+      "pr": "69",
+      "commit": "20784bd344d46006bcb9ae10705a7fec22dda477",
+      "path": "supabase/migrations/202612100002_ad_revision_workflow.sql",
+      "sha256": "c9d1d64fa331a5bba77c1744aa96755361760c62ca137007a7484ecb19f24fcb"
+    },
+    {
+      "pr": "69",
+      "commit": "20784bd344d46006bcb9ae10705a7fec22dda477",
+      "path": "supabase/migrations/202612100003_ad_execution_hold_reasons.sql",
+      "sha256": "2cf02a1a883fbc69ee70a91293b9e4456c334297520119d63c5c37b2ec513dba"
+    },
+    {
+      "pr": "69",
+      "commit": "20784bd344d46006bcb9ae10705a7fec22dda477",
+      "path": "supabase/migrations/202612110000_archive_sources.sql",
+      "sha256": "168c7201e747d7918da596f82712058567225fb6ee03d296815bb7a93de1c599"
+    },
+    {
+      "pr": "69",
+      "commit": "20784bd344d46006bcb9ae10705a7fec22dda477",
+      "path": "supabase/migrations/202612110003_archive_dispatch.sql",
+      "sha256": "6333d89e91e62e9c7b33ab209ecd552684b012d38b9fcf14136783c3d44bb713"
+    },
+    {
+      "pr": "69",
+      "commit": "20784bd344d46006bcb9ae10705a7fec22dda477",
+      "path": "supabase/migrations/202612110004_image_runtime_candidate.sql",
+      "sha256": "6076d40981b0e1adb4c70a13a8739bdd4cab41a5e1d9a473b953f4acd82e1099"
+    },
+    {
+      "pr": "69",
+      "commit": "20784bd344d46006bcb9ae10705a7fec22dda477",
+      "path": "supabase/migrations/manual/thumbnail_public_read_fallback.sql",
+      "sha256": "20217a41a30ea8d4cffb1fcf425d7088ddf930798ab60ddcc9f6438cf6e16fc7"
+    },
+    {
+      "pr": "69",
+      "commit": "20784bd344d46006bcb9ae10705a7fec22dda477",
+      "path": "supabase/migrations/manual/thumbnail_public_read_resume.sql",
+      "sha256": "d30fe3c480d338c18071295e75652b12e0a4e59f76d81b99c05005b703774cdf"
+    },
+    {
+      "pr": "73",
+      "commit": "bee583818d85f98b797f25ac251560b66de83238",
+      "path": "supabase/migrations/202612020001_public_read_candidate.sql",
+      "sha256": "c0ecc9381098122c31a061aa17b71d39022a9d057d852aabee310d6fed22dfc0"
+    },
+    {
+      "pr": "73",
+      "commit": "bee583818d85f98b797f25ac251560b66de83238",
+      "path": "supabase/migrations/202612070001_thumbnail_relay.sql",
+      "sha256": "a9f0e508f87b5fb28fbf67b31b83df1bc879cff24297297c9e6f394804a09ac1"
+    },
+    {
+      "pr": "73",
+      "commit": "bee583818d85f98b797f25ac251560b66de83238",
+      "path": "supabase/migrations/202612080001_owner_ad_jobs.sql",
+      "sha256": "645d397369ebf8c02f94ae40625ce156d0369de6587b4d8cc721c9e312a18611"
+    },
+    {
+      "pr": "73",
+      "commit": "bee583818d85f98b797f25ac251560b66de83238",
+      "path": "supabase/migrations/202612110005_sns_publication_candidate.sql",
+      "sha256": "2ca801da1cfa8d1d161685ddf44298fd4b67e11798de89109049ffbae5536e80"
+    },
+    {
+      "pr": "73",
+      "commit": "bee583818d85f98b797f25ac251560b66de83238",
+      "path": "supabase/migrations/202612110006_sns_publication_followup.sql",
+      "sha256": "7052a1017c8c50a43300ce731e58b4d14e4b3e44590d076a6f5c8ebd451e3828"
+    },
+    {
+      "pr": "73",
+      "commit": "bee583818d85f98b797f25ac251560b66de83238",
+      "path": "supabase/migrations/202612140001_sns_prepare_calls.sql",
+      "sha256": "02382925940669fe3320c7d612a6ec27c374193c66b1333f5c100cee7a99e6c9"
+    },
+    {
+      "pr": "73",
+      "commit": "bee583818d85f98b797f25ac251560b66de83238",
+      "path": "supabase/migrations/manual/thumbnail_public_read_fallback.sql",
+      "sha256": "20217a41a30ea8d4cffb1fcf425d7088ddf930798ab60ddcc9f6438cf6e16fc7"
+    },
+    {
+      "pr": "73",
+      "commit": "bee583818d85f98b797f25ac251560b66de83238",
+      "path": "supabase/migrations/manual/thumbnail_public_read_resume.sql",
+      "sha256": "d30fe3c480d338c18071295e75652b12e0a4e59f76d81b99c05005b703774cdf"
+    },
+    {
+      "pr": "78",
+      "commit": "8b122d2aecdb21ca97ce6c002c1945ec789254eb",
+      "path": "supabase/migrations/202612020001_public_read_candidate.sql",
+      "sha256": "c0ecc9381098122c31a061aa17b71d39022a9d057d852aabee310d6fed22dfc0"
+    },
+    {
+      "pr": "78",
+      "commit": "8b122d2aecdb21ca97ce6c002c1945ec789254eb",
+      "path": "supabase/migrations/202612070001_thumbnail_relay.sql",
+      "sha256": "a9f0e508f87b5fb28fbf67b31b83df1bc879cff24297297c9e6f394804a09ac1"
+    },
+    {
+      "pr": "78",
+      "commit": "8b122d2aecdb21ca97ce6c002c1945ec789254eb",
+      "path": "supabase/migrations/202612080001_owner_ad_jobs.sql",
+      "sha256": "645d397369ebf8c02f94ae40625ce156d0369de6587b4d8cc721c9e312a18611"
+    },
+    {
+      "pr": "78",
+      "commit": "8b122d2aecdb21ca97ce6c002c1945ec789254eb",
+      "path": "supabase/migrations/202612100001_ad_execution_candidate.sql",
+      "sha256": "98ac12405afd55ae99db829d01b382bf1616145ce3e11f02d95758b182a61b35"
+    },
+    {
+      "pr": "78",
+      "commit": "8b122d2aecdb21ca97ce6c002c1945ec789254eb",
+      "path": "supabase/migrations/202612100002_ad_revision_workflow.sql",
+      "sha256": "c9d1d64fa331a5bba77c1744aa96755361760c62ca137007a7484ecb19f24fcb"
+    },
+    {
+      "pr": "78",
+      "commit": "8b122d2aecdb21ca97ce6c002c1945ec789254eb",
+      "path": "supabase/migrations/202612100003_ad_execution_hold_reasons.sql",
+      "sha256": "2cf02a1a883fbc69ee70a91293b9e4456c334297520119d63c5c37b2ec513dba"
+    },
+    {
+      "pr": "78",
+      "commit": "8b122d2aecdb21ca97ce6c002c1945ec789254eb",
+      "path": "supabase/migrations/202612100004_ad_owner_result_reader.sql",
+      "sha256": "3b2d26dcaea4a8a9b00bae55612c8340c2b911a469be61de06bdda9945c21d9c"
+    },
+    {
+      "pr": "78",
+      "commit": "8b122d2aecdb21ca97ce6c002c1945ec789254eb",
+      "path": "supabase/migrations/202612110000_archive_sources.sql",
+      "sha256": "168c7201e747d7918da596f82712058567225fb6ee03d296815bb7a93de1c599"
+    },
+    {
+      "pr": "78",
+      "commit": "8b122d2aecdb21ca97ce6c002c1945ec789254eb",
+      "path": "supabase/migrations/202612110001_ad_owner_result_assets.sql",
+      "sha256": "0c7e7bf26d1740cd7e8a172eafe346e0e1b96916dad3e74c74987a0b1cbf7ae1"
+    },
+    {
+      "pr": "78",
+      "commit": "8b122d2aecdb21ca97ce6c002c1945ec789254eb",
+      "path": "supabase/migrations/202612110002_ad_x024_archive_review.sql",
+      "sha256": "3641c1519778350e4df07a70252debb3933634444208d82ec248f190bbfe4482"
+    },
+    {
+      "pr": "78",
+      "commit": "8b122d2aecdb21ca97ce6c002c1945ec789254eb",
+      "path": "supabase/migrations/202612110003_archive_dispatch.sql",
+      "sha256": "6333d89e91e62e9c7b33ab209ecd552684b012d38b9fcf14136783c3d44bb713"
+    },
+    {
+      "pr": "78",
+      "commit": "8b122d2aecdb21ca97ce6c002c1945ec789254eb",
+      "path": "supabase/migrations/manual/thumbnail_public_read_fallback.sql",
+      "sha256": "20217a41a30ea8d4cffb1fcf425d7088ddf930798ab60ddcc9f6438cf6e16fc7"
+    },
+    {
+      "pr": "78",
+      "commit": "8b122d2aecdb21ca97ce6c002c1945ec789254eb",
+      "path": "supabase/migrations/manual/thumbnail_public_read_resume.sql",
+      "sha256": "d30fe3c480d338c18071295e75652b12e0a4e59f76d81b99c05005b703774cdf"
+    }
+  ],
+  "builder_sha256": "c9f67dc04865554b34e3339264c5dc870317c8be3af2ea31563a47921b8a0f73",
+  "snapshot_sql": [
+    {
+      "path": "supabase/migrations/202612020001_public_read_candidate.sql",
+      "sha256": "216912cfe6c58cd79207589e14b6e0a3b22838aeba19a346c1d67c6bf6270e32"
+    },
+    {
+      "path": "supabase/migrations/202612070001_thumbnail_relay.sql",
+      "sha256": "ad45f17d64585d8b5d1ecf4650464db7d25ff7a0afea6e0ac73fef7508743e81"
+    },
+    {
+      "path": "supabase/migrations/202612080001_owner_ad_jobs.sql",
+      "sha256": "c26610d8a0ce26b971dbbab064c4f30c444890290c63c5cc82e638c76c61c2e7"
+    },
+    {
+      "path": "supabase/migrations/202612100001_ad_execution_candidate.sql",
+      "sha256": "d0c9253a66e2784d16dd1e9d86b6468cf6ab1682949bf13c4e9c403f3dcd5568"
+    },
+    {
+      "path": "supabase/migrations/202612100002_ad_revision_workflow.sql",
+      "sha256": "9e2c0a9e4545630ce50b8ba80dae4f97930c82b65609019cac3c1304e73d84fa"
+    },
+    {
+      "path": "supabase/migrations/202612100003_ad_execution_hold_reasons.sql",
+      "sha256": "9bbc1dbfe60af815e6bdc8f0b0be58f8fa83f39d1a14e1a8f62be8e2e090821c"
+    },
+    {
+      "path": "supabase/migrations/202612100004_ad_owner_result_reader.sql",
+      "sha256": "3b2d26dcaea4a8a9b00bae55612c8340c2b911a469be61de06bdda9945c21d9c"
+    },
+    {
+      "path": "supabase/migrations/202612110000_archive_sources.sql",
+      "sha256": "168c7201e747d7918da596f82712058567225fb6ee03d296815bb7a93de1c599"
+    },
+    {
+      "path": "supabase/migrations/202612110001_ad_owner_result_assets.sql",
+      "sha256": "0c7e7bf26d1740cd7e8a172eafe346e0e1b96916dad3e74c74987a0b1cbf7ae1"
+    },
+    {
+      "path": "supabase/migrations/202612110002_ad_x024_archive_review.sql",
+      "sha256": "3641c1519778350e4df07a70252debb3933634444208d82ec248f190bbfe4482"
+    },
+    {
+      "path": "supabase/migrations/202612110003_archive_dispatch.sql",
+      "sha256": "e838df4f8ad591a7498f01158d11e7038dfa8f9e2ffc128b30153f47739fffae"
+    },
+    {
+      "path": "supabase/migrations/202612110004_image_runtime_candidate.sql",
+      "sha256": "01f67b5180397b12571db26c49b82ebae0c5e5afb90aa583b3613375fd83e35f"
+    },
+    {
+      "path": "supabase/migrations/202612110005_sns_publication_candidate.sql",
+      "sha256": "2ca801da1cfa8d1d161685ddf44298fd4b67e11798de89109049ffbae5536e80"
+    },
+    {
+      "path": "supabase/migrations/202612110006_sns_publication_followup.sql",
+      "sha256": "7052a1017c8c50a43300ce731e58b4d14e4b3e44590d076a6f5c8ebd451e3828"
+    },
+    {
+      "path": "supabase/migrations/202612140001_sns_prepare_calls.sql",
+      "sha256": "02382925940669fe3320c7d612a6ec27c374193c66b1333f5c100cee7a99e6c9"
+    }
+  ],
+  "snapshot_files": [
+    {
+      "path": "backend/.dockerignore",
+      "sha256": "964f980c6cfb284ba5776f5081d71e270172b6ba931da2133ee1e5b14d6a079d"
+    },
+    {
+      "path": "backend/AGENTS.md",
+      "sha256": "d074385b92e515d8903ac4d3b72e820ca8d672e1823015613e6b95710d2e7ddf"
+    },
+    {
+      "path": "backend/app/api/admin.py",
+      "sha256": "bef744df36e825b641699d8b7cadeb95df2f70aeb13100a99e91d4ca1465bb5a"
+    },
+    {
+      "path": "backend/app/api/ads.py",
+      "sha256": "e815c206d918466e1d325bd5f971edecd5452bfa1c28ecd7e2fd26e1ec19276d"
+    },
+    {
+      "path": "backend/app/api/auth.py",
+      "sha256": "090c9dd7616d75478c17cc048305d08b7288ae8bd6ca0c29c5ffd9cc9850f91d"
+    },
+    {
+      "path": "backend/app/api/menus.py",
+      "sha256": "05eba8eaf90b96fa81b2811b107b37f9e0f6a2fa006db0bb97d287c0a5e8ec3e"
+    },
+    {
+      "path": "backend/app/api/owner_common.py",
+      "sha256": "22958df74d1274249400c168beb685a3a187a8a6557660695686c0cdc0c0c861"
+    },
+    {
+      "path": "backend/app/api/public_read.py",
+      "sha256": "90ef199e42fcb6e8c45ebf230558f232ff042c64a512c8af09af0e795c0bc3b9"
+    },
+    {
+      "path": "backend/app/api/reservations.py",
+      "sha256": "beb7540254a12dbd8a27a3b272e96725930d310c9449be3f15b16427894b43f4"
+    },
+    {
+      "path": "backend/app/api/sessions.py",
+      "sha256": "090cdf1d7e27e2dea027f98dde5aadf4e394ddab27d3198395f3813e6e6348e8"
+    },
+    {
+      "path": "backend/app/api/stores.py",
+      "sha256": "99ea3d599b4560de9bf9b5235edd2ef5e6d3b1817c80c57b7167800cdf61ddf1"
+    },
+    {
+      "path": "backend/app/api/thumbnails.py",
+      "sha256": "4530aaac7ad919056ab1918b919e729372b82da0c01fcb43071b5a26eae846ce"
+    },
+    {
+      "path": "backend/app/api/verification.py",
+      "sha256": "a95d750fd7d16ce5049e4a3c91b8337452c39ab5af71a40dbb77111829bf9250"
+    },
+    {
+      "path": "backend/app/core/.gitkeep",
+      "sha256": "7eb70257593da06f682a3ddda54a9d260d4fc514f645237f5ca74b08f8da61a6"
+    },
+    {
+      "path": "backend/app/core/config.py",
+      "sha256": "944bd143062548764590f14954dc72ad44f3825b5dd5826c5078dd9d6daa3ad0"
+    },
+    {
+      "path": "backend/app/core/cursor.py",
+      "sha256": "4bf8a566d0daf04f6e22b7f6fb0d520583fe4ca94ff63de44706f0affe93fd16"
+    },
+    {
+      "path": "backend/app/core/database.py",
+      "sha256": "bd7545101cc7bf93c40cd6cd0ada72a49f52a836c3c90fd282d0ca69a0c44822"
+    },
+    {
+      "path": "backend/app/core/http_logging.py",
+      "sha256": "652cfed1abbe1feb39e50e1accfffb8e991618bdfa9193a3365d608f916e2e51"
+    },
+    {
+      "path": "backend/app/core/logging.py",
+      "sha256": "9c2fa4b641703d9feb07294a4281e073572ea6f675a5d67b495cde73f5476fa6"
+    },
+    {
+      "path": "backend/app/core/owner_database.py",
+      "sha256": "71c1d2a827a5b9c25fdfe788cf4c107a23fc1f85278ea35ffb9b700380f40b3a"
+    },
+    {
+      "path": "backend/app/core/owner_result_database.py",
+      "sha256": "3f2c512ac0bdacd22b6e80bd93c6dc6dfcb0844a920b86747b262035fc0d36c1"
+    },
+    {
+      "path": "backend/app/core/r2_issuer.py",
+      "sha256": "610050a0fa6e87ec6c458610d1a502303d548e70b30038250aae41ed20872f12"
+    },
+    {
+      "path": "backend/app/core/thumbnails.py",
+      "sha256": "879cf3dcbd0548bd7f07893d518216e085511f3cf9b81c42d36ed1ec1e78c38c"
+    },
+    {
+      "path": "backend/app/main.py",
+      "sha256": "1304a16e6c39100304bce4db96b09faaf1129304cedf3d3f996ce819b9a6647a"
+    },
+    {
+      "path": "backend/app/models/.gitkeep",
+      "sha256": "7eb70257593da06f682a3ddda54a9d260d4fc514f645237f5ca74b08f8da61a6"
+    },
+    {
+      "path": "backend/app/owner_dev.py",
+      "sha256": "e9986f89ed587163979ed959ff5bd8fe1250f9cc8263a57505b62f39359594e8"
+    },
+    {
+      "path": "backend/app/owner_result_dev.py",
+      "sha256": "a9f97618eecbb63d67f0bb4b899b0ec793c5f28ccd62b788dc739c4e2392a3d3"
+    },
+    {
+      "path": "backend/app/public_read_dev.py",
+      "sha256": "82d56eab65e061fbb71a09d203bbe8eb8f62408ac4e3f15c39d37bc0a264813c"
+    },
+    {
+      "path": "backend/app/schemas/.gitkeep",
+      "sha256": "7eb70257593da06f682a3ddda54a9d260d4fc514f645237f5ca74b08f8da61a6"
+    },
+    {
+      "path": "backend/app/schemas/ad_jobs.py",
+      "sha256": "a306c2cda6b216dbfb6022937ec0a10d8d542748c31547549c284a07c85db0ef"
+    },
+    {
+      "path": "backend/app/schemas/public_read.py",
+      "sha256": "ebfd511a9255b5376d2ebe83cc1966a80050c14edcc5075313363889c3db887a"
+    },
+    {
+      "path": "backend/app/schemas/verification.py",
+      "sha256": "3e6eac05daede77b9e7d9b5c0906997e20d8e47a3e76ab3241c9e4329f1312a9"
+    },
+    {
+      "path": "backend/app/security/.gitkeep",
+      "sha256": "7eb70257593da06f682a3ddda54a9d260d4fc514f645237f5ca74b08f8da61a6"
+    },
+    {
+      "path": "backend/app/security/dependencies.py",
+      "sha256": "2c5af0487d1be77db7d304f7318ae15d0959b4d0a12622153b625881cd9e208d"
+    },
+    {
+      "path": "backend/app/security/errors.py",
+      "sha256": "7456b12b33517b05aabc041f8b0b1af62159b41807995dc86161f02695a29b81"
+    },
+    {
+      "path": "backend/app/security/jwks.py",
+      "sha256": "04389ae2c3bec0661135a260c6f7e244772b8fe95bb73f73180d48149391b295"
+    },
+    {
+      "path": "backend/app/security/jwt.py",
+      "sha256": "13da05127c4e47b0972ebd0a655f11da1bbc7f7bd45ccb6c25c20aa45b00970a"
+    },
+    {
+      "path": "backend/app/security/public_read_db.py",
+      "sha256": "43390173b424fdcf6649711a7b7acdcd4f3976879b8f8e46fe37d56141de4642"
+    },
+    {
+      "path": "backend/app/security/store_access.py",
+      "sha256": "50aee9bde3fa723e5c6085ffb144aa34f046abea9e4b830b8da28a9e5098111e"
+    },
+    {
+      "path": "backend/app/security/verification_limits.py",
+      "sha256": "fd287c4c770e202bb3962f28bddef3e79021986efecc8fda3209eb679d0f6de8"
+    },
+    {
+      "path": "backend/app/services/ad_execution.py",
+      "sha256": "74bae36b0c563a6d39d86974a5fc24f796eb437b43402406bbd22d73181f72f6"
+    },
+    {
+      "path": "backend/app/services/ad_execution_sql.py",
+      "sha256": "bff37e3bd86ebe6fcdaf32d76a4e253419ee154af5cbf1ad442e027424929104"
+    },
+    {
+      "path": "backend/app/services/ad_jobs.py",
+      "sha256": "353269f92cb75af314133f7cf891f2a0e5abf9c19c09f2a55c71be6d0e6e72ec"
+    },
+    {
+      "path": "backend/app/services/ad_jobs_sql.py",
+      "sha256": "97343a2965b90c578eb76d3da143b6e7bfa608322a58c77bc5bc852db8b74c45"
+    },
+    {
+      "path": "backend/app/services/ad_result_read_sql.py",
+      "sha256": "474deae771ddce4978c2f99123adb1c9f0d83a1600f6c1429b4311d8d80bf942"
+    },
+    {
+      "path": "backend/app/services/archive_dispatch.py",
+      "sha256": "cf9c28ee295ec8959c62e6e34ec8ba0af1d96eadbfde33995c52c1ff1ef3b9d9"
+    },
+    {
+      "path": "backend/app/services/archive_source.py",
+      "sha256": "c91e3dca57d731ff31617499bb42826a68ced3f29dcebed3f9fa592835799fa0"
+    },
+    {
+      "path": "backend/app/services/execution_producer.py",
+      "sha256": "6e8562d2b6492e451e4914a9bce20f36e5e6fec7af4f6e46b598355581c92fea"
+    },
+    {
+      "path": "backend/app/services/image_candidate.py",
+      "sha256": "a16f0392ae0704a256d02c5b02713062c8e8d70b7c7d07e2d9412817b0ee1686"
+    },
+    {
+      "path": "backend/app/services/image_client.py",
+      "sha256": "1ff5f7ea41e2b17b346627802264e5afc2753e1c49540283c4040d447b4b4ad2"
+    },
+    {
+      "path": "backend/app/services/image_ready_check.py",
+      "sha256": "4c612a89b7b9ba99017f896de26471244168815080a90ea3723986ac89cf710f"
+    },
+    {
+      "path": "backend/app/services/landing.py",
+      "sha256": "ce1ca259613ab826c3439289cc853f0c9ba19c23589f499279e01332a49467a4"
+    },
+    {
+      "path": "backend/app/services/llm_client.py",
+      "sha256": "f3e94b06854bcc5658c6b2705160eec47c66efbd22072a118954f1a173e8c52a"
+    },
+    {
+      "path": "backend/app/services/llm_stages.py",
+      "sha256": "93c884d2f20cc99aa64a5855fd4e5f8d23d621e57d1bf892858d7a19cc1b2b6d"
+    },
+    {
+      "path": "backend/app/services/nts.py",
+      "sha256": "e93d549bc8a3ac1fe1a2c83536adb12c93c3d2623060c28125cbd66c8d42c484"
+    },
+    {
+      "path": "backend/app/services/owner_result_images.py",
+      "sha256": "1a074f0a88dc580b95230492a63dd505a5d753f121aeffbf587ecb2d95fd796e"
+    },
+    {
+      "path": "backend/app/services/pipeline.py",
+      "sha256": "d041f21fcf4607f3694dcbf3a9d45ba785d516de1a6eddf8918e9ce33e894eb9"
+    },
+    {
+      "path": "backend/app/services/public_read.py",
+      "sha256": "d2a0f42b83b8469c6ffda63078803d4f77a90f4346e41154637b33ae41a0dc22"
+    },
+    {
+      "path": "backend/app/services/public_read_source.py",
+      "sha256": "ce10eb9d073fb957583269a020d175190094cd252c186184946486a489989b2c"
+    },
+    {
+      "path": "backend/app/services/public_read_sql.py",
+      "sha256": "8b4a37558ca6b4c6ff5fa1f8cd505775f84743b378749a40981727ebe7402128"
+    },
+    {
+      "path": "backend/app/services/r2_issuer.py",
+      "sha256": "a1b14387cf9d9cedf65071df9a81271ceb86ee5474c17f4670edc338e84c5513"
+    },
+    {
+      "path": "backend/app/services/r2_reader.py",
+      "sha256": "48fcde6ec9898df84e8a57af021182435835c81f928741f87dc77c5737acf020"
+    },
+    {
+      "path": "backend/app/services/service_http.py",
+      "sha256": "e9623283c843623fe15015799fc8773c946629037255eb003ab40bed3be9df16"
+    },
+    {
+      "path": "backend/app/services/sns_http.py",
+      "sha256": "add9960b62c4fcbd88e837ae6494c6e1dbe7f51c04a3e9a30eed905bcff2a068"
+    },
+    {
+      "path": "backend/app/services/sns_preparation.py",
+      "sha256": "5bc1df66ff2303954ad1095ccd7e1566bd6fdf1db3cbd1f183e53514e8b4ca70"
+    },
+    {
+      "path": "backend/app/services/sns_prepare_response.py",
+      "sha256": "572fc0ebf25177faa805eb595faeba4c0eaf772e8ad6c2ac20e29827a1b52cb7"
+    },
+    {
+      "path": "backend/app/services/sns_publication.py",
+      "sha256": "1b0f296d92d5270ebaa0b007acab2a77fdbc7634ed9c0dbe4d6021874fb4e149"
+    },
+    {
+      "path": "backend/app/services/sns_publication_sql.py",
+      "sha256": "d8cb6393df2c1ebc54367b9468055b623daaacb4ad1f5fbdaa2561821830248e"
+    },
+    {
+      "path": "backend/app/services/storage.py",
+      "sha256": "23fd9b499164c1b735db4eabba668f34664c3f854a2a80a64396dff448d489f0"
+    },
+    {
+      "path": "backend/app/services/thumbnail_sql.py",
+      "sha256": "3083091a760fb25e9923c36b94219833b4e7e1158abac3ea3b4af53b2526c80d"
+    },
+    {
+      "path": "backend/app/services/thumbnails.py",
+      "sha256": "30a291007fa470df8a06c90445107d119ba45420d7ac456abbc9898890ec2996"
+    },
+    {
+      "path": "backend/app/services/verification.py",
+      "sha256": "1e07e161c8de6ecad7d8df95cf044f2f7f441fc71389c82fa79e64cabba5f2d5"
+    },
+    {
+      "path": "backend/app/services/x024_archive_review.py",
+      "sha256": "64bbdbdc5baac8dd0f9efaee3503454d8a6deecc65256669eb2ec741e88d349a"
+    },
+    {
+      "path": "backend/app/thumbnail_dev.py",
+      "sha256": "974e2b47b5e6fe566673ad66efa830d74cd868497910c644e85f167c2efd0851"
+    },
+    {
+      "path": "backend/app/verification_dev.py",
+      "sha256": "a2cdaa12889368b5850aa5ef76ad7f2476515c71e2ddd75eb45710e610ff0963"
+    },
+    {
+      "path": "backend/certs/prod-ca-2021.crt",
+      "sha256": "1dcaafbf6fda7f21e34ff35825c1a1354408ea11e5839157e690af851c73453a"
+    },
+    {
+      "path": "backend/Dockerfile",
+      "sha256": "401c37da5237ebe63b062473a21fc2519eed4e516f16a9156d688822976b6a4b"
+    },
+    {
+      "path": "backend/docs/ad-execution-candidate.md",
+      "sha256": "0d6290d055c1ff0358f3881673dd343755ba5d7057aabf8c861b101077f7711f"
+    },
+    {
+      "path": "backend/docs/archive-source-candidate.md",
+      "sha256": "50db2303f38860725401b4ace2e4829aff9598a80443b1bf500e55d82070d5b0"
+    },
+    {
+      "path": "backend/docs/auth-decisions.md",
+      "sha256": "2e61c227659e1acabd9f0bd241e0cf26983f10308ee31352b681007e06205bb3"
+    },
+    {
+      "path": "backend/docs/image-candidate-integration.md",
+      "sha256": "37d27b14ebd9305307f7dca24f161fc59d5f921cdda2365f0fe109126c24de44"
+    },
+    {
+      "path": "backend/docs/image-ready-check.md",
+      "sha256": "ee31fd8ed3616ca493c352dd0ce5cf4dc1c14b386dfbad543334d6c25ea38598"
+    },
+    {
+      "path": "backend/docs/migration-order-20261211.md",
+      "sha256": "5bb89d1629de1cc968139544b5fe5628dfaad05dea4e774b71a83d4dbc007b72"
+    },
+    {
+      "path": "backend/docs/owner-ad-jobs.md",
+      "sha256": "34c03e2cf475b5c6a05c41d1e4436262db1215fb5f85ad369ddbd8664b30c7a0"
+    },
+    {
+      "path": "backend/docs/owner-archive-results.md",
+      "sha256": "7080c8b7a4f141938e463f3c2f1fdfacc5115cfc8c90db26d46a4858061d562d"
+    },
+    {
+      "path": "backend/docs/r2-issuer-client.md",
+      "sha256": "55baf2d7b06d109259f3b758d89a1f9a4c3d6ef15b0ec01f099365c098dc00ac"
+    },
+    {
+      "path": "backend/docs/service-adapters.md",
+      "sha256": "440b0d6138db3532b07d714bee6fd406496e5e9cffef6740f8496ea2c2e28650"
+    },
+    {
+      "path": "backend/docs/sns-http-adapter.md",
+      "sha256": "b49de1b7d168a8142281c9e1c58d672d5bb746658be801f7c48d8c62b29dc731"
+    },
+    {
+      "path": "backend/docs/sns-prepare-call-reservations.md",
+      "sha256": "987869a6bb154698f7b0876bd03138b5aff63959190c54e2edcfbd50f35521b7"
+    },
+    {
+      "path": "backend/docs/sns-publication-candidate.md",
+      "sha256": "42359d5ba83058cb5848b0d778709c3f981092b6026165b3625ec2afe5b55af6"
+    },
+    {
+      "path": "backend/docs/thumbnail-relay.md",
+      "sha256": "7921e44bdc45287547f9d5b432b3f09ec4309cc3349bfb0591e9d2a772896506"
+    },
+    {
+      "path": "backend/docs/thumbnail-rollout.md",
+      "sha256": "bedafabbc66a89006b1ba730b1c08d123394b992a14c2e6642acc3165d6b8804"
+    },
+    {
+      "path": "backend/README.md",
+      "sha256": "90b229a82b6a173aa71bd69341850780dcdd6318a39e23eb851dea51f880225d"
+    },
+    {
+      "path": "backend/requirements-dev.txt",
+      "sha256": "e6e2dfcb6ceb55a4f47bd7d7227393d63fbcbd4a9bbf0ffce22b7464186d9644"
+    },
+    {
+      "path": "backend/requirements.txt",
+      "sha256": "e8346505d5a594c83bb4bf23c8c95183994eaad162e59c6cef37ae44ef4f5432"
+    },
+    {
+      "path": "backend/scripts/check.py",
+      "sha256": "4c5204e87a36978bd011c451c7b11b567048bf0d7c32fa01fed4e578d653dd16"
+    },
+    {
+      "path": "backend/scripts/check_image_ready.py",
+      "sha256": "e9924c29eb99c42ee87a098d0f7a39f359c877338a825053ebea718ae4d723ab"
+    },
+    {
+      "path": "backend/scripts/check_nts.py",
+      "sha256": "3b02dc200a5d3e2bd47a0035b3b5763cd02ef3163af2282741133638e75c2ee3"
+    },
+    {
+      "path": "backend/scripts/check_public_read_db.py",
+      "sha256": "7c4f7707e67983329bb25d8118093f4230ced5d0e74f190ac1cecb3cf95680aa"
+    },
+    {
+      "path": "backend/scripts/check_public_read_runtime.py",
+      "sha256": "d118d94ba46831c1a03048f99439fca6ba2e6ce655e357d3a9fcf085c39aecd5"
+    },
+    {
+      "path": "backend/scripts/test_ad_execution_postgres.py",
+      "sha256": "38ed404576f0a7c124368eb918de5ecfaac98e7d68f2104b29e5ac5ad7ad0b4e"
+    },
+    {
+      "path": "backend/scripts/test_archive_source_postgres.py",
+      "sha256": "b7ea51467c19448aed78c2b416bfc30b9abaabe4e388dd460ff06428814766e6"
+    },
+    {
+      "path": "backend/scripts/test_image_candidate_postgres.py",
+      "sha256": "11a530b0a4fffae6224a6b684e9bc65ff3e3ced81c22ec4c8a8f6035a51cdae8"
+    },
+    {
+      "path": "backend/scripts/test_owner_ad_jobs_postgres.py",
+      "sha256": "bb4808db2626406a44a85576129acb8896df2d2ec432363ec7000d6d000de18f"
+    },
+    {
+      "path": "backend/scripts/test_public_read_postgres.py",
+      "sha256": "0a1e8f913d18bb0048933fde4815240a9626c826f3aa63ce3009185eb41162e6"
+    },
+    {
+      "path": "backend/scripts/test_sns_publication_postgres.py",
+      "sha256": "889e9e60998e0da968fdd8c5aaa1e37d0decedb2a9b75b91702979b1c1688137"
+    },
+    {
+      "path": "backend/scripts/test_thumbnail_postgres.py",
+      "sha256": "4015a6e7294af0735631cc3fcf33ccb1b74e47807e1cf04598c61f47433c4be7"
+    },
+    {
+      "path": "backend/tests/.gitkeep",
+      "sha256": "7eb70257593da06f682a3ddda54a9d260d4fc514f645237f5ca74b08f8da61a6"
+    },
+    {
+      "path": "backend/tests/fixtures/thumbnail-relay.jpg",
+      "sha256": "dc841fdd93f8a01190a5e889c1156f6c97296e914ad5cfe5c6061a0f50c7cba1"
+    },
+    {
+      "path": "backend/tests/foodtruck-api-check/.dockerignore",
+      "sha256": "2ff96909fca0793e1d90e9982765e1958e21ee14d5ad3e66057a9a6773ede48f"
+    },
+    {
+      "path": "backend/tests/foodtruck-api-check/compose.yaml",
+      "sha256": "3ee4ead5dd48d8d2f647a4342c22d02936bc20fd6a6feba78c10362d5e1f0ac7"
+    },
+    {
+      "path": "backend/tests/foodtruck-api-check/dockerfile",
+      "sha256": "6cd61eb9b713f19e1b4e254838d36a64defeda7398cdcf4930c38af9cfc18ad1"
+    },
+    {
+      "path": "backend/tests/foodtruck-api-check/main.py",
+      "sha256": "cce40351fe6e78c97e4239d9bc4c210d2a16590dd37564c6f02aee9c18d79b93"
+    },
+    {
+      "path": "backend/tests/foodtruck-api-check/README.md",
+      "sha256": "5784b8eb0a164daebadc41b3e8154424ff07be79ac4c4113e68820e9d1e412f6"
+    },
+    {
+      "path": "backend/tests/foodtruck-api-check/requirements.txt",
+      "sha256": "251fa1e87a214f5996934887fc40d53dcfca4f2bdfe49c66d73b5d6345c8196e"
+    },
+    {
+      "path": "backend/tests/foodtruck-api-check/sd15_background_v1.json",
+      "sha256": "671acdba2b9afd2ca6d9ea8629d059b1a82ef8ef33b71780024cbdfb9a303312"
+    },
+    {
+      "path": "backend/tests/foodtruck-api-check/test_main.py",
+      "sha256": "ba1f397974ff46eec44236bb3af9326d68a49865a38729e4185ffb085f613cfc"
+    },
+    {
+      "path": "backend/tests/test_ad_execution.py",
+      "sha256": "19155c27681c6229d62631640c403dcdb4a310de75d9f8caa2759eb349cfcd7a"
+    },
+    {
+      "path": "backend/tests/test_app.py",
+      "sha256": "3202db60bdc188f12b6449300adf87b1fa2177eabb1535e7410dc89a6f857b05"
+    },
+    {
+      "path": "backend/tests/test_archive_dispatch.py",
+      "sha256": "49764686c9f98ad250078894ca5d925efa704cab9f2c62946d3d06b8c6fa92c9"
+    },
+    {
+      "path": "backend/tests/test_archive_source.py",
+      "sha256": "c5c5f33198fc89937a40fb54866ba07fa27a4daf3ef17b41323805ad9bc2e42a"
+    },
+    {
+      "path": "backend/tests/test_auth.py",
+      "sha256": "ab327db0e7ab7110d065894d520409498c01f641ba05add122438fb1fa4da95b"
+    },
+    {
+      "path": "backend/tests/test_config.py",
+      "sha256": "e8a693449e893e3828aece8d0891db4d040076e9c255ab37c72ebae65a4350e3"
+    },
+    {
+      "path": "backend/tests/test_cursor.py",
+      "sha256": "3463da787d32a4f13d43fd744b70c805601a3bf16597b6c89dcd3ae2f2d46d46"
+    },
+    {
+      "path": "backend/tests/test_cursor_config.py",
+      "sha256": "902715c045f18ae30069dd1b827771dc03b85ed6b478cbd1c21c69edde18faa0"
+    },
+    {
+      "path": "backend/tests/test_database.py",
+      "sha256": "7bd07ee43f4dab7353ec56d7d9e9480ab3e8154919fb79c955187c551a7540b1"
+    },
+    {
+      "path": "backend/tests/test_http_logging.py",
+      "sha256": "d43ba96070df66ad40e124e459728d4b8bb224dd26f73d2e7ab342252a366aed"
+    },
+    {
+      "path": "backend/tests/test_image_candidate.py",
+      "sha256": "fc0b0d89f435807cc846e03222ef240f145a92146a442d65fb9d6eaad3b49a18"
+    },
+    {
+      "path": "backend/tests/test_image_ready_check.py",
+      "sha256": "9a5af83c96bece651c4b9e7c9ece59a971bfe9bef70025dc5ecb437f4c4d689b"
+    },
+    {
+      "path": "backend/tests/test_jwt_config.py",
+      "sha256": "4b97d74c7933718436855e0d7a0ce966ff8503a103c1b3705fe4ec625a29c1f0"
+    },
+    {
+      "path": "backend/tests/test_llm_client.py",
+      "sha256": "6b4568ce4e91974f26c75d38069b46fd3736b72138a577b62eb8ea54da1604c3"
+    },
+    {
+      "path": "backend/tests/test_logging.py",
+      "sha256": "b8eea7c8bcc30d808be9b82b173553bdf5d2cef2e36c3ae1f85e360da42f9045"
+    },
+    {
+      "path": "backend/tests/test_nts.py",
+      "sha256": "5089968332a6c7f401141f393cbf2519f430a94fd62974a2fa8b39696ccd2bc6"
+    },
+    {
+      "path": "backend/tests/test_nts_config.py",
+      "sha256": "9f65ff79f2db64fe3b08308c200f72e8f4b7f4bc7b6ee7a27f049604c9ada8b1"
+    },
+    {
+      "path": "backend/tests/test_owner_ad_jobs.py",
+      "sha256": "b33b89481cb5a066ab77e4d639763ea053c80fe488db03e326fb2b2ed97df699"
+    },
+    {
+      "path": "backend/tests/test_owner_result_api.py",
+      "sha256": "53a865eeb05f8c5f5f497669bfa624b36545f284113976255e143f57e1399e07"
+    },
+    {
+      "path": "backend/tests/test_public_read.py",
+      "sha256": "b6f4d06deceb373b4cdb8c2e7fa9e1d1ca06383db9c3c3e25487e70c2f03c367"
+    },
+    {
+      "path": "backend/tests/test_public_read_api.py",
+      "sha256": "180ff5fcdbaf1e3c82392eb4736659e0255cd2e9b46801ae7e4e68fd122a9b71"
+    },
+    {
+      "path": "backend/tests/test_public_read_db.py",
+      "sha256": "57ea1fe8770ed05c587c7e7836f2c14d6d3e9ead15463ec0f732ccefd199a842"
+    },
+    {
+      "path": "backend/tests/test_public_read_dev.py",
+      "sha256": "f921ac3223c4aafa6cb318f4198ff52a6aa5fae8c3d9ad15e08d6cf42c1f4d78"
+    },
+    {
+      "path": "backend/tests/test_public_read_page_api.py",
+      "sha256": "37f90bbbd2ae6946a7d8b700207c5a00435c86bd62cd46d2516ff18b6e3c7231"
+    },
+    {
+      "path": "backend/tests/test_public_read_postgres_cleanup.py",
+      "sha256": "3b0553d4c6d76fb391b981d66230aa5386f41f181ed56914fad1b6f6112bc33f"
+    },
+    {
+      "path": "backend/tests/test_public_read_runtime_check.py",
+      "sha256": "15598b09572af86dea05a14c3b67cf5d0750e993748a95652c8ec6bd962eef3b"
+    },
+    {
+      "path": "backend/tests/test_public_read_sql_catalog.py",
+      "sha256": "fe7b7903e31e98dd774b3f1a08b7c0b1f8b876dce6259ed799a316ddab2272bd"
+    },
+    {
+      "path": "backend/tests/test_public_read_sql_lifecycle.py",
+      "sha256": "11478acc9c1080afa2e470fb7e910c51730dde7f2ec4aff800cc82ffd07c4dee"
+    },
+    {
+      "path": "backend/tests/test_r2_issuer.py",
+      "sha256": "06a8142696c63bfc48dfb4eba220868141b7c0bfd8c7d6c53c54555b1a66f2ff"
+    },
+    {
+      "path": "backend/tests/test_r2_issuer_config.py",
+      "sha256": "18a9e844a9f39aeffe6f992971f965e36faddfb6d880dde215c425c8ef82a98f"
+    },
+    {
+      "path": "backend/tests/test_service_adapters.py",
+      "sha256": "7669d1cbce2ceb96cc43057c93f3a6c3655b72368e83a98ea2a79e2c36959639"
+    },
+    {
+      "path": "backend/tests/test_sns_http.py",
+      "sha256": "db16a3c531e5ad57f7e5046911ab93de220b7231b600bcb1ee6c1207e1ad1503"
+    },
+    {
+      "path": "backend/tests/test_sns_preparation.py",
+      "sha256": "ef51e774f0fc8f1630a1c5509bbeb0326ac02471091020015051a8eaea051d2b"
+    },
+    {
+      "path": "backend/tests/test_sns_preparation_calls.py",
+      "sha256": "07b7c3ff0c7e1cb05f72fafc075416ca2d762871aaf58a474581393bde3bf1ab"
+    },
+    {
+      "path": "backend/tests/test_sns_prepare_response.py",
+      "sha256": "5299f2d96d07a8f7fc324549d369983df6505dc6baee919110f1734baf704e69"
+    },
+    {
+      "path": "backend/tests/test_sns_publication.py",
+      "sha256": "709ed7bf1ccd0863e657796691ee2c08be59cfa4a1b6b33b51a61a618eb3642f"
+    },
+    {
+      "path": "backend/tests/test_thumbnail_factory.py",
+      "sha256": "cafa0d9f49c4029a051a0ceb0fabe920b74f221ceba3a61d81a4c3fa1c77fde0"
+    },
+    {
+      "path": "backend/tests/test_thumbnails.py",
+      "sha256": "a39483620593801e2f54cae560ad8763bcb4f52e041b0ee6674b4ff2773bcefc"
+    },
+    {
+      "path": "backend/tests/test_verification_api.py",
+      "sha256": "8ccb2278708962ce111e77413175b2484d2ac6583cf84adb3610a52248e20f3a"
+    },
+    {
+      "path": "backend/tests/test_verification_dev.py",
+      "sha256": "badaaaa98926dd79562aecbd9b01230402927ab9d298d5940e0a92de4da5b1dc"
+    },
+    {
+      "path": "backend/tests/test_verification_limits.py",
+      "sha256": "c89ee7c173eae6cc5d5732599ea6fbf11485c0808f2f2af671538ccda171d700"
+    },
+    {
+      "path": "backend/uvicorn-log-config.json",
+      "sha256": "0a8a7e5f0e50f1cbb2a7f6832500afe7797abb2f1841e06a3baaa0592dbc17f5"
+    },
+    {
+      "path": "supabase/AGENTS.md",
+      "sha256": "b99a7a87bc0a10c7da3c02249e46e27f61f60b506aea332d97b4559f7bd378bd"
+    },
+    {
+      "path": "supabase/fixtures/thumbnail_relay_register.sql",
+      "sha256": "f18c65cc976e04636995e349d671e121f265ec19ee7c7207ea34971797e7bf42"
+    },
+    {
+      "path": "supabase/fixtures/thumbnail_relay_revoke.sql",
+      "sha256": "78f62fc779a0551b817747f64a471499fefc095927fd34150e65296d167858ee"
+    },
+    {
+      "path": "supabase/migrations/.gitkeep",
+      "sha256": "7eb70257593da06f682a3ddda54a9d260d4fc514f645237f5ca74b08f8da61a6"
+    },
+    {
+      "path": "supabase/migrations/202612020001_public_read_candidate.sql",
+      "sha256": "216912cfe6c58cd79207589e14b6e0a3b22838aeba19a346c1d67c6bf6270e32"
+    },
+    {
+      "path": "supabase/migrations/202612070001_thumbnail_relay.sql",
+      "sha256": "ad45f17d64585d8b5d1ecf4650464db7d25ff7a0afea6e0ac73fef7508743e81"
+    },
+    {
+      "path": "supabase/migrations/202612080001_owner_ad_jobs.sql",
+      "sha256": "c26610d8a0ce26b971dbbab064c4f30c444890290c63c5cc82e638c76c61c2e7"
+    },
+    {
+      "path": "supabase/migrations/202612100001_ad_execution_candidate.sql",
+      "sha256": "d0c9253a66e2784d16dd1e9d86b6468cf6ab1682949bf13c4e9c403f3dcd5568"
+    },
+    {
+      "path": "supabase/migrations/202612100002_ad_revision_workflow.sql",
+      "sha256": "9e2c0a9e4545630ce50b8ba80dae4f97930c82b65609019cac3c1304e73d84fa"
+    },
+    {
+      "path": "supabase/migrations/202612100003_ad_execution_hold_reasons.sql",
+      "sha256": "9bbc1dbfe60af815e6bdc8f0b0be58f8fa83f39d1a14e1a8f62be8e2e090821c"
+    },
+    {
+      "path": "supabase/migrations/202612100004_ad_owner_result_reader.sql",
+      "sha256": "3b2d26dcaea4a8a9b00bae55612c8340c2b911a469be61de06bdda9945c21d9c"
+    },
+    {
+      "path": "supabase/migrations/202612110000_archive_sources.sql",
+      "sha256": "168c7201e747d7918da596f82712058567225fb6ee03d296815bb7a93de1c599"
+    },
+    {
+      "path": "supabase/migrations/202612110001_ad_owner_result_assets.sql",
+      "sha256": "0c7e7bf26d1740cd7e8a172eafe346e0e1b96916dad3e74c74987a0b1cbf7ae1"
+    },
+    {
+      "path": "supabase/migrations/202612110002_ad_x024_archive_review.sql",
+      "sha256": "3641c1519778350e4df07a70252debb3933634444208d82ec248f190bbfe4482"
+    },
+    {
+      "path": "supabase/migrations/202612110003_archive_dispatch.sql",
+      "sha256": "e838df4f8ad591a7498f01158d11e7038dfa8f9e2ffc128b30153f47739fffae"
+    },
+    {
+      "path": "supabase/migrations/202612110004_image_runtime_candidate.sql",
+      "sha256": "01f67b5180397b12571db26c49b82ebae0c5e5afb90aa583b3613375fd83e35f"
+    },
+    {
+      "path": "supabase/migrations/202612110005_sns_publication_candidate.sql",
+      "sha256": "2ca801da1cfa8d1d161685ddf44298fd4b67e11798de89109049ffbae5536e80"
+    },
+    {
+      "path": "supabase/migrations/202612110006_sns_publication_followup.sql",
+      "sha256": "7052a1017c8c50a43300ce731e58b4d14e4b3e44590d076a6f5c8ebd451e3828"
+    },
+    {
+      "path": "supabase/migrations/202612140001_sns_prepare_calls.sql",
+      "sha256": "02382925940669fe3320c7d612a6ec27c374193c66b1333f5c100cee7a99e6c9"
+    },
+    {
+      "path": "supabase/migrations/manual/thumbnail_public_read_fallback.sql",
+      "sha256": "979aea157a61ef09e4743b4832917874b6208445bb62c929d0ac0a3f05fe4482"
+    },
+    {
+      "path": "supabase/migrations/manual/thumbnail_public_read_resume.sql",
+      "sha256": "cd473f4089c13fa847e90bc053c37daae256819efbc444521b543c2ed58ae55d"
+    },
+    {
+      "path": "supabase/policies/.gitkeep",
+      "sha256": "7eb70257593da06f682a3ddda54a9d260d4fc514f645237f5ca74b08f8da61a6"
+    },
+    {
+      "path": "supabase/policies/ad-execution-candidate.md",
+      "sha256": "a8d61dfd594d2b1eb71450cd73d5419e2a566d5c3d19da2702b196539634e180"
+    },
+    {
+      "path": "supabase/policies/archive-sources-candidate.md",
+      "sha256": "5a90dee186701d0756205e8325c3da2cc7c525fd6169a47d2387af991c920b8a"
+    },
+    {
+      "path": "supabase/policies/image-runtime-candidate.md",
+      "sha256": "0bcdfb58ce6ae4842f45e5c03ae31f779628dd8004f017c076b21bd5211e49eb"
+    },
+    {
+      "path": "supabase/policies/owner-ad-jobs.md",
+      "sha256": "eff5e755f49f0df3f6c728a3f2c61fe0c4b2a129048aa2fe453393a6049aa0b0"
+    },
+    {
+      "path": "supabase/policies/public-read.md",
+      "sha256": "1a9dc0dd975546b38e6ed19978968af3d95165afda5bc00e9c09af0e03c164fd"
+    },
+    {
+      "path": "supabase/policies/sns-publication-candidate.md",
+      "sha256": "a1db29025a29f6dbd8e04aa70055bfd4d20f8183ec6a8034173a42e4626dbae9"
+    },
+    {
+      "path": "supabase/seed.sql",
+      "sha256": "275e0210f1bbe915e530df0d060abf8477ca048c205592d3a16d426e51b69a4b"
+    }
+  ]
+}
