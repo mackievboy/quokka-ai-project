@@ -196,6 +196,22 @@ class SNSHTTPAdapter:
                 'INVALID_PUBLICATION_RESULT')
         return value
 
+    async def preview(self,store):
+        value=await self._call('/instagram/preview',{'store':store},timeout=30)
+        require(type(value) is dict and set(value)=={'caption'},'INVALID_PREPARATION_RESPONSE')
+        from app.services.sns_caption_consent import caption_digest
+        caption_digest(value['caption'])
+        return value['caption']
+
+    async def preview_many(self,stores,region):
+        require(type(stores) is list and 2<=len(stores)<=10 and type(region) is str
+                and bool(region.strip()),'INVALID_PREPARATION_RESPONSE')
+        value=await self._call('/instagram/preview',{'stores':stores,'region':region},timeout=30)
+        require(type(value) is dict and set(value)=={'caption'},'INVALID_PREPARATION_RESPONSE')
+        from app.services.sns_caption_consent import caption_digest
+        caption_digest(value['caption'])
+        return value['caption']
+
     async def prepare(self, lease, *, url_expires_at):
         lease.__post_init__()
         reserved = await self.reserve_prepare_call(lease) if self.reserve_prepare_call is not None else None

@@ -50,7 +50,12 @@ UPDATES = {'requests': {'state', 'send_token', 'media_id', 'reason'},
            'preparations': {'state','outcome','result_hash','ended_at'}}
 
 
-async def audit_publisher(connection):
+async def audit_publisher(connection,*,caption_consents=False):
+    require(type(caption_consents) is bool,'INVALID_PUBLICATION_CONFIGURATION')
+    selects=dict(SELECTS)
+    if caption_consents:
+        selects[('sns_publish','caption_consents')]={'approval_id','caption','caption_sha256',
+            'carousel_allowed','content_hash','preview_hash','source_data'}
     identity = await connection.fetchrow(CONTEXT_SQL)
     group, login = 'quokka_sns_publisher', 'quokka_sns_publisher_login'
     roles = json.loads(identity['roles'])
@@ -69,28 +74,29 @@ async def audit_publisher(connection):
     found = set()
     for column in columns:
         key, name = (column['schema_name'], column['table_name']), column['column_name']
-        selected = name in SELECTS.get(key, ())
+        selected = name in selects.get(key, ())
         inserted = key[0] == 'sns_publish' and name in INSERTS.get(key[1], ())
         updated = key[0] == 'sns_publish' and name in UPDATES.get(key[1], ())
         require((column['can_select'], column['can_insert'], column['can_update'], column['can_reference'])
                 == (selected, inserted, updated, False), 'PUBLICATION_DATABASE_UNAVAILABLE')
         if selected:
             found.add((*key, name))
-    require(found == {(*key, name) for key, names in SELECTS.items() for name in names},
+    require(found == {(*key, name) for key, names in selects.items() for name in names},
             'PUBLICATION_DATABASE_UNAVAILABLE')
     for table in tables:
         key = table['schema_name'], table['table_name']
-        require(not table['can_write'] and table['table_select'] == (key[0] == 'sns_publish' and key in SELECTS),
+        require(not table['can_write'] and table['table_select'] == (key[0] == 'sns_publish' and key in selects),
                 'PUBLICATION_DATABASE_UNAVAILABLE')
-        if key in SELECTS:
+        if key in selects:
             require(table['relkind'] == 'r' and table['relrowsecurity'] and table['relforcerowsecurity'],
                     'PUBLICATION_DATABASE_UNAVAILABLE')
     functions = await connection.fetch("SELECT p.proname,p.prosecdef,p.proconfig,r.rolname "
         "FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_roles r ON r.oid=p.proowner "
         "WHERE n.nspname='sns_publish' AND has_function_privilege(session_user,p.oid,'EXECUTE')")
-    require(len(functions) == 1 and functions[0]['proname'] == 'lock_sources'
-            and functions[0]['prosecdef'] and functions[0]['proconfig'] == ['search_path=pg_catalog']
-            and functions[0]['rolname'] == 'postgres', 'PUBLICATION_DATABASE_UNAVAILABLE')
+    expected={'lock_sources'} | ({'caption_consent_is_current'} if caption_consents else set())
+    require(len(functions)==len(expected) and {f['proname'] for f in functions}==expected
+            and all(f['prosecdef'] and f['proconfig']==['search_path=pg_catalog']
+                    and f['rolname']=='postgres' for f in functions),'PUBLICATION_DATABASE_UNAVAILABLE')
 
 
 def saved(row):
@@ -106,10 +112,12 @@ def saved(row):
 
 class PublicationRepository:
     """Internal system role only. Never pass an owner/service_role pool here."""
-    def __init__(self, pool, *, db_timeout=5):
+    def __init__(self, pool, *, db_timeout=5,caption_consents=False):
         require(type(db_timeout) in (int, float) and math.isfinite(db_timeout) and 0 < db_timeout <= 10,
                 'INVALID_PUBLICATION_CONFIGURATION')
         self.pool, self.db_timeout = pool, db_timeout
+        require(type(caption_consents) is bool,'INVALID_PUBLICATION_CONFIGURATION')
+        self.caption_consents=caption_consents
 
     @asynccontextmanager
     async def transaction(self):
@@ -118,7 +126,7 @@ class PublicationRepository:
                 async with self.pool.acquire(timeout=self.db_timeout) as connection:
                     async with connection.transaction():
                         await connection.execute('SET TRANSACTION READ WRITE')
-                        await audit_publisher(connection)
+                        await audit_publisher(connection,caption_consents=self.caption_consents)
                         yield connection
         except PublicationError:
             raise
@@ -127,7 +135,7 @@ class PublicationRepository:
         except Exception:
             raise PublicationError('PUBLICATION_DATABASE_UNAVAILABLE') from None
 
-    async def _sources(self, c, plan):
+    async def _sources(self, c, plan,*,check_caption=True):
         now = await c.fetchval('SELECT clock_timestamp()')
         if plan.expires_at <= now:
             return 'EXPIRED'
@@ -142,6 +150,18 @@ class PublicationRepository:
                       if key.endswith('_id') else approval[key] for key in expected}
             if actual != expected:
                 return 'INPUT_CHANGED'
+            if self.caption_consents:
+                consent=await c.fetchrow('SELECT caption,caption_sha256,carousel_allowed,source_data FROM sns_publish.caption_consents '
+                    'WHERE approval_id=$1',item.approval_id)
+                from app.services.sns_caption_consent import caption_digest
+                consent_source=(json.loads(consent['source_data']) if isinstance(consent['source_data'],str)
+                    else consent['source_data']) if consent is not None else {}
+                if (consent is None or caption_digest(consent['caption'])!=consent['caption_sha256']
+                        or (len(plan.items)>1 and (not consent['carousel_allowed']
+                            or not consent_source.get('short_post')
+                            or not consent_source.get('region_code')))
+                        or (check_caption and len(plan.items)==1 and plan.caption!=consent['caption'])):
+                    return 'INPUT_CHANGED'
             sources[item.approval_id] = approval
         for index in plan.included_indexes:
             item = plan.items[index]
@@ -193,6 +213,9 @@ class PublicationRepository:
                 plan.account_id, item.job_id, item.revision, item.sns_attempt)
             if newer:
                 return 'STALE_APPROVAL'
+            if self.caption_consents and await c.fetchval(
+                    'SELECT sns_publish.caption_consent_is_current($1)',item.approval_id) is not True:
+                return 'INPUT_CHANGED'
         return None
 
     async def save(self, plan):
@@ -200,6 +223,15 @@ class PublicationRepository:
         plan.__post_init__()
         async with self.transaction() as c:
             await lock_publication_account(c, plan.account_id)
+            if self.caption_consents and len(plan.items)>1:
+                prepared=await c.fetchrow("SELECT input_data FROM sns_publish.preparations WHERE request_id=$1 "
+                    "AND state='finished' AND outcome='prepared' ORDER BY attempt DESC LIMIT 1",plan.request_id)
+                input_data=(json.loads(prepared['input_data']) if isinstance(prepared['input_data'],str)
+                    else prepared['input_data']) if prepared is not None else {}
+                require(prepared is not None and input_data.get('expected_caption')==plan.caption
+                    and input_data.get('items')==[item.data() for item in plan.items]
+                    and plan.included_indexes==tuple(range(len(plan.items))) and not plan.excluded_images,
+                    'INPUT_CHANGED')
             row = await c.fetchrow('SELECT * FROM sns_publish.requests WHERE id=$1', plan.request_id)
             if row:
                 require(row['plan_hash'] == plan.sha256, 'IDEMPOTENCY_CONFLICT')
@@ -229,6 +261,15 @@ class PublicationRepository:
                 'ORDER BY happened_at DESC,id DESC LIMIT 1',request_id)
             value['last_call_result']=json.loads(evidence) if evidence is not None else None
             return value
+
+    async def get_by_approval(self, approval_id):
+        require(isinstance(approval_id, UUID))
+        async with self.transaction() as c:
+            request_id = await c.fetchval(
+                'SELECT request_id FROM sns_publish.items WHERE approval_id=$1 '
+                'AND included_order IS NOT NULL', approval_id)
+        require(request_id is not None, 'PUBLICATION_NOT_FOUND')
+        return await self.get(request_id)
 
     async def claim(self, request_id, *, allowed_accounts=None):
         require(isinstance(request_id, UUID))

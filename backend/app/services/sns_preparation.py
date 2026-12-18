@@ -39,6 +39,7 @@ class PreparationSpec:
     items: tuple[PublicationItem,...]
     content_hash: str
     valid_until: datetime
+    expected_caption: str | None = None
 
     def __post_init__(self):
         require(isinstance(self.request_id,UUID))
@@ -48,12 +49,17 @@ class PreparationSpec:
         require(len({i.job_id for i in self.items})==len(self.items)
                 and len({i.approval_id for i in self.items})==len(self.items))
         for item in self.items:item.__post_init__()
+        if self.expected_caption is not None:
+            require(type(self.expected_caption) is str and bool(self.expected_caption.strip())
+                    and len(self.expected_caption)<=2200,'INVALID_PUBLICATION_CONFIGURATION')
         canonical(self.data())
 
     def data(self):
-        return dict(request_id=str(self.request_id),account_id=self.account_id,
+        result=dict(request_id=str(self.request_id),account_id=self.account_id,
             items=[i.data() for i in self.items],content_hash=self.content_hash,
             valid_until=aware(self.valid_until).isoformat())
+        if self.expected_caption is not None:result['expected_caption']=self.expected_caption
+        return result
 
     @property
     def sha256(self):return fingerprint(self.data())
@@ -227,8 +233,18 @@ class PreparationRepository:
                 require(not retry,'PREPARATION_RESTART_FORBIDDEN');attempt=1
             require(not await c.fetchval('SELECT EXISTS(SELECT 1 FROM sns_publish.requests WHERE id=$1)',spec.request_id),
                     'PREPARATION_RESTART_FORBIDDEN')
+            if getattr(self.publications,'caption_consents',False):
+                for item in spec.items:
+                    reused=await c.fetchval("SELECT EXISTS(SELECT 1 FROM sns_publish.preparations "
+                        "WHERE account_id=$1 AND request_id<>$2 AND input_data @> "
+                        "jsonb_build_object('items',jsonb_build_array(jsonb_build_object('approval_id',$3::text))))",
+                        spec.account_id,spec.request_id,str(item.approval_id))
+                    require(not reused,'PREPARATION_RESTART_FORBIDDEN')
             await c.execute('SELECT sns_publish.lock_sources($1::uuid[])',[i.approval_id for i in spec.items])
-            reason=await self.publications._sources(c,spec.source_check())
+            if getattr(self.publications,'caption_consents',False):
+                reason=await self.publications._sources(c,spec.source_check(),check_caption=False)
+            else:
+                reason=await self.publications._sources(c,spec.source_check())
             require(reason is None,reason)
             now=await c.fetchval('SELECT clock_timestamp()')
             lease=PreparationLease(spec,attempt,uuid4(),now+timedelta(seconds=self.budgets.finish_seconds),
@@ -274,6 +290,30 @@ class PreparationRepository:
             await c.execute("UPDATE sns_publish.preparations SET state='finished',outcome=$3,result_hash=$4 WHERE request_id=$1 AND attempt=$2",
                 lease.spec.request_id,lease.attempt,reply.outcome,result_hash)
             return True
+
+    async def record_rejected_reply(self,lease,reply):
+        """Retain a bound container/trace without accepting a different approved caption."""
+        reply=reply.bounded(lease)
+        reply.check(lease)
+        require(reply.outcome=='prepared' and reply.plan is not None,'INVALID_PREPARATION_RESULT')
+        body=dict(outcome='unknown',error_code='APPROVED_CONTENT_MISMATCH',rejected_reply=reply.data())
+        result_hash=fingerprint(body)
+        async with self.publications.transaction() as c:
+            row=await c.fetchrow('SELECT * FROM sns_publish.preparations '
+                'WHERE request_id=$1 AND attempt=$2 FOR UPDATE',lease.spec.request_id,lease.attempt)
+            require(row is not None and row['token']==lease.token and row['input_hash']==lease.spec.sha256,
+                'PREPARATION_REPLY_MISMATCH')
+            if reply.evidence is not None:
+                call=await c.fetchval('SELECT prepare_call_id FROM sns_publish.preparation_calls '
+                    'WHERE request_id=$1 AND attempt=$2 AND token=$3 AND input_hash=$4',
+                    lease.spec.request_id,lease.attempt,lease.token,lease.spec.sha256)
+                require(call==reply.evidence.prepare_call_id,'PREPARATION_REPLY_MISMATCH')
+            await c.execute('INSERT INTO sns_publish.preparation_observations(id,request_id,attempt,token,payload_hash,payload) '
+                'VALUES($1,$2,$3,$4,$5,$6::jsonb) ON CONFLICT(token,payload_hash) DO NOTHING',uuid4(),
+                lease.spec.request_id,lease.attempt,lease.token,result_hash,canonical(body).decode())
+            await c.execute("UPDATE sns_publish.preparations SET state='unknown',outcome='unknown',result_hash=$4 "
+                "WHERE request_id=$1 AND attempt=$2 AND token=$3 AND state='running'",
+                lease.spec.request_id,lease.attempt,lease.token,result_hash)
 
     async def record_failure(self,lease,trace):
         """Persist validated failure evidence without authorizing retry/materialization.

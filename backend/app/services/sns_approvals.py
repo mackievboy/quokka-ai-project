@@ -22,7 +22,8 @@ ASSET_INSERT = frozenset('id store_id job_id revision sns_attempt source_png_sha
 ASSET_UPDATE = frozenset(('stored_at', 'revoked_at', 'updated_at'))
 
 
-async def audit_approver(connection, *, write, publish_assets=False):
+async def audit_approver(connection, *, write, publish_assets=False,caption_consents=False):
+    require(type(caption_consents) is bool,'INVALID_PUBLICATION_CONFIGURATION')
     identity = await connection.fetchrow(CONTEXT_SQL)
     require(identity['current_role'] == identity['session_role'] == 'quokka_sns_approver_login'
             and identity['row_security'] and identity['read_only'] == (not write),
@@ -63,6 +64,7 @@ async def audit_approver(connection, *, write, publish_assets=False):
         "WHERE n.nspname='sns_publish' AND has_function_privilege(session_user,p.oid,'EXECUTE')")
     expected={'get_owner_approval', 'end_owner_approval'}
     if publish_assets: expected.add('publish_asset_scope')
+    if caption_consents: expected.update(('caption_consent_source','issue_caption_consent'))
     require(len(functions) == len(expected) and {f['proname'] for f in functions} == expected
             and all(f['prosecdef'] and f['proconfig'] == ['search_path=pg_catalog']
                     and f['rolname'] == 'postgres' for f in functions), 'APPROVAL_DATABASE_UNAVAILABLE')
@@ -74,12 +76,14 @@ class ApprovalLifecycle:
     actor must be a verified JWT subject. No actor/account/image comes from a
     client body. The SQL boundary also verifies original issuer and membership.
     """
-    def __init__(self, pool, account, *, timeout=5, publish_assets=False):
+    def __init__(self, pool, account, *, timeout=5, publish_assets=False,caption_consents=False):
         self.account = identifier(account)
         require(type(timeout) in (int, float) and math.isfinite(timeout) and 0 < timeout <= 10,
                 'INVALID_PUBLICATION_CONFIGURATION')
         require(type(publish_assets) is bool, 'INVALID_PUBLICATION_CONFIGURATION')
         self.pool, self.timeout, self.publish_assets = pool, timeout, publish_assets
+        require(type(caption_consents) is bool,'INVALID_PUBLICATION_CONFIGURATION')
+        self.caption_consents=caption_consents
 
     @asynccontextmanager
     async def transaction(self, actor, *, write=False):
@@ -90,7 +94,8 @@ class ApprovalLifecycle:
                     async with connection.transaction(isolation='read_committed', readonly=not write):
                         if write:
                             await connection.execute('SET TRANSACTION READ WRITE')
-                        await audit_approver(connection, write=write, publish_assets=self.publish_assets)
+                        await audit_approver(connection, write=write, publish_assets=self.publish_assets,
+                                             caption_consents=self.caption_consents)
                         await connection.fetchval("SELECT set_config('quokka.user_id',$1,true)", str(actor))
                         yield connection
         except PublicationError:

@@ -16,6 +16,7 @@ from app.services.sns_publication import (PreparedPublication, PublicationItem, 
 class ApprovedInput:
     spec: PreparationSpec
     store: dict
+    expected_caption: str | None = None
 
 
 def approved_input(actor, store, job, account, view, approval, snapshot):
@@ -48,7 +49,12 @@ def approved_input(actor, store, job, account, view, approval, snapshot):
     spec = PreparationSpec(uuid5(item.approval_id, "instagram-single-v1"), account, (item,),
                            fingerprint(content), min(approval["valid_until"], source.session.end_at))
     require(spec.valid_until > now, "EXPIRED")
-    return ApprovedInput(spec, content)
+    caption=approval.get('caption')
+    if caption is not None:
+        from app.services.sns_caption_consent import caption_digest
+        require(caption_digest(caption)==approval.get('caption_sha256')
+                and fingerprint(content)==approval.get('content_hash'),'INPUT_CHANGED')
+    return ApprovedInput(spec, content, caption)
 
 
 def owner_source(results, publications, account):
@@ -56,9 +62,14 @@ def owner_source(results, publications, account):
         view = await results.owner_status(actor, store, job, include_assets=True)
         require(view and view.get("confirmed_revision"), "NOT_AUTHORIZED")
         async with publications.transaction() as db:
+            caption_join = (' LEFT JOIN sns_publish.caption_consents cc ON cc.approval_id=a.id '
+                            if getattr(publications,'caption_consents',False) else '')
+            caption_columns = (', cc.caption, cc.caption_sha256, cc.content_hash '
+                               if caption_join else '')
             row = await db.fetchrow("""
-                SELECT a.*, j.input_snapshot FROM sns_publish.approvals a
+                SELECT a.*, j.input_snapshot """ + caption_columns + """ FROM sns_publish.approvals a
                 JOIN public.ad_jobs j ON j.id=a.job_id AND j.store_id=a.store_id
+                """ + caption_join + """
                 WHERE a.store_id=$1 AND a.job_id=$2 AND a.revision=$3
                   AND a.account_id=$4 AND a.approved_by=$5
                   AND a.revoked_at IS NULL
@@ -74,7 +85,8 @@ def owner_source(results, publications, account):
 class OwnerInstagram:
     """The caller supplies a trusted, hash-checking JPEG signer and approved clock policy."""
     def __init__(self, publications, load, account, connection, sign_jpeg, clock_policy,
-                 *, publish_asset_store=None, require_publish_asset_store=False):
+                 *, publish_asset_store=None, require_publish_asset_store=False,require_caption_consent=True):
+        require(require_caption_consent is True,'INVALID_PUBLICATION_CONFIGURATION')
         require(all(callable(v) for v in (load, sign_jpeg, clock_policy, connection.adapter)),
                 "INVALID_PUBLICATION_CONFIGURATION")
         if require_publish_asset_store or publish_asset_store is not None:
@@ -90,6 +102,7 @@ class OwnerInstagram:
         self.connection, self.sign_jpeg, self.clock_policy = connection, sign_jpeg, clock_policy
         self.publish_asset_store = publish_asset_store
         self.require_publish_asset_store = bool(require_publish_asset_store)
+        self.require_caption_consent = bool(require_caption_consent)
         self.preparations = PreparationRepository(publications)
         self.publisher = PublicationService(publications, self, timeout_seconds=180, allowed_accounts=(account,))
 
@@ -130,6 +143,7 @@ class OwnerInstagram:
         if self.require_publish_asset_store and self.publish_asset_store is None:
             raise PublicationError("INVALID_PUBLICATION_CONFIGURATION")
         source = await self.load(actor, store, job)
+        self._caption_matches(source)
         spec = source.spec
         try:
             return await self._preview(source)
@@ -164,8 +178,17 @@ class OwnerInstagram:
             return body == {**expected, "prepare_call_id": body["prepare_call_id"]} and await recheck(spec)
 
         async def accept(lease, reply):
-            return (reply.plan is not None and reply.plan.items == spec.items
-                    and reply.plan.included_indexes == (0,) and await recheck(lease.spec))
+            try:
+                accepted=(reply.plan is not None and reply.plan.items == spec.items
+                    and reply.plan.included_indexes == (0,)
+                    and self._caption_matches(source,reply.plan.caption) and await recheck(lease.spec))
+            except PublicationError:
+                if self.require_caption_consent or source.expected_caption is not None:
+                    await self.preparations.record_rejected_reply(lease,reply)
+                raise
+            if not accepted and (self.require_caption_consent or source.expected_caption is not None):
+                await self.preparations.record_rejected_reply(lease,reply)
+            return accepted
 
         async def no_retry(*args):
             return False
@@ -177,25 +200,51 @@ class OwnerInstagram:
         await service.execute(spec, url_expires_at=expiry)
         return await self.status(actor, store, job)
 
-    async def _preview(self, source):
-        saved = await self.publications.get(source.spec.request_id)
+    async def _preview(self, source, *, find_automatic=False):
+        try:
+            saved = await self.publications.get(source.spec.request_id)
+        except PublicationError as exc:
+            if exc.code != 'PUBLICATION_NOT_FOUND' or not find_automatic:
+                raise
+            saved = await self.publications.get_by_approval(source.spec.items[0].approval_id)
         plan = PreparedPublication.from_data(saved["plan"])
-        require(plan.items == source.spec.items and plan.account_id == self.account
-                and plan.request_id == source.spec.request_id and plan.sha256 == saved["plan_hash"],
-                "INPUT_CHANGED")
+        require(plan.account_id == self.account and plan.sha256 == saved["plan_hash"], "INPUT_CHANGED")
+        matching = [i for i, item in enumerate(plan.items) if item == source.spec.items[0]]
+        require(len(matching) == 1 and matching[0] in plan.included_indexes, "INPUT_CHANGED")
         # Bind the final caption to the exact confirmed copy used during prepare.
         async with self.publications.transaction() as db:
-            original = await db.fetchval(
-                "SELECT input_hash FROM sns_publish.preparations WHERE request_id=$1 "
+            original = await db.fetchrow(
+                "SELECT input_hash,input_data FROM sns_publish.preparations WHERE request_id=$1 "
                 "AND state='finished' AND outcome='prepared' ORDER BY attempt DESC LIMIT 1",
                 plan.request_id)
-        require(original == source.spec.sha256, "INPUT_CHANGED")
+        require(original is not None, "INPUT_CHANGED")
+        if len(plan.items) == 1:
+            if plan.request_id == source.spec.request_id:
+                require(original['input_hash'] == source.spec.sha256, "INPUT_CHANGED")
+            else:
+                input_data = original['input_data']
+                if isinstance(input_data, str):
+                    input_data = json.loads(input_data)
+                require(input_data.get('items') == [source.spec.items[0].data()], 'INPUT_CHANGED')
+            self._caption_matches(source, plan.caption)
+        else:
+            input_data = original['input_data']
+            if isinstance(input_data, str):
+                input_data = json.loads(input_data)
+            require(input_data.get('expected_caption') == plan.caption, 'INPUT_CHANGED')
         return dict(state=saved["state"], caption=plan.caption, plan_hash=plan.sha256,
-                    revision=plan.items[0].revision, image_sha256=plan.items[0].asset_sha256,
+                    revision=plan.items[matching[0]].revision, image_sha256=plan.items[matching[0]].asset_sha256,
                     media_id=saved["media_id"])
 
+    def _caption_matches(self,source,caption=None):
+        if self.require_caption_consent or source.expected_caption is not None:
+            from app.services.sns_caption_consent import caption_digest
+            caption_digest(source.expected_caption)
+            require(caption is None or caption==source.expected_caption,'INPUT_CHANGED')
+        return True
+
     async def status(self, actor, store, job):
-        return await self._preview(await self.load(actor, store, job))
+        return await self._preview(await self.load(actor, store, job), find_automatic=True)
 
     async def approve(self, actor, store, job, expected_hash):
         source = await self.load(actor, store, job)

@@ -205,13 +205,31 @@ async def development_lifespan(app):
         try:
             from app.services.sns_publish_asset_runtime import mount_publish_assets_if_enabled
             await mount_publish_assets_if_enabled(app, resources)
+            from app.services.sns_caption_consent import mount_caption_consents_if_enabled
+            mount_caption_consents_if_enabled(app,environ=os.environ)
             await mount_instagram_if_enabled(app, resources)
+            auto_flag=(os.environ.get('SNS_AUTO_PUBLISH_ENABLED') or '').strip().lower()
+            if auto_flag not in ('','0','false','1','true'):
+                raise ConfigurationError('SNS_AUTO_PUBLISH_ENABLED must be a boolean flag.')
+            app.state.sns_auto_publishing=auto_flag in ('1','true')
+            if auto_flag in ('1','true'):
+                if app.state.instagram_service is None or app.state.caption_consent_service is None:
+                    raise ConfigurationError('SNS auto publishing requires Instagram and caption consent.')
+                from app.services.sns_auto_publish import run_auto_instagram
+                stop_auto=asyncio.Event()
+                auto_task=asyncio.create_task(run_auto_instagram(app.state.instagram_service,stop=stop_auto))
+                async def close_auto():
+                    stop_auto.set()
+                    await auto_task
+                resources.push_async_callback(close_auto)
             yield
         finally:
             app.state.instagram_service = None
             app.state.publish_asset_store = None
             app.state.publish_asset_db = None
             app.state.publish_asset_service = None
+            app.state.caption_consent_service = None
+            app.state.sns_auto_publishing = False
             app.state.runtime = None
             app.state.images = None
 
