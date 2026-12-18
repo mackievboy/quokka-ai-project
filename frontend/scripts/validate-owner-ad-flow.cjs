@@ -120,6 +120,10 @@ function createStatefulBackendScreensHarness(screenName, initialRouteParams) {
     'react/jsx-runtime': require('react/jsx-runtime'),
     'expo-clipboard': { setStringAsync: async (v) => { copied.push(v) } },
     'expo-crypto': { randomUUID: () => '55555555-5555-4555-8555-555555555555' },
+    'expo-image-picker': {
+      requestMediaLibraryPermissionsAsync: async () => ({ granted: true }),
+      launchImageLibraryAsync: async () => ({ canceled: true, assets: [] }),
+    },
     '@react-navigation/native': { useIsFocused: () => envState.focused },
     'react-native': {
       Image: (p) => {
@@ -150,6 +154,7 @@ function createStatefulBackendScreensHarness(screenName, initialRouteParams) {
       },
     },
     '../../api/client': require('../src/api/client.ts'),
+    '../../api/ownerManagement': require('../src/api/ownerManagement.ts'),
     '../../components/AppCard': { AppCard: el('section') },
     '../../components/AppScreen': { AppScreen: (p) => React.createElement('main', null, p.title, p.children) },
     '../../components/Chip': { Chip: (p) => React.createElement('span', null, p.label) },
@@ -165,6 +170,7 @@ function createStatefulBackendScreensHarness(screenName, initialRouteParams) {
     },
     '../../features/ownerApi/adFlow': require('../src/features/ownerApi/adFlow.ts'),
     '../../features/ownerApi/adLifecycle': require('../src/features/ownerApi/adLifecycle.ts'),
+    '../../features/ownerApi/sourceJpegPicker': require('../src/features/ownerApi/sourceJpegPicker.ts'),
     '../../api/ownerAdResults': require('../src/api/ownerAdResults.ts'),
     '../../api/ownerResultAssets': require('../src/api/ownerResultAssets.ts'),
     '../../hooks/useAppState': {

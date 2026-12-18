@@ -25,7 +25,14 @@ export interface OwnerBusinessSession {
   adSelectable: boolean
 }
 export interface OwnerBusinessSessionPage { items: OwnerBusinessSession[]; nextAfter: string | null }
-export interface OwnerAdJobCreateInput { menuIds: string[]; featuredMenuId: string; sessionId: string; mood: string | null; promotion: string | null }
+export interface OwnerAdJobCreateInput {
+  menuIds: string[]
+  featuredMenuId: string
+  sessionId: string
+  sourceAssetId?: string | null
+  mood: string | null
+  promotion: string | null
+}
 export interface OwnerAdJobSnapshotStore { id: string; name: string; category_code: string; category_name: string }
 export interface OwnerAdJobSnapshotMenu { id: string; name: string; price: number | null; currency: 'KRW'; is_sold_out: boolean }
 export interface OwnerAdJobSnapshotSession { id: string; start_at: string; end_at: string; region_code: string | null; place_name: string | null; latitude: number | null; longitude: number | null }
@@ -83,13 +90,27 @@ export function normalizeOwnerAdJobInput(input: OwnerAdJobCreateInput) {
     if (Array.from(normalized).length > max || normalized.length > max || /[\u0000-\u001F\u007F]/u.test(normalized)) throw new TypeError('job text')
     return normalized || null
   }
-  return {
+  const normalizedInput: {
+    menu_ids: string[]
+    featured_menu_id: string
+    session_id: string
+    source_asset_id?: string | null
+    mood: string | null
+    promotion: string | null
+  } = {
     menu_ids,
     featured_menu_id: input.featuredMenuId,
     session_id: input.sessionId,
     mood: normalize(input.mood, OWNER_AD_CREATE_LIMITS.mood),
     promotion: normalize(input.promotion, OWNER_AD_CREATE_LIMITS.promotion),
   }
+  if (input.sourceAssetId !== undefined) {
+    if (input.sourceAssetId !== null && !UUID.test(input.sourceAssetId)) {
+      throw new TypeError('sourceAssetId')
+    }
+    normalizedInput.source_asset_id = input.sourceAssetId
+  }
+  return normalizedInput
 }
 
 function nullableText(value: unknown, max: number) { return value === null ? null : text(value, max) }

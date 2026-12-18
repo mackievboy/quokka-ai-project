@@ -1,5 +1,6 @@
 import * as Clipboard from 'expo-clipboard'
 import * as Crypto from 'expo-crypto'
+import * as ImagePicker from 'expo-image-picker'
 import { useIsFocused } from '@react-navigation/native'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { useEffect, useRef, useState } from 'react'
@@ -7,6 +8,12 @@ import { Image, Keyboard, Modal, Platform, Pressable, Share, StyleSheet, Text, V
 
 import { AppButton } from '../../components/AppButton'
 import { ApiClientError } from '../../api/client'
+import {
+  classifyOwnerManagementError,
+  type OwnerManagementFailure,
+  type OwnerSourceAsset,
+  type OwnerSourceAssetImageSource,
+} from '../../api/ownerManagement'
 import { AppCard } from '../../components/AppCard'
 import { AppScreen } from '../../components/AppScreen'
 import { Chip } from '../../components/Chip'
@@ -29,6 +36,13 @@ import {
   type OwnerAdJobFlow,
   type OwnerListErrorKind,
 } from '../../features/ownerApi/adFlow'
+import {
+  createPreparedJpegUploadAttempt,
+  createSourceAssetPreviewController,
+  readAndNormalizePickedPhoto,
+  type ManagedPreviewController,
+  type PreparedJpegUploadAttempt,
+} from '../../features/ownerApi/sourceJpegPicker'
 import { resolveAdLifecycleView, type AdLifecycleTone } from '../../features/ownerApi/adLifecycle'
 import type { OwnerAdJob, OwnerAdJobEvent, OwnerAdJobState, OwnerBusinessSession, OwnerMenu } from '../../api/ownerAdJobs'
 import type { OwnerAdResult, OwnerResultAssetName } from '../../api/ownerAdResults'
@@ -129,6 +143,13 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
   const [menuIds, setMenuIds] = useState('')
   const [featuredMenuId, setFeaturedMenuId] = useState('')
   const [sessionId, setSessionId] = useState('')
+  const [manualSourceAssetId, setManualSourceAssetId] = useState('')
+  const [uploadedSourceAsset, setUploadedSourceAsset] = useState<OwnerSourceAsset | null>(null)
+  const [sourceAssetContext, setSourceAssetContext] = useState('')
+  const [sourcePreviewSource, setSourcePreviewSource] = useState<OwnerSourceAssetImageSource | null>(null)
+  const [sourceUploading, setSourceUploading] = useState(false)
+  const [sourceError, setSourceError] = useState<OwnerManagementFailure | null>(null)
+  const [canRetryPreparedSource, setCanRetryPreparedSource] = useState(false)
   const [mood, setMood] = useState('')
   const [promotion, setPromotion] = useState('')
   const [error, setError] = useState('')
@@ -136,8 +157,12 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
 
   const menuAbortRef = useRef<AbortController | null>(null)
   const sessionAbortRef = useRef<AbortController | null>(null)
+  const sourceAbortRef = useRef<AbortController | null>(null)
+  const sourcePreviewRef = useRef<ManagedPreviewController | null>(null)
+  const sourceUploadAttemptRef = useRef<PreparedJpegUploadAttempt | null>(null)
   const menuSeqRef = useRef(0)
   const sessionSeqRef = useRef(0)
+  const sourceSeqRef = useRef(0)
   const allowManualRehearsal = (typeof __DEV__ !== 'undefined' && __DEV__) || process.env.EXPO_PUBLIC_SHOW_DEV_TOOLS === '1'
 
   useEffect(() => {
@@ -282,8 +307,14 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
     menuAbortRef.current = null
     sessionAbortRef.current?.abort()
     sessionAbortRef.current = null
+    sourceAbortRef.current?.abort()
+    sourceAbortRef.current = null
+    sourcePreviewRef.current?.clear()
+    sourceUploadAttemptRef.current?.dispose()
+    sourceUploadAttemptRef.current = null
     menuSeqRef.current += 1
     sessionSeqRef.current += 1
+    sourceSeqRef.current += 1
 
     setMenus([])
     setMenusNextAfter(null)
@@ -302,6 +333,12 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
     setSelectedMenuIds([])
     setSelectedFeaturedMenuId('')
     setSelectedSessionId('')
+    setUploadedSourceAsset(null)
+    setSourceAssetContext('')
+    setSourcePreviewSource(null)
+    setSourceUploading(false)
+    setSourceError(null)
+    setCanRetryPreparedSource(false)
     setError('')
 
     if (hasStoreAccess && storeId) {
@@ -314,10 +351,153 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
       menuAbortRef.current = null
       sessionAbortRef.current?.abort()
       sessionAbortRef.current = null
+      sourceAbortRef.current?.abort()
+      sourceAbortRef.current = null
+      sourcePreviewRef.current?.clear()
+      sourceUploadAttemptRef.current?.dispose()
+      sourceUploadAttemptRef.current = null
       menuSeqRef.current += 1
       sessionSeqRef.current += 1
+      sourceSeqRef.current += 1
     }
   }, [accountId, storeId, hasStoreAccess, focused])
+
+  const executePreparedSourceUpload = async (attempt: PreparedJpegUploadAttempt) => {
+    if (!storeId || !hasStoreAccess || sourceUploading) return
+    const capturedContext = activeContextRef.current
+    sourceAbortRef.current?.abort()
+    const controller = new AbortController()
+    sourceAbortRef.current = controller
+    const seq = ++sourceSeqRef.current
+    setSourceUploading(true)
+    setSourceError(null)
+    try {
+      const token = await getAccessToken()
+      if (controller.signal.aborted || seq !== sourceSeqRef.current || activeContextRef.current !== capturedContext) return
+      if (!token || authPhase !== 'authenticated') {
+        setUploadedSourceAsset(null)
+        sourcePreviewRef.current?.clear()
+        setSourcePreviewSource(null)
+        setCanRetryPreparedSource(attempt.hasPreservedBytes)
+        setSourceError({ kind: 'auth', httpStatus: 401, fields: [], message: '세션이 만료되었습니다. 다시 로그인해 주세요.' })
+        return
+      }
+      // Preserved converted JPEG bytes are reused identically across retries;
+      // only the server-computed sha256 returned in created.item is stored.
+      const created = await attempt.upload(token, { signal: controller.signal })
+      if (controller.signal.aborted || seq !== sourceSeqRef.current || activeContextRef.current !== capturedContext) return
+      setUploadedSourceAsset(created.item)
+      setSourceAssetContext(capturedContext)
+      setSourceError(null)
+      setCanRetryPreparedSource(false)
+      sourceUploadAttemptRef.current = null
+      if (!sourcePreviewRef.current) sourcePreviewRef.current = createSourceAssetPreviewController(Platform.OS === 'web')
+      const preview = await sourcePreviewRef.current.load(storeId, created.item.id, token)
+      if (!controller.signal.aborted && seq === sourceSeqRef.current && activeContextRef.current === capturedContext) {
+        setSourcePreviewSource(preview)
+      }
+    } catch (caught) {
+      if (controller.signal.aborted || seq !== sourceSeqRef.current || activeContextRef.current !== capturedContext) return
+      const classified = classifyOwnerManagementError(caught, '원본 JPEG 사진')
+      if (classified.kind !== 'cancelled') {
+        if (classified.backendCode === 'SOURCE_UPLOAD_EXPIRED' && attempt.hasPreservedBytes) {
+          attempt.rotateKeyForExpiredReservation(`ad-source:${Crypto.randomUUID()}`)
+        }
+        if (classified.kind === 'auth' || classified.kind === 'forbidden' || classified.kind === 'not-found') {
+          setUploadedSourceAsset(null)
+          sourcePreviewRef.current?.clear()
+          setSourcePreviewSource(null)
+          if (classified.kind === 'forbidden' || classified.kind === 'not-found') {
+            attempt.dispose()
+            if (sourceUploadAttemptRef.current === attempt) sourceUploadAttemptRef.current = null
+          }
+        }
+        setCanRetryPreparedSource(attempt.hasPreservedBytes)
+        setSourceError(classified)
+      }
+    } finally {
+      if (seq === sourceSeqRef.current) {
+        if (sourceAbortRef.current === controller) sourceAbortRef.current = null
+        setSourceUploading(false)
+      }
+    }
+  }
+
+  const uploadAdSourceJpeg = async () => {
+    if (!storeId || !hasStoreAccess || sourceUploading) return
+    const capturedContext = activeContextRef.current
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync()
+    if (!permission.granted) {
+      setSourceError({ kind: 'validation', fields: ['file'], message: '사진 라이브러리 권한이 필요합니다.' })
+      return
+    }
+    const picked = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsEditing: false,
+      quality: 1,
+      exif: true,
+    })
+    if (picked.canceled || !picked.assets[0]?.uri) return
+    if (activeContextRef.current !== capturedContext) return
+    const asset = picked.assets[0]
+    const exifOrientation = typeof asset.exif?.Orientation === 'number' ? asset.exif.Orientation : null
+
+    sourceAbortRef.current?.abort()
+    const convertController = new AbortController()
+    sourceAbortRef.current = convertController
+    const convertSeq = ++sourceSeqRef.current
+    setSourceUploading(true)
+    setSourceError(null)
+
+    const normalized = await readAndNormalizePickedPhoto(asset.uri, {
+      mimeHint: asset.mimeType ?? null,
+      exifHintOrientation: exifOrientation,
+      signal: convertController.signal,
+    })
+
+    if (convertController.signal.aborted || convertSeq !== sourceSeqRef.current || activeContextRef.current !== capturedContext) {
+      if (normalized.ok) {
+        void normalized.prepared.cleanupTempFile?.()
+      }
+      if (convertSeq === sourceSeqRef.current) {
+        if (sourceAbortRef.current === convertController) sourceAbortRef.current = null
+        setSourceUploading(false)
+      }
+      return
+    }
+
+    if (sourceAbortRef.current === convertController) sourceAbortRef.current = null
+    setSourceUploading(false)
+
+    if (!normalized.ok) {
+      if (normalized.code === 'CANCELLED') return
+      setSourceError({
+        kind: 'validation',
+        httpStatus: normalized.code === 'TOO_LARGE_AFTER_CONVERSION' ? 413 : 422,
+        fields: ['file'],
+        message: normalized.message,
+      })
+      return
+    }
+    sourceUploadAttemptRef.current?.dispose()
+    const attempt = createPreparedJpegUploadAttempt(
+      storeId,
+      normalized.prepared,
+      `ad-source:${Crypto.randomUUID()}`,
+    )
+    sourceUploadAttemptRef.current = attempt
+    setCanRetryPreparedSource(true)
+    await executePreparedSourceUpload(attempt)
+  }
+
+  const retryPreparedAdSourceJpeg = async () => {
+    const existing = sourceUploadAttemptRef.current
+    if (!existing || !existing.hasPreservedBytes) {
+      await uploadAdSourceJpeg()
+      return
+    }
+    await executePreparedSourceUpload(existing)
+  }
 
   const toggleMenu = (menu: OwnerMenu) => {
     if (!menu.adSelectable) return
@@ -341,17 +521,21 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
     setError('')
   }
 
-  const proceedWith = (rawMenuIds: string, rawFeaturedId: string, rawSessionId: string) => {
+  const proceedWith = (rawMenuIds: string, rawFeaturedId: string, rawSessionId: string, rawSourceAssetId?: string) => {
     Keyboard.dismiss()
     if (!hasOwnerAccess || !selectedStore) return
     try {
-      const input = validatedAdSelection(storeId, rawMenuIds, rawFeaturedId, rawSessionId, mood, promotion)
+      const normalizedSourceId = rawSourceAssetId?.trim() ? rawSourceAssetId.trim() : undefined
+      const input = validatedAdSelection(storeId, rawMenuIds, rawFeaturedId, rawSessionId, mood, promotion, normalizedSourceId)
       setError('')
       navigation.navigate('BackendAdReview', { backendSelection: { storeId, storeName: selectedStore.name, input, key: Crypto.randomUUID() } })
     } catch {
-      setError('관리 매장과 실제 메뉴·영업 회차 선택을 확인해 주세요.')
+      setError('관리 매장과 실제 메뉴·영업 회차·원본 사진 식별자를 확인해 주세요.')
     }
   }
+
+  const visibleUploadedSourceAsset = sourceAssetContext === activeContext ? uploadedSourceAsset : null
+  const visibleSourcePreviewSource = sourceAssetContext === activeContext ? sourcePreviewSource : null
 
   const proceedWithLoadedSelection = () => {
     const selectableMenuIds = new Set(menus.filter(item => item.adSelectable).map(item => item.id))
@@ -365,7 +549,7 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
       setError('광고 선택이 가능한 메뉴와 영업 회차를 선택해 주세요.')
       return
     }
-    proceedWith(selectedMenuIds.join(','), selectedFeaturedMenuId, selectedSessionId)
+    proceedWith(selectedMenuIds.join(','), selectedFeaturedMenuId, selectedSessionId, visibleUploadedSourceAsset?.id)
   }
 
   const canSubmitSelection = Boolean(
@@ -589,6 +773,47 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
     </AppCard>
 
     <AppCard style={styles.form}>
+      <View style={styles.rowBetween}>
+        <Text style={styles.heading}>원본 사진 업로드 (raw JPEG · source_asset_id)</Text>
+        <StatusBadge tone={visibleUploadedSourceAsset ? 'green' : 'gray'} label={visibleUploadedSourceAsset ? 'JPEG 연결됨' : '선택 사항'} />
+      </View>
+      <Text style={styles.small}>사진 선택 시 EXIF 방향 반영·비율 유지·업스케일 금지·최대 변 4096px·총 12MP·JPEG 10MiB 이하로 변환하며, 업로드 완료까지 동일 변환 바이트를 보존해 재시도합니다. 해시는 서버가 계산한 SHA-256만 저장합니다.</Text>
+      {visibleSourcePreviewSource ? <Image source={visibleSourcePreviewSource} style={styles.resultImage} /> : null}
+      {visibleUploadedSourceAsset ? (
+        <Text style={styles.feedback}>
+          실제 Backend 원본 JPEG 등록 완료 · {visibleUploadedSourceAsset.width}×{visibleUploadedSourceAsset.height} · {(visibleUploadedSourceAsset.byteLength / 1024).toFixed(1)}KB · 서버 계산 SHA-256 {visibleUploadedSourceAsset.sha256.slice(0, 12)}…
+        </Text>
+      ) : null}
+      {sourceError ? (
+        <StatusView
+          tone={sourceError.kind === 'auth' || sourceError.kind === 'forbidden' || sourceError.kind === 'not-found' ? 'locked' : 'error'}
+          title={sourceError.kind === 'auth' ? '로그인이 만료되었어요 (401)' : '원본 JPEG 업로드에 실패했어요'}
+          description={sourceError.message}
+          actionLabel={
+            sourceError.kind === 'auth'
+              ? '다시 로그인'
+              : canRetryPreparedSource
+                ? '보존된 JPEG 바이트로 재시도'
+                : '사진 다시 선택'
+          }
+          onAction={
+            sourceError.kind === 'auth'
+              ? () => navigation.replace('OwnerLogin', { intent: 'profile' })
+              : canRetryPreparedSource
+                ? () => void retryPreparedAdSourceJpeg()
+                : () => void uploadAdSourceJpeg()
+          }
+        />
+      ) : null}
+      <View style={styles.chips}>
+        <AppButton style={styles.halfButton} variant="secondary" label={sourceUploading ? 'JPEG 업로드 중…' : visibleUploadedSourceAsset ? '원본 사진 다시 선택' : '사진 선택·JPEG 업로드'} loading={sourceUploading} disabled={!hasStoreAccess || sourceUploading} onPress={() => void uploadAdSourceJpeg()} />
+        {visibleUploadedSourceAsset ? (
+          <AppButton style={styles.halfButton} variant="ghost" label="원본 사진 해제" disabled={sourceUploading} onPress={() => { sourceUploadAttemptRef.current?.dispose(); sourceUploadAttemptRef.current = null; setCanRetryPreparedSource(false); setUploadedSourceAsset(null); setSourceAssetContext(''); sourcePreviewRef.current?.clear(); setSourcePreviewSource(null); setSourceError(null) }} />
+        ) : null}
+      </View>
+    </AppCard>
+
+    <AppCard style={styles.form}>
       <Text style={styles.heading}>광고 문구 옵션</Text>
       <FormField label="광고 분위기 (mood)" optional value={mood} onChangeText={setMood} maxLength={20} helper={`${Array.from(mood.trim()).length}/20자 · 실제 LLM 실행 규격 20자 이내`} />
       <FormField label="프로모션 (promotion)" optional value={promotion} onChangeText={setPromotion} maxLength={100} helper={`${Array.from(promotion.trim()).length}/100자 · 실제 LLM 실행 규격 100자 이내`} />
@@ -597,7 +822,7 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
 
     <AppButton
       label="접수 내용 확인"
-      disabled={!canSubmitSelection}
+      disabled={!canSubmitSelection || sourceUploading}
       onPress={proceedWithLoadedSelection}
     />
 
@@ -609,11 +834,12 @@ export function BackendAdCreatorScreen({ navigation }: CreatorProps) {
         <FormField label="메뉴 식별자 (여러 개는 쉼표로 구분)" value={menuIds} onChangeText={setMenuIds} autoCapitalize="none" />
         <FormField label="대표 메뉴 식별자" value={featuredMenuId} onChangeText={setFeaturedMenuId} autoCapitalize="none" />
         <FormField label="영업 회차 식별자" value={sessionId} onChangeText={setSessionId} autoCapitalize="none" />
+        <FormField label="원본 JPEG 자산 식별자 (source_asset_id)" optional value={manualSourceAssetId} onChangeText={setManualSourceAssetId} autoCapitalize="none" />
         <FormField label="광고 분위기" optional value={mood} onChangeText={setMood} maxLength={20} helper={`${Array.from(mood.trim()).length}/20자`} />
         <FormField label="프로모션" optional value={promotion} onChangeText={setPromotion} maxLength={100} helper={`${Array.from(promotion.trim()).length}/100자`} />
         {error ? <Text accessibilityLiveRegion="polite" style={styles.error}>{error}</Text> : null}
       </AppCard>
-      <AppButton label="직접 입력으로 접수 내용 확인" disabled={!hasOwnerAccess || !selectedStore} onPress={() => proceedWith(menuIds, featuredMenuId, sessionId)} />
+      <AppButton label="직접 입력으로 접수 내용 확인" disabled={!hasOwnerAccess || !selectedStore} onPress={() => proceedWith(menuIds, featuredMenuId, sessionId, manualSourceAssetId || visibleUploadedSourceAsset?.id)} />
     </> : null}
     <AppButton variant="ghost" label="광고 작업 이력 보기" onPress={() => navigation.navigate('BackendAdHistory', storeId ? { initialStoreId: storeId } : undefined)} />
     <AppButton variant="ghost" label="관리 매장으로 돌아가기" onPress={() => { Keyboard.dismiss(); navigation.goBack() }} />
@@ -853,6 +1079,7 @@ export function BackendAdReviewScreen({ navigation, route }: ReviewProps) {
     <AppCard style={styles.form}><Text style={styles.heading}>{selection.storeName}</Text>
       <Text style={styles.text}>선택 메뉴 {selection.input.menuIds.length}개 · 대표 메뉴 선택 완료</Text>
       <Text style={styles.text}>영업 회차 연결 준비 완료</Text>
+      <Text style={styles.text}>{selection.input.sourceAssetId ? `원본 JPEG 사진 연결됨 (${shortRef(selection.input.sourceAssetId)}…)` : '원본 사진 미첨부 (선택 사항)'}</Text>
       {selection.input.mood ? <Text style={styles.text}>분위기: {selection.input.mood}</Text> : null}
       {selection.input.promotion ? <Text style={styles.text}>프로모션: {selection.input.promotion}</Text> : null}
       {showDevIds ? <Text style={styles.small}>리허설 참조 · 대표 {shortRef(selection.input.featuredMenuId)} / 회차 {shortRef(selection.input.sessionId)}</Text> : null}
