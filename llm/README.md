@@ -28,7 +28,7 @@
 | `POST /brief` | 광고 기획서 만들기 | 1번 | 필요 |
 | `POST /post` | 게시글 만들기 (생성 → 편집 → 심사) | 3번 | 필요 |
 | `GET /instagram/limit` | 남은 게시 한도 | Meta 1번 | 필요 |
-| `POST /instagram/preview` | 단일 이미지 게시용 최종 문구 미리보기 (연동 후보) | 없음 | 필요 |
+| `POST /instagram/preview` | 단일 이미지 또는 지역 캐러셀 게시용 최종 문구 미리보기 (연동 후보) | 없음 | 필요 |
 | `POST /instagram/convert-jpeg` | 확정 SNS PNG 해시 검증 및 게시용 JPEG 변환 (연동 후보) | 없음 | 필요 |
 | `POST /instagram/prepare` | 게시 준비 (컨테이너 만들기) | Meta 여러 번 | 필요 |
 | `POST /instagram/publish` | 준비한 컨테이너 게시 | Meta 1~2번 | 필요 |
@@ -95,7 +95,8 @@ llm/
 ├── prompts/                 # 프롬프트 원문과 CHANGELOG.md
 ├── docs/                    # LLM 쪽 협의안
 ├── tests/                   # pytest (실제 OpenAI·Meta를 부르지 않는 가짜 클라이언트 사용)
-├── requirements-runtime.txt # 로컬·Docker 공통 실행 의존성
+├── vendor/                  # Docker용 공식 wheel과 SHA-256 설치 명세
+├── requirements-runtime.txt # 로컬·Docker 공통 실행 의존성 (Pillow 고정 포함)
 ├── requirements.txt         # 공통 의존성 + 로컬 ./contracts
 ├── requirements-dev.txt     # + pytest
 └── Dockerfile               # python:3.12-slim, 포트 8001
@@ -133,9 +134,24 @@ python -m venv .venv
 - requirements.txt는 검증 패키지를 `./contracts`로 설치한다. 이렇게 설치하면 그때의 복사본이 들어가서,
   `contracts/`를 고쳐도 다시 설치하기 전까지 반영되지 않는다. 패키지를 고칠 때는 위의 편집 모드(`-e`)로 설치한다.
 - 테스트 벡터를 다시 만들 때: `PYTHONPATH=. .venv/Scripts/python contracts/make_vectors.py`
-- Docker: `docker build -t quokka-llm .` 뒤 `docker run --env-file .env -p 8001:8001 quokka-llm`.
 - 실제 OpenAI·Meta 호출은 비용이 들고 실제 게시가 될 수 있다. 담당자가 요청한 호출만 한다. 운영 계정으로 게시 시험을 하지 않는다.
 - 개발 서버 주소와 토큰은 비공개 채널로만 주고받는다.
+
+### Docker 이미지
+
+`llm/`에서 BuildKit으로 `docker build -t quokka-llm .`을 실행한 뒤
+`docker run --env-file .env -p 8001:8001 quokka-llm`으로 시작한다.
+
+Docker는 `requirements-runtime.txt`의 공통 의존성을 설치한 뒤, 빌드 중에만
+`vendor/`를 마운트해 [공식 wheel 0.1.0](https://github.com/mackievboy/quokka-ai-project/releases/tag/quokka-llm-contracts-v0.1.0)을
+`install.txt`의 SHA-256으로 검증해 설치한다. 해시가 다르거나 `pip check`가 실패하면 빌드를 중단한다.
+최종 이미지에는 앱과 프롬프트만 복사하므로 로컬 `contracts/` 수정, 테스트, wheel 파일은 포함되지 않는다.
+로컬 개발은 기존 `requirements.txt`의 `./contracts` 설치 방식을 유지한다.
+
+SNS JPEG 변환에 필요한 `Pillow==12.3.0`은 공통 runtime에 유지한다.
+이미지 확인 시 `/health`의 `contracts_version`이 `0.1.0`인지 확인하고,
+정상 JPEG 변환과 거부 입력 회귀도 함께 검증한다.
+wheel 버전을 바꿀 때는 Backend와 같은 릴리스의 wheel과 `install.txt`를 함께 교체한다.
 
 ## 6. 프롬프트를 바꿀 때
 
@@ -159,11 +175,11 @@ python -m venv .venv
 
 ### Instagram 문구 미리보기 연동 후보
 
-`POST /instagram/preview`는 Backend 서비스 토큰으로만 호출한다. 본문은 `{"store": ...}`이며 `store`는 기존 준비 요청의 `stores[0]`과 같은 형식이다. 단일 이미지 게시의 매장명·장소·시간·확정 문구·해시태그로 `{"caption": "..."}`를 반환한다. 이미지 URL과 게시 승인은 입력으로 받지 않는다. Meta 클라이언트를 만들거나 컨테이너를 생성하지 않는다.
+`POST /instagram/preview`는 Backend 서비스 토큰으로만 호출한다. 단일 매장은 기존 `{"store": ...}`를 그대로 쓴다. 지역 캐러셀은 `{"region": "마포구", "stores": [매장1, 매장2, ...]}`이며 매장은 순서대로 2~10개다. 각 매장은 준비 요청의 `stores[i]`와 같은 형식이고 `short_post`가 필요하다. 두 입력 모두 응답은 `{"caption": "..."}`이며, 캐러셀 문구는 `/instagram/prepare`의 전체 이미지 포함 결과와 같은 조립 함수를 쓴다. 이미지 URL과 게시 승인은 입력으로 받지 않는다. Meta 클라이언트를 만들거나 컨테이너를 생성하지 않는다.
 
 Backend는 승인 화면에 보여준 문구와 JPEG를 게시 승인에 연결하고, 승인 후 `/instagram/prepare`가 반환한 최종 문구가 승인 내용과 같은지 비교한다. 미리보기만으로는 게시할 수 없다. 공유 계약과 Backend 화면·저장 연결은 후속 협의 대상이다.
 
 
 ### SNS JPEG runtime 의존성
 
-Pillow==12.3.0은 requirements-runtime.txt에 선언하며 로컬 requirements.txt와 현재 Docker가 같은 공통 파일을 사용한다. #101 공식 wheel Docker를 결합할 때도 이 핀을 공통 runtime 파일에 유지한다. 공식 wheel 설치 성공과 /health만으로 JPEG 변환기의 설치 여부를 확인할 수 없으므로, 결합 이미지에서 정상 JPEG 요청도 검증한다.
+Pillow==12.3.0은 requirements-runtime.txt에 선언하며 로컬 requirements.txt와 공식 wheel Docker가 같은 공통 파일을 사용한다. 공식 wheel 설치 성공과 /health만으로 JPEG 변환기의 설치 여부를 확인할 수 없으므로, 결합 이미지에서 정상 JPEG 요청도 검증한다.
