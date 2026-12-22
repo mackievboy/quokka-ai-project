@@ -10,6 +10,7 @@ from fastapi.routing import APIRoute
 from fastapi.security import HTTPBearer
 from pydantic import ValidationError
 
+from app.schemas.ad_jobs import idempotency_key as validate_idempotency_key
 from app.schemas.verification import (INPUT_FIELDS, VerificationErrorResponse,
     VerificationInput, VerificationResponse)
 from app.security.dependencies import authentication_dependency
@@ -167,6 +168,15 @@ def create_verification_router(runtime):
             if request.query_params or media_type != "application/json":
                 raise VerificationHTTPError("VALIDATION_ERROR")
             values = validated_input(body)
-            result = await current.validate(user, values)
+            raw_idem_headers = request.headers.getlist("idempotency-key")
+            idem_key: str | None = None
+            if len(raw_idem_headers) > 1:
+                raise VerificationHTTPError("VALIDATION_ERROR")
+            if len(raw_idem_headers) == 1:
+                try:
+                    idem_key = validate_idempotency_key(raw_idem_headers[0])
+                except ValueError:
+                    raise VerificationHTTPError("VALIDATION_ERROR") from None
+            result = await current.validate(user, values, idempotency_key=idem_key)
             return JSONResponse(result.model_dump(mode="json"), headers={"Cache-Control": "no-store"})
     return router
